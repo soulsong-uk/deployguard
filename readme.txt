@@ -27,9 +27,7 @@ Full Backup restores fetch WordPress core through the installer if it's not alre
 * **Rollback** — undo a selective deploy's database changes if something doesn't look right, no separate manual backup required.
 * **Automatic Pre-Update Backups** — plugin, theme, and core updates are backed up automatically before they run, so you're covered even if you forget to check first.
 * **Update Notifications** — get emailed when an update completes, including which backup package(s) were created as a result, and suppress WordPress's own bare completion email to avoid duplicates.
-* **Divi Support** — Theme Builder templates and the classic Divi Library travel correctly as real content, including conflict resolution across Divi's custom taxonomies.
 * **Polylang Compatibility** — language assignments and per-language content travel correctly, not just the raw post data.
-* **No Build Step** — plain PHP and vanilla JS; no Composer, no Node toolchain required to run it.
 
 
 = Why Not a Full-Site Migration Plugin? =
