@@ -1,0 +1,160 @@
+=== DeployGuard ===
+Contributors: JaiNanda
+Tags: deploy, backup, migration, staging, restore
+Requires at least: 6.2
+Tested up to: 7.0
+Requires PHP: 7.4
+Stable tag: 1.8.2
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+A deployment & update workflow for WordPress: push what changed, test, keep or roll back, recover from broken updates, dynamic user data intact.
+
+== Description ==
+
+WordPress has never had a real deploy workflow — moving changes from staging to live shouldn't mean risking live orders, accounts, or data. DeployGuard lets you push exactly what changed — pages, menus, media, plugins, themes, settings — while leaving everything dynamic on the live site untouched. Matching is slug-based, so re-running a deploy updates the right content instead of duplicating it, and every selective import can be rolled back if something doesn't look right.
+
+It also solves the other moment that keeps developers and site owners up at night: the update that breaks the site. Every plugin, theme, or core update can be backed up automatically first, and — critically — restored via a standalone installer that runs independently of WordPress itself. If an automatic or manual update takes down wp-admin, you're not locked out of your own recovery path.
+
+Full Backup restores fetch WordPress core through the installer if it's not already included, matching the original version when it's still available — so backups don't need to bundle core at all. Smaller packages, faster backups, without giving up a clean, complete restore.
+
+= Key Features =
+
+* **Selective Deploy** — export and import specific post types, navigation menus, media, and settings; conflict resolution matches by slug so re-running a deploy updates existing content instead of duplicating it.
+* **Full Backup** — a complete database and file export, usable as a safety net before a selective deploy or as a standalone site backup.
+* **Plugin Backup / Theme Backup** — back up individual plugins or themes before updating them.
+* **Standalone Installer** — Full, Plugin, Theme, and Core Backup packages can be restored on any server via a self-contained installer script, independent of whether DeployGuard is installed there.
+* **Safe Update** — back up a plugin, theme, or WordPress core automatically before it updates, with a one-click Reinstall to repair a corrupted install from WordPress.org.
+* **Update Notifications** — get emailed when an update completes, including which backup package(s) were created as a result, and suppress WordPress's own bare completion email to avoid duplicates.
+* **Divi Support** — Theme Builder templates, the classic Divi Library, global colours/fonts/theme settings, and Customizer CSS all travel correctly, including conflict resolution across Divi's custom taxonomies.
+* **Polylang Compatibility** — language assignments and per-language content travel correctly, not just the raw post data.
+* **No Build Step** — plain PHP and vanilla JS; no Composer, no Node toolchain required to run it.
+
+= Why Not a Full-Site Migration Plugin? =
+
+Tools built for whole-site cloning are the wrong shape for a routine content deploy — restoring one overwrites every table, including the live site's own orders, users, and memberships. DeployGuard is built specifically for the opposite case: moving just the content and settings you actually changed, safely, as often as you need to.
+
+== Installation ==
+
+1. Upload the `deployguard` folder to `/wp-content/plugins/`, or install directly via Plugins → Add New.
+2. Activate the plugin through the 'Plugins' menu in WordPress.
+3. Go to DeployGuard in the admin sidebar to configure your first deploy or backup.
+
+== Frequently Asked Questions ==
+
+= Does DeployGuard overwrite my live orders, users, or memberships? =
+No. Selective Deploy only touches the content types you choose to export (pages, menus, media, settings, etc.). Dynamic data — orders, user accounts, memberships — is never part of a deploy.
+
+= What happens if an update breaks my site? =
+If Safe Update is enabled, a backup is taken automatically before the update runs. If the site goes down afterward, the standalone installer can restore that backup independently of WordPress — so you're not locked out of your own recovery path even if wp-admin is inaccessible.
+
+= Does the backup include WordPress core? =
+Not by default. The standalone installer can fetch the matching WordPress core version on restore, keeping backup packages smaller and faster to create.
+
+= Is this a migration/cloning plugin? =
+Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
+
+== Changelog ==
+
+= 1.8.2 =
+* Add: Automatic maintenance mode during restores — visible to front-end visitors for the whole restore duration, without blocking the Import Wizard's own progress polling.
+* Add: Verbose Logging now also applies to imports — off by default shows one summary line per phase instead of a line per file or table.
+* Fix: restoring a package directly from the Packages page no longer deletes it afterward — only one-off uploads are cleaned up.
+* Fix: Rollback's wording across the Import Wizard and Imports History screens now makes clear it only reverts database changes, never files already written to disk.
+
+= 1.8.1 =
+* Add: Automatic Updates tab now detects when WordPress's native auto-update toggle isn't actually on for Core, Plugins, or the current theme, disables the affected dropdown, and offers one-click enable buttons (bulk for all plugins, current theme or all themes, and Core).
+* Add: DeployGuard now permanently excludes itself from WordPress's native plugin auto-updater, regardless of policy or the native auto-update list, so it can never be silently replaced mid-export/mid-import.
+* Fix: Plugin/Theme Backup exports no longer abort entirely when one plugin or theme can't be found on disk (e.g. a single-file plugin like Hello Dolly with no matching folder) or resolves to zero files — it's now skipped with a warning instead of failing the whole backup.
+
+= 1.8.0 =
+* Add: Free/Pro tier split, built as physically separate distributables (build.bat free/pro) with genuine build-time code exclusion, not just runtime gating.
+* Add: Safe Update and Reinstall are now Pro-only, with independent enable/disable toggles in Settings (on by default).
+* Add: Individual plugin/theme selection in Backup and Selective Deploy, and Selective Deploy's Options & Settings groups, are now Pro-only.
+* Add: Tabbed Settings screen (General, Auto-backup, Features, Automatic Updates, Update Notifications, Misc, and a free-tier Upgrade tab).
+* Add: Domain-root override for auto-generated export filenames, pre-filled with the live auto-detected value.
+* Add: Export Wizard remembers the last-used package name per export type.
+* Add: Reset Settings button on the Misc tab.
+
+= 1.7.11 =
+* Change: Made the Packages and Imports admin screens responsive with a flexbox-based list layout, replacing the old fixed-width table.
+
+= 1.7.10 =
+* Change: Allowed installed plugins on full-backup to be disabled.
+* Change: Pushed auto install back 6 hours to stop immediate install on import.
+
+= 1.7.9 =
+* Fix: Bug on full backup wordpress check.
+* Change: Version warning extended to plugins and theme.
+* Change: Tick messages improved and packages tick alignment.
+
+= 1.7.8 =
+* Change: Make filenames site recognisable.
+
+= 1.7.7 =
+* Fix: Duplicate options rows handled.
+
+= 1.7.6 =
+* Fix: circular-reference recursion could hang the importer with no output.
+
+= 1.7.5 =
+* Fix: the standalone installer's URL-rewrite step only reversed quote and backslash escaping on large database values, not newline/tab/etc. escaping — for any large, deeply nested setting (confirmed with a page builder's global settings) this desynced the value's internal length markers, silently corrupting it during restore. Now reverses all standard escape sequences, matching the same logic already used by the normal (non-standalone) import path.
+
+= 1.7.4 =
+* Add: auto-backups created before an update can now be automatically deleted after a configurable number of days (Settings → Auto-backup Before Updates), always keeping the most recent one for each plugin/theme/core. The Packages page now groups Automatic Backups separately from Manual Exports & Backups.
+* Fix: Full Backup's progress log now reports which plugin/theme/folder is currently being archived, instead of a flat, unchanging file counter across tens of thousands of files.
+* Fix: the standalone installer's Table Prefix (and other database) fields are now disabled with an explanation when an existing wp-config.php is found, instead of silently accepting edits that were always discarded on import.
+* Fix: the standalone installer now writes a higher default WP_MEMORY_LIMIT into a freshly-created wp-config.php, and its preflight checks now flag a low PHP memory_limit before restoring, rather than only surfacing as a wp-admin fatal afterward.
+* Fix: a regression from 1.7.3's `wp_handle_upload()` change — the Import Wizard's file upload could fatal with "cannot access private method" due to an internal callback's visibility; also hardened so the upload directory filter is always cleaned up even if something else throws.
+
+= 1.7.3 =
+* Fix: Full Backup, Plugin/Theme Backup, and Selective file exports could silently skip legitimate files whose names merely *contained* an excluded extension as a substring (e.g. class.login.php, brand.logo.png), instead of only excluding files that actually ended in it — an unanchored pattern-matching regex was matching anywhere in the path, not just at the end.
+* Security: replaced a direct `move_uploaded_file()` call in the Import Wizard's upload handler with WordPress's own `wp_handle_upload()`, alongside the existing file-extension and ZIP-signature checks.
+* Fix: two internal backup-table timestamp calls now use a UTC-based time source instead of the server's local timezone, avoiding a rare edge case around DST transitions.
+* Housekeeping: addressed several WordPress.org Plugin Check findings from a follow-up scan (comment placement on existing suppressions, a justified false-positive suppression, no functional changes).
+
+= 1.7.2 =
+* Fix: a critical bug from 1.7.1's WP_Filesystem changes — recursively deleting a backup's temporary staging folder could follow a symlink used internally during Plugin/Theme/Full/Selective backups and delete files from the real plugin or theme directory being backed up, instead of just the temporary copy. Recursive deletes are now handled by dedicated, symlink-safe code that never follows a symlink into its target.
+
+= 1.7.1 =
+* Security: the standalone installer now requires a unique, per-download secret on every request (previously some of its endpoints had no authentication check at all).
+* Security: hardened the standalone installer's database-import step against a table-name identifier issue.
+* Security: added stricter validation of table/plugin/theme names read from a package's manifest before they're used to build file paths, closing a path-traversal edge case in the import pipeline.
+* Security: added a disk-space check before importing a package, an actual-file-type check on uploads (not just the file extension), and tighter confinement of file paths accepted by the Import Wizard's AJAX handlers.
+* Security: added the standard `defined('ABSPATH') || exit;` direct-access guard to every PHP class file (already present in all templates and the plugin's main file).
+
+= 1.7 =
+* Add: the Import Wizard's Conflict Strategy dropdown now explains what each option actually does, what's *not* covered by it (menus/categories/tags are always matched by slug regardless of the setting; media and settings always overwrite by path/name), and warns that the plugin assumes a same-site dev-to-live package — a matching slug or ID on an unrelated site is coincidence, not the same content.
+* Add: Selective Deploy packages that bundle Plugin Files and/or Theme Files now offer a restore picker on import — uncheck any you don't want written to this site, so a single bad plugin update can be rolled back from an existing package without needing a dedicated Plugin Backup on hand.
+* Fix: the "Import: Posts / Menus / Options" checkboxes never actually affected what was imported — removed them, and made the package analysis table show only what's actually present (adding Settings/Plugin Files/Theme Files rows it was previously missing entirely).
+* Fix: Conflict Strategy / Author Mapping no longer show for packages with no post content — neither setting has ever affected anything else.
+* Fix: a package with only files (no posts or menus) no longer pauses on an empty "Preview Changes" confirmation with nothing to confirm — it applies immediately, and the done screen lists everything that was actually imported (files and/or table data).
+* Fix: the Preview Changes screen now also lists any plugin/theme/media files included in a mixed import — previously only post-type table data was shown there, even though the files had already been written to disk by that point.
+
+= 1.6.12 =
+* Add: after scanning, the results page now shows a "What will be exported" recap of your selections (Full Backup and Selective Deploy), instead of duplicating them on the page you just came from.
+* Add: new "Verbose Logging" setting (off by default) — when off, Full Backup's progress log and results page show one summary line for the database instead of a full per-table breakdown.
+
+= 1.6.11 =
+* Change: auto-generated backup package names now use a short "dg-" prefix instead of "deployguard-" (e.g. dg-full-backup-20260720-120000.deployguard.zip) — the .deployguard.zip extension already identifies these as DeployGuard packages.
+
+= 1.6.10 =
+* Fix: sites that used this plugin under its pre-rename name (wp-selective-deploy) could have orphaned wpsd-tmp/wpsd-packages/wpsd-imports folders left on disk, which Full Backup would otherwise sweep into every new backup as dead weight. Now excluded the same way as their deployguard- equivalents, and hidden from the folder picker.
+
+= 1.6.9 =
+* Fix: Full Backup with "Include WordPress Core Files" unchecked still included every loose file at the WordPress root (index.php, wp-login.php, wp-config.php, and the rest of WordPress's own root-level files) — only the wp-admin/wp-includes folders were actually being excluded. Now excludes all of them together, using a blanket "every loose root file" rule rather than a hand-maintained list.
+* Fix: the folder picker's "WordPress root/" section now hides wp-admin/wp-includes regardless of the Include Core checkbox's state (previously only hidden while unchecked), since they have their own dedicated control either way.
+
+= 1.6.8 =
+* Fix: the Full Backup scan-size preview ignored every exclusion entirely, so a checked/unchecked folder never changed the number shown, and always counted things (like DeployGuard's own temp folder) that are unconditionally excluded from the real archive regardless of any setting.
+* Fix: excluding a WordPress-root-level folder (e.g. a sibling subdomain install) had no effect unless "Include WordPress Core Files" was also checked, since that was the only thing that made the WordPress root a scan target at all. The root is now always scanned, and Include Core narrows specifically to WordPress's own wp-admin/wp-includes folders — any other root-level folder is always includable/excludable regardless of that checkbox.
+* Fix: a folder-exclusion pattern used internally to avoid double-archiving wp-content could also accidentally match a same-named folder nested deeper in the tree — e.g. a sibling WordPress install's own wp-content/wp-admin/wp-includes subfolders — silently discarding real content that should have been backed up.
+
+= 1.6.7 =
+* Fix: term meta (custom fields on categories, tags, and other taxonomy terms) was listed in every export's manifest but never actually written into the package, so it silently failed to transfer on import.
+* Fix: import state cleanup now also expires stale tracking data left behind by interrupted imports, matching the cleanup exports already had.
+* Change: Automatic Updates now defaults to leaving WordPress's own update behavior untouched on install instead of silently changing it. "None"/"Minor only"/"Minor and major" remain available as explicit choices per type (Core, Plugins, Themes) on the Settings screen.
+* Improvement: Full Backup's "Exclude Folders" picker now shows WordPress-root-level folders (e.g. a sibling subdomain's own separate WordPress install) so they can be found and excluded, and pre-checks DeployGuard's own package/import folders by default so they aren't mistaken for content that will be included.
+
+= 1.0.0 =
+* Initial release.

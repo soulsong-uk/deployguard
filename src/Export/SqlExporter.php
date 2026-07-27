@@ -1,0 +1,696 @@
+<?php
+
+namespace DeployGuard\Export;
+
+defined('ABSPATH') || exit;
+
+use DeployGuard\Sql\SelectiveQueryBuilder;
+use DeployGuard\Sql\ChunkedWriter;
+use DeployGuard\Sql\TableHelper;
+use DeployGuard\Options\OptionsWhitelist;
+use DeployGuard\Import\TableSwapper;
+
+/**
+ * Writes the selective-mode SQL files (posts, postmeta, terms, term_taxonomy,
+ * term_relationships, termmeta, options) that ExportManager's tick loop
+ * assembles into the export ZIP. Each export*() method is chunked and
+ * resumable across AJAX ticks (CHUNK_SIZE rows per call, an offset carried
+ * in ExportState) and, following the same pattern throughout, returns early
+ * without touching the output file at all when given an empty ID list —
+ * callers relying on the file's mere existence (not just its contents) must
+ * account for that (see ExportManager::tickManifest()'s "posts.sql must
+ * always exist" special-case, and the bug this same gap caused for termmeta.sql
+ * — a file the manifest listed but that was never actually written).
+ * Full-backup mode (whole-table SQL dumps) is handled separately by
+ * TableSwapper/ChunkedWriter, not by this class.
+ *
+ * Writes each chunk's INSERT statements directly via fopen()/fwrite()/fclose()
+ * rather than WP_Filesystem's put_contents() (whole-string only — buffering an
+ * entire exported table in PHP memory defeats the point of chunking a
+ * potentially multi-GB export) or $wpdb->prepare()'s %i placeholder (the table
+ * names here are written as literal INSERT-statement *text* into a .sql file
+ * for later import, never executed via $wpdb, so %i doesn't apply — table
+ * identifiers are already correctly quoted via TableHelper::backquote(),
+ * which doubles embedded backticks). Suppressed file-wide since this reasoning
+ * applies uniformly to every query/write in the class — see also ChunkedWriter,
+ * whose docblock documents the same borrowed-from-Duplicator pattern.
+ */
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+class SqlExporter
+{
+    const CHUNK_SIZE = 2000;
+
+    // Options rows above this size are skipped on export. SqlImporter reads its
+    // source SQL file line-by-line and only checks its own 512KB chunk boundary
+    // (SqlImporter::CHUNK_BYTES) *between* lines — a single oversized serialized
+    // value (almost always a cache/log blob, never a genuine "setting") can blow
+    // straight through that boundary in one line and stall the import tick well
+    // past PHP's execution time limit. Keeping this well under CHUNK_BYTES leaves
+    // headroom for SQL-escaping expansion of the raw value.
+    // Confirmed on a real site: a 128,778-byte "WP Installer" demo-import state
+    // blob (now separately blacklisted by name in OptionsWhitelist) slipped past
+    // the previous 131072 (128KB) cap by ~2.3KB and still caused an import stall —
+    // lowered well below that observed failure point for real safety margin, since
+    // genuine hand-configured settings are essentially never anywhere near this size.
+    const MAX_OPTION_VALUE_BYTES = 65536; // 64 KB
+
+    private SelectiveQueryBuilder $qb;
+    private ChunkedWriter         $writer;
+    private TableHelper           $helper;
+
+    public function __construct()
+    {
+        $this->helper = new TableHelper();
+        $this->writer = new ChunkedWriter($this->helper);
+        $this->qb     = new SelectiveQueryBuilder();
+    }
+
+    /**
+     * Export wp_posts for the given post types into a temp SQL file.
+     * Returns [ 'row_count' => int, 'post_ids' => int[], 'done' => bool ].
+     */
+    public function exportPosts(array $post_types, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        // Still create (touch) the tmp file even with no post types selected —
+        // ImportManager::tickSql() treats a missing posts.sql as a sign of a
+        // corrupt package/failed extraction (it's the one file always expected
+        // to exist, even empty), so an empty file here is what makes an
+        // options/widgets-only export importable rather than rejected.
+        if (empty($post_types)) {
+            fclose($handle);
+            return ['row_count' => 0, 'post_ids' => [], 'done' => true, 'total' => 0];
+        }
+
+        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE);
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+
+        $post_ids = [];
+        foreach ($rows as $row) {
+            $post_ids[] = (int) $row['ID'];
+            $values     = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        $total = (int) $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
+                 WHERE `post_type` IN (" . implode(',', array_fill(0, count($post_types), '%s')) . ")
+                 AND `post_status` IN ('publish','draft','future','private','inherit')",
+                ...$post_types
+            )
+        );
+
+        return [
+            'row_count' => $count,
+            'post_ids'  => $post_ids,
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
+    }
+
+    /**
+     * Export wp_postmeta for specific post IDs.
+     */
+    public function exportPostmeta(array $post_ids, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        if (empty($post_ids)) {
+            return ['row_count' => 0, 'done' => true];
+        }
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql   = $this->qb->postmetaQuery($post_ids, $offset, self::CHUNK_SIZE);
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+
+        foreach ($rows as $row) {
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        $placeholders = implode(',', array_fill(0, count($post_ids), '%d'));
+        $total        = (int) $wpdb->get_var(
+            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}postmeta` WHERE `post_id` IN ($placeholders)", ...$post_ids)
+        );
+
+        return [
+            'row_count' => $count,
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
+    }
+
+    /**
+     * Export wp_termmeta for specific term IDs.
+     */
+    public function exportTermMeta(array $term_ids, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        if (empty($term_ids)) {
+            return ['row_count' => 0, 'done' => true];
+        }
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql   = $this->qb->termmetaQuery($term_ids, $offset, self::CHUNK_SIZE);
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+
+        foreach ($rows as $row) {
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}termmeta` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        $placeholders = implode(',', array_fill(0, count($term_ids), '%d'));
+        $total        = (int) $wpdb->get_var(
+            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}termmeta` WHERE `term_id` IN ($placeholders)", ...$term_ids)
+        );
+
+        return [
+            'row_count' => $count,
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
+    }
+
+    /**
+     * Capture menu location assignments (Appearance → Menus → Manage Locations) as
+     * {location_slug => menu_slug}. Stored by menu slug rather than term_id — term_ids
+     * don't survive migration (ImportManager resolves the final term_id for each slug once
+     * the destination's menu terms are merged; see ConflictResolver::resolveTerm()).
+     *
+     * Known limitation: Polylang hooks the theme_mod_nav_menu_locations filter to inject
+     * its own per-language mapping, so get_theme_mod() here may return a Polylang-filtered
+     * value that doesn't reflect what's actually stored. Not handled — see CLAUDE.md.
+     *
+     * @return array<string,string>
+     */
+    public function exportMenuLocations(): array
+    {
+        $locations = get_theme_mod('nav_menu_locations', []);
+        if (empty($locations) || !is_array($locations)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($locations as $location_slug => $term_id) {
+            $menu_slug = $this->resolveMenuTermIdToSlug((int) $term_id);
+            if ($menu_slug) {
+                $result[(string) $location_slug] = $menu_slug;
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * Capture which menus have "Automatically add new top-level pages to this menu"
+     * enabled (Appearance → Menus). Stored via a separate top-level option,
+     * `nav_menu_options` (`['auto_add' => [term_id, ...]]`) — unlike nav_menu_locations
+     * this genuinely is a plain wp_options row, but it has the exact same term-id-survival
+     * problem, so it's captured/restored the same way: by menu slug, not term_id.
+     *
+     * @return string[] Menu slugs with auto-add enabled.
+     */
+    public function exportMenuAutoAdd(): array
+    {
+        $nav_menu_options = get_option('nav_menu_options', []);
+        $auto_add = is_array($nav_menu_options) ? ($nav_menu_options['auto_add'] ?? []) : [];
+        if (empty($auto_add) || !is_array($auto_add)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($auto_add as $term_id) {
+            $menu_slug = $this->resolveMenuTermIdToSlug((int) $term_id);
+            if ($menu_slug) {
+                $result[] = $menu_slug;
+            }
+        }
+        return array_values(array_unique($result));
+    }
+
+    private function resolveMenuTermIdToSlug(int $term_id): ?string
+    {
+        if ($term_id <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $slug = $wpdb->get_var($wpdb->prepare(
+            "SELECT t.slug FROM `{$wpdb->prefix}terms` t
+             INNER JOIN `{$wpdb->prefix}term_taxonomy` tt ON t.term_id = tt.term_id
+             WHERE tt.taxonomy = 'nav_menu' AND t.term_id = %d",
+            $term_id
+        ));
+        return $slug ?: null;
+    }
+
+    /**
+     * Export nav_menu terms.
+     */
+    public function exportMenuTerms(int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql       = $this->qb->menuTermsQuery($offset, self::CHUNK_SIZE);
+        $rows      = $wpdb->get_results($sql, ARRAY_A);
+        $term_ids  = [];
+        $count     = 0;
+
+        foreach ($rows as $row) {
+            $term_ids[] = (int) $row['term_id'];
+            $values     = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}terms` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        $total = (int) $wpdb->get_var(
+            "SELECT COUNT(*) FROM `{$wpdb->prefix}terms` t
+             INNER JOIN `{$wpdb->prefix}term_taxonomy` tt ON t.term_id = tt.term_id
+             WHERE tt.taxonomy = 'nav_menu'"
+        );
+
+        return [
+            'row_count' => $count,
+            'term_ids'  => $term_ids,
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
+    }
+
+    /**
+     * Export wp_term_taxonomy for given term IDs.
+     */
+    public function exportTermTaxonomy(array $term_ids, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        if (empty($term_ids)) {
+            return ['row_count' => 0, 'done' => true, 'term_taxonomy_ids' => []];
+        }
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql      = $this->qb->termTaxonomyQuery($term_ids, $offset, self::CHUNK_SIZE);
+        $rows     = $wpdb->get_results($sql, ARRAY_A);
+        $tt_ids   = [];
+        $count    = 0;
+
+        foreach ($rows as $row) {
+            $tt_ids[] = (int) $row['term_taxonomy_id'];
+            $values   = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}term_taxonomy` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        return [
+            'row_count'        => $count,
+            'term_taxonomy_ids' => $tt_ids,
+            'done'             => true,
+        ];
+    }
+
+    /**
+     * Discover which terms/term_taxonomy rows are referenced by wp_term_relationships for a
+     * set of post IDs, regardless of taxonomy. Used to export term/term_taxonomy definitions
+     * for categories, tags, Divi Library's scope/layout_type/module_width, etc. — anything
+     * beyond the nav_menu terms exportMenuTerms()/exportTermTaxonomy() already cover.
+     *
+     * @param int[] $post_ids
+     * @return array{term_ids: int[], term_taxonomy_ids: int[]}
+     */
+    public function exportContentTermTaxonomyIds(array $post_ids): array
+    {
+        global $wpdb;
+
+        if (empty($post_ids)) {
+            return ['term_ids' => [], 'term_taxonomy_ids' => []];
+        }
+
+        $sql  = $this->qb->contentTermTaxonomyQuery($post_ids);
+        $rows = $wpdb->get_results($sql, ARRAY_A);
+
+        $term_ids = [];
+        $tt_ids   = [];
+        foreach ($rows as $row) {
+            $term_ids[] = (int) $row['term_id'];
+            $tt_ids[]   = (int) $row['term_taxonomy_id'];
+        }
+
+        return [
+            'term_ids'          => array_values(array_unique($term_ids)),
+            'term_taxonomy_ids' => array_values(array_unique($tt_ids)),
+        ];
+    }
+
+    /**
+     * Export wp_terms rows for an explicit list of term IDs (taxonomy-agnostic).
+     * Mirrors exportMenuTerms()'s return shape so callers can accumulate term_ids the same way.
+     */
+    public function exportTermsByIds(array $term_ids, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        if (empty($term_ids)) {
+            return ['row_count' => 0, 'term_ids' => [], 'done' => true, 'total' => 0];
+        }
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql  = $this->qb->termsByIdsQuery($term_ids, $offset, self::CHUNK_SIZE);
+        $rows = $wpdb->get_results($sql, ARRAY_A);
+        $ids  = [];
+        $count = 0;
+
+        foreach ($rows as $row) {
+            $ids[]  = (int) $row['term_id'];
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}terms` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        $total = count($term_ids);
+
+        return [
+            'row_count' => $count,
+            'term_ids'  => $ids,
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
+    }
+
+    /**
+     * Export wp_term_relationships for all exported post IDs and nav_menu term_taxonomy IDs.
+     * Covers Polylang language/translation assignments, categories, tags, nav_menu membership, etc.
+     */
+    public function exportTermRelationships(array $post_ids, array $tt_ids, int $offset, string $tmp_path): array
+    {
+        global $wpdb;
+
+        if (empty($post_ids) && empty($tt_ids)) {
+            return ['row_count' => 0, 'done' => true];
+        }
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $sql   = $this->qb->termRelationshipsQuery($post_ids, $tt_ids, $offset, self::CHUNK_SIZE);
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+
+        foreach ($rows as $row) {
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}term_relationships` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+
+        fclose($handle);
+
+        return [
+            'row_count' => $count,
+            'done'      => true,
+        ];
+    }
+
+    /**
+     * Export whitelisted wp_options rows.
+     *
+     * @param string[] $option_names
+     * @param string[] $groups  Option group slugs the user selected (e.g. from
+     *                          $job->option_groups) — used only to decide whether
+     *                          the Customizer Additional CSS should travel with
+     *                          this export; does not affect which option rows match.
+     */
+    public function exportOptions(array $option_names, string $tmp_path, array $groups = []): array
+    {
+        global $wpdb;
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        if (empty($option_names)) {
+            fclose($handle);
+            return ['row_count' => 0, 'done' => true];
+        }
+
+        $sql   = $this->qb->optionsQuery($option_names, 0, count($option_names) + 1);
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+        $exported_names = [];
+        $skipped_large  = 0;
+
+        foreach ($rows as $row) {
+            if (strlen((string) $row['option_value']) > self::MAX_OPTION_VALUE_BYTES) {
+                $skipped_large++;
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    error_log(sprintf(
+                        '[DEPLOYGUARD] Skipped oversized option "%s" (%d bytes) from export — treated as cache/log data, not a portable setting.',
+                        $row['option_name'],
+                        strlen((string) $row['option_value'])
+                    ));
+                }
+                continue;
+            }
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}options` VALUES(" . implode(', ', $values) . ");\n");
+            $exported_names[] = $row['option_name'];
+            $count++;
+        }
+
+        // When theme_mods are exported, also capture the Customizer Additional CSS.
+        // That CSS lives in wp_posts (post_type=custom_css), not in wp_options, so it
+        // won't appear in the rows above. Export it as a synthetic deployguard_customizer_css
+        // option so the importer can apply it via direct SQL and fix custom_css_post_id.
+        // Also triggered by the 'divi' group alone (independent of theme_mods_, which
+        // only travels via 'theme_plugins') since Divi's site-wide Custom CSS field
+        // writes through this same Additional-CSS post, not an et_-prefixed option —
+        // the Divi group should be a complete, self-contained export of Divi's
+        // settings without also requiring Theme & Plugin Settings to be ticked.
+        $has_theme_mods = (bool) array_filter($option_names, function (string $n): bool {
+            return strncmp($n, 'theme_mods_', 11) === 0;
+        });
+        if ($has_theme_mods || in_array('divi', $groups, true)) {
+            $post_id = (int) get_theme_mod('custom_css_post_id', 0);
+            if ($post_id) {
+                $post = get_post($post_id);
+                if ($post && $post->post_type === 'custom_css' && $post->post_content !== '') {
+                    $vals = ['NULL', '"deployguard_customizer_css"', $this->helper->escapeValue($post->post_content), '"off"'];
+                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}options` VALUES(" . implode(', ', $vals) . ");\n");
+                }
+            }
+        }
+
+        fclose($handle);
+
+        $result = [
+            'row_count'    => $count,
+            'done'         => true,
+            'options_keys' => $exported_names,
+        ];
+        if ($skipped_large > 0) {
+            $result['skipped_large_options'] = $skipped_large;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Collect safe option names, optionally limited to specific groups.
+     *
+     * @param string[] $groups       Group slugs to include; empty = all groups.
+     * @param string[] $theme_slugs  Theme slug(s) to scope 'theme_plugins'' theme_mods_ to; empty = active theme.
+     * @return string[]
+     */
+    public function getSafeOptionNames(array $groups = [], array $theme_slugs = []): array
+    {
+        [$all, $autoload_map] = $this->fetchOptionNamesWithAutoload();
+        return OptionsWhitelist::filter($all, $groups, $theme_slugs, $autoload_map);
+    }
+
+    /**
+     * Return safe option names keyed by group slug (used in scan step for UI display).
+     *
+     * @param string[] $groups       Group slugs to include; empty = all groups.
+     * @param string[] $theme_slugs  Theme slug(s) to scope 'theme_plugins'' theme_mods_ to; empty = active theme.
+     * @return array<string, string[]>
+     */
+    public function getGroupedOptionNames(array $groups = [], array $theme_slugs = []): array
+    {
+        [$all, $autoload_map] = $this->fetchOptionNamesWithAutoload();
+        $groups_def = OptionsWhitelist::getGroups();
+        $result     = [];
+
+        if (empty($groups)) {
+            return [];
+        }
+
+        foreach ($groups as $slug) {
+            if (!isset($groups_def[$slug])) {
+                continue;
+            }
+            $found = OptionsWhitelist::filter($all, [$slug], $theme_slugs, $autoload_map);
+            if (!empty($found)) {
+                $result[$slug] = $found;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * All wp_options names plus their autoload value, keyed for OptionsWhitelist's
+     * 'theme_plugins' catch-all (see OptionsWhitelist::filter()).
+     *
+     * @return array{0: string[], 1: array<string,string>} [option names, name => autoload]
+     */
+    private function fetchOptionNamesWithAutoload(): array
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results("SELECT option_name, autoload FROM `{$wpdb->prefix}options`", ARRAY_A);
+        return [array_column($rows, 'option_name'), array_column($rows, 'autoload', 'option_name')];
+    }
+
+    // -------------------------------------------------------------------------
+    // Full backup methods
+    // -------------------------------------------------------------------------
+
+    /**
+     * Return all non-view table names in the database, excluding this plugin's own
+     * transient staging/rollback tables (deployguard_tmp_*, deployguard_bak_*). Those exist only
+     * momentarily during/immediately after an import for merging and rollback — by
+     * the time any export runs they're either stale leftovers (pre-cleanup bug,
+     * since fixed in TableSwapper::upsert()) or a site-specific rollback snapshot,
+     * neither of which is meaningful on a destination site.
+     *
+     * @return string[]
+     */
+    public function getAllTables(): array
+    {
+        global $wpdb;
+        $tables = $wpdb->get_col("SHOW FULL TABLES WHERE Table_type != 'VIEW'");
+        return array_values(array_filter($tables, function (string $table): bool {
+            $short = preg_replace('/^' . preg_quote($wpdb->prefix, '/') . '/', '', $table, 1);
+            return strncmp($short, TableSwapper::TMP_PREFIX, strlen(TableSwapper::TMP_PREFIX)) !== 0
+                && strncmp($short, TableSwapper::BACKUP_PREFIX, strlen(TableSwapper::BACKUP_PREFIX)) !== 0;
+        }));
+    }
+
+    /**
+     * Export one full table (CREATE + all rows in chunks) to a file handle.
+     * Designed for full backup mode: called once per table per tick until $done = true.
+     *
+     * @param resource $handle    Open file handle (append mode).
+     * @param string   $table     Full table name (with DB prefix).
+     * @param int      $offset    Row offset to start from.
+     * @return array ['rows_written' => int, 'done' => bool, 'new_offset' => int]
+     */
+    public function exportTableChunk($handle, string $table, int $offset, float $maxSeconds = 5.0): array
+    {
+        global $wpdb;
+
+        if ($offset === 0) {
+            $create = $this->helper->getCreateStatement($table);
+            if ($create) {
+                fwrite($handle, "/* TABLE: {$table} */\n");
+                fwrite($handle, $create . ";\n\n");
+            }
+        }
+
+        $total_written = 0;
+        $done          = false;
+        $start         = microtime(true);
+
+        do {
+            $rows = $wpdb->get_results(
+                "SELECT * FROM {$this->helper->backquote($table)} LIMIT {$offset}, " . self::CHUNK_SIZE,
+                ARRAY_A
+            );
+
+            $count = 0;
+            if (is_array($rows)) {
+                foreach ($rows as $row) {
+                    $values = $this->rowToValues($row);
+                    fwrite($handle, "INSERT INTO {$this->helper->backquote($table)} VALUES(" . implode(', ', $values) . ");\n");
+                    $count++;
+                }
+            }
+
+            $offset        += $count;
+            $total_written += $count;
+            $done           = $count < self::CHUNK_SIZE;
+
+        } while (!$done && (microtime(true) - $start) < $maxSeconds);
+
+        if ($done) {
+            fwrite($handle, "\n");
+        }
+
+        return [
+            'rows_written' => $total_written,
+            'done'         => $done,
+            'new_offset'   => $offset,
+        ];
+    }
+
+    // -------------------------------------------------------------------------
+
+    private function openHandle(string $path)
+    {
+        return fopen($path, 'a') ?: null;
+    }
+
+    private function rowToValues(array $row): array
+    {
+        $values = [];
+        foreach ($row as $value) {
+            $values[] = is_null($value) ? 'NULL' : $this->helper->escapeValue($value);
+        }
+        return $values;
+    }
+}

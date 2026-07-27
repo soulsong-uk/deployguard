@@ -1,0 +1,187 @@
+<?php
+
+namespace DeployGuard\Installer;
+
+/*
+ * WordPress Coding Standards note: this file is part of the standalone
+ * installer (resources/installer/), which runs entirely outside WordPress —
+ * often before a WordPress install exists on disk at all (Full Backup's
+ * "bootstrap a fresh site" mode) or when wp-admin is broken (the whole reason
+ * a standalone restore path exists at all — see DeployGuard's project
+ * notes). esc_html()/esc_attr() and wp_enqueue_script() are WordPress
+ * functions with no fallback here, since WordPress itself isn't loaded.
+ * DEPLOYGUARD_INSTALLER_VERSION/DEPLOYGUARD_INSTALLER_SECRET are both
+ * plugin-generated (a hardcoded string and a bin2hex() secret respectively —
+ * never user input), and assets/wizard.js is a plain <script src> tag since
+ * there is no enqueue system to register it with.
+ */
+// phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped, WordPress.WP.EnqueuedResources.NonEnqueuedScript
+class Wizard
+{
+    public static function render(): void
+    {
+        ?><!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeployGuard — Installer</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f0f0f1;color:#1d2327;margin:0;padding:20px}
+.wrap{max-width:760px;margin:0 auto;background:#fff;border:1px solid #c3c4c7;border-radius:4px;padding:28px 32px}
+h1{font-size:1.4em;margin:0 0 20px;border-bottom:1px solid #e2e4e7;padding-bottom:12px;display:flex;align-items:baseline;gap:10px}
+h1 small{font-size:.55em;color:#9ca2a7;font-weight:normal}
+h2{font-size:1.1em;margin:0 0 16px}
+.step{display:none}
+.step.active{display:block}
+label{display:block;margin-bottom:4px;font-weight:600;font-size:.88em}
+input[type=text],input[type=password],select{width:100%;padding:7px 10px;border:1px solid #8c8f94;border-radius:3px;font-size:.93em;margin-bottom:14px;background:#fff}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+button,.btn{padding:8px 18px;border:1px solid #0073aa;border-radius:3px;background:#0073aa;color:#fff;cursor:pointer;font-size:.93em;text-decoration:none;display:inline-block;line-height:1.5}
+button:hover,.btn:hover{background:#006799}
+button:disabled{opacity:.5;cursor:not-allowed}
+.btn-sec{background:#f6f7f7;color:#1d2327;border-color:#8c8f94}
+.btn-sec:hover{background:#e2e4e7}
+.notice{padding:10px 14px;border-radius:3px;margin-bottom:14px;border-left:4px solid;font-size:.92em}
+.notice p{margin:0}
+.n-info{background:#f0f6fc;border-color:#72aee6}
+.n-ok{background:#edfaef;border-color:#00a32a}
+.n-err{background:#fcf0f1;border-color:#d63638}
+.n-warn{background:#fcf9e8;border-color:#dba617}
+table.checks{width:100%;border-collapse:collapse;margin-bottom:14px}
+table.checks td{padding:7px 8px;border-bottom:1px solid #f0f0f0;font-size:.9em;vertical-align:top}
+table.checks td:first-child{width:30px;text-align:center}
+.ok{color:#00a32a;font-size:1.1em}
+.fail{color:#d63638;font-size:1.1em}
+.chk-note{color:#646970}
+.pbar-wrap{margin:10px 0 16px}
+progress{width:100%;height:20px;border-radius:3px;display:block}
+.pbar-label{font-size:.85em;color:#646970;margin-top:4px}
+.log{background:#f6f7f7;border:1px solid #ddd;border-radius:3px;padding:10px 12px;max-height:180px;overflow-y:auto;font-size:.83em;font-family:monospace;white-space:pre-wrap;margin-top:10px}
+.box{border:1px solid #e2e4e7;border-radius:3px;padding:14px 16px;margin-bottom:14px}
+.box h3{margin:0 0 12px;font-size:.95em}
+code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>DeployGuard — Installer <small>v<?php echo DEPLOYGUARD_INSTALLER_VERSION; ?></small></h1>
+
+<!-- Step 1 -->
+<div id="step-1" class="step active">
+  <h2>Step 1: Select Package &amp; Configure</h2>
+  <div id="s1-loading" class="notice n-info"><p>Scanning for backup packages…</p></div>
+  <div id="s1-content" style="display:none">
+    <div class="box">
+      <h3>Backup Package</h3>
+      <label>Select package</label>
+      <select id="zip-select"></select>
+    </div>
+    <div id="s1-mode-notice" class="notice n-info" style="display:none"><p id="s1-mode-notice-msg"></p></div>
+    <div id="s1-unsupported-notice" class="notice n-err" style="display:none"><p id="s1-unsupported-notice-msg"></p></div>
+    <div class="box" id="db-box">
+      <h3>Database</h3>
+      <div id="cfg-note" class="notice n-info" style="display:none">
+        <p>An existing <code>wp-config.php</code> was found and will not be overwritten, so these fields — including the table prefix — are loaded from it and locked: the import must write tables under the prefix WordPress is already configured to look for, or the restored site won't find its own data. To use a different prefix, edit <code>wp-config.php</code> directly before running this installer.</p>
+      </div>
+      <div id="db-form">
+        <div class="row2">
+          <div><label>DB Host</label><input type="text" id="db-host" value="localhost" /></div>
+          <div><label>Database Name</label><input type="text" id="db-name" /></div>
+        </div>
+        <div class="row2">
+          <div><label>DB User</label><input type="text" id="db-user" /></div>
+          <div><label>DB Password</label><input type="password" id="db-pass" /></div>
+        </div>
+        <div style="max-width:200px"><label>Table Prefix</label><input type="text" id="db-prefix" value="wp_" /></div>
+      </div>
+    </div>
+    <div class="box" id="dest-box">
+      <h3>Destination</h3>
+      <label>Site URL <span style="font-weight:normal;color:#646970">(auto-detected — edit if wrong)</span></label>
+      <input type="text" id="dest-url" />
+    </div>
+    <button id="btn-preflight">Run Preflight Checks &rarr;</button>
+  </div>
+  <div id="s1-err" class="notice n-err" style="display:none"><p id="s1-err-msg"></p></div>
+</div>
+
+<!-- Step 2 -->
+<div id="step-2" class="step">
+  <h2>Step 2: Preflight Check</h2>
+  <table class="checks"><tbody id="checks-tbody"></tbody></table>
+  <div id="url-map-box" class="box" style="display:none;margin-top:16px">
+    <h3>URL Mapping</h3>
+    <label>Source URL (from backup)</label>
+    <input type="text" id="s2-source-url" readonly />
+    <label>Destination URL <span style="font-weight:normal;color:#646970">(edit if wrong — auto-matched to source protocol)</span></label>
+    <input type="text" id="s2-dest-url" />
+    <p style="margin:0;color:#646970;font-size:.85em">All URLs in the database will be rewritten from source to destination, including any mixed http/https references.</p>
+  </div>
+  <div id="plugins-box" class="box" style="display:none;margin-top:16px">
+    <h3>Plugins</h3>
+    <p style="margin:0 0 8px;color:#646970;font-size:.85em">This backup had these plugins active. Tick any you want disabled immediately after restore (e.g. a firewall or caching plugin that could interfere with a first look at the site).</p>
+    <div id="plugins-list"></div>
+  </div>
+  <div id="s2-err" class="notice n-err" style="display:none"><p id="s2-err-msg"></p></div>
+  <button id="btn-back" class="btn-sec" style="margin-right:8px">&larr; Back</button>
+  <button id="btn-begin" disabled>Begin Installation &rarr;</button>
+</div>
+
+<!-- Step 3 -->
+<div id="step-3" class="step">
+  <h2>Step 3: Extracting Files</h2>
+  <div class="pbar-wrap">
+    <progress id="prog-files" value="0" max="100"></progress>
+    <div class="pbar-label" id="prog-files-lbl">Starting…</div>
+  </div>
+  <div class="log" id="log-files"></div>
+</div>
+
+<!-- Step 4 -->
+<div id="step-4" class="step">
+  <h2>Step 4: Importing Database</h2>
+  <div class="pbar-wrap">
+    <progress id="prog-sql" value="0" max="100"></progress>
+    <div class="pbar-label" id="prog-sql-lbl">Starting…</div>
+  </div>
+  <div class="log" id="log-sql"></div>
+</div>
+
+<!-- Step 5 -->
+<div id="step-5" class="step">
+  <h2>Installation Complete</h2>
+  <div class="notice n-ok"><p><strong id="step5-message">Your site has been restored successfully.</strong></p></div>
+  <div id="nginx-notice" style="display:none;margin:16px 0;padding:14px 16px;background:#fff3cd;border-left:4px solid #d63638;border-radius:3px">
+    <h3 style="margin:0 0 8px">nginx permalink configuration required</h3>
+    <p style="margin:0 0 8px">This server runs <strong>nginx</strong>, which does not use <code>.htaccess</code>. Pretty permalinks will return 404 until you add the following block to your <strong>nginx server block config</strong> (e.g. <code>/etc/nginx/sites-available/your-site.conf</code>) and reload nginx:</p>
+    <pre id="nginx-config-snippet" style="background:#f6f7f7;padding:10px 12px;border-radius:3px;overflow-x:auto;font-size:.9em;margin:0"></pre>
+    <p style="margin:8px 0 0;font-size:.85em;color:#646970">After saving the config, run <code>nginx -t &amp;&amp; nginx -s reload</code> (or use your NAS admin panel to restart nginx), then go to <strong>WP Admin → Settings → Permalinks → Save Changes</strong> to flush the routing table.</p>
+  </div>
+  <p>
+    <a id="link-admin" href="#" class="btn" target="_blank">Open WP Admin &rarr;</a>
+    <button id="btn-cleanup" class="btn-sec" style="margin-left:10px">Delete installer &amp; backup ZIP</button>
+  </p>
+  <p style="font-size:.85em;color:#646970">Delete the <code>dg-installer</code> folder and the backup ZIP from your server when you are finished.</p>
+</div>
+
+<div id="global-err" class="notice n-err" style="display:none"><p id="global-err-msg"></p></div>
+</div>
+
+<script>
+// Baked in at build time (Full Backup export, or "Download Installer" on the
+// Packages page) into this installer's own config.php — see
+// DEPLOYGUARD_INSTALLER_SECRET / State::verifySecret(). Hex only (bin2hex
+// output), so no escaping is needed for this single-quoted JS context. Handed
+// off as a single global var, then everything else lives in the external
+// wizard.js asset below (so no application logic is embedded in this HTML).
+var INSTALLER_SECRET = '<?php echo DEPLOYGUARD_INSTALLER_SECRET; ?>';
+</script>
+<script src="assets/wizard.js"></script>
+</body>
+</html>
+<?php
+    }
+}
+// phpcs:enable WordPress.Security.EscapeOutput.OutputNotEscaped, WordPress.WP.EnqueuedResources.NonEnqueuedScript

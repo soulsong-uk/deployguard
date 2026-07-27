@@ -1,0 +1,365 @@
+<?php
+
+namespace DeployGuard\Notifications;
+
+defined('ABSPATH') || exit;
+
+/**
+ * Emails the site admin (or a configured address) a summary whenever WordPress
+ * finishes updating a plugin, theme, or core — whether triggered manually from
+ * wp-admin, via Safe Update, or by WordPress's own background auto-updater.
+ * The deployguard_update_notify['scope'] setting narrows this to only the latter
+ * ('auto_only') — see isAutomaticUpdate().
+ *
+ * Core notifications default OFF: WordPress already emails the admin natively
+ * for background core updates (WP_Automatic_Updater::send_email(), since 3.7),
+ * so this only adds value for a site that's disabled or never receives that
+ * native email. Plugins & Themes has no such native equivalent and defaults on.
+ *
+ * When notify_core/notify_plugins_themes IS enabled, this also suppresses
+ * WordPress's own native auto-update email for that same type
+ * (auto_core_update_send_email / auto_plugin_update_send_email /
+ * auto_theme_update_send_email — see maybeSuppressCoreEmail()/
+ * maybeSuppressPluginsThemesEmail()) to avoid sending two emails for the same
+ * event. Trade-off, surfaced as a warning on the settings page: our own email
+ * doesn't distinguish success from failure per item (see below), while WP's
+ * native core email specifically calls out failures — suppressing it loses
+ * that detail.
+ *
+ * Hooks upgrader_process_complete for the actual notification, since that's
+ * the point at which we know what happened — but ALSO hooks the same
+ * upgrader_pre_install/upgrader_pre_download points AutoBackupHooks uses,
+ * purely to snapshot each item's pre-update version, so the email can show
+ * "1.2.0 → 1.3.0" rather than just the new version. This can't be done from
+ * upgrader_process_complete alone: by then the old version is gone from disk,
+ * and worse, get_plugins()/wp_get_theme() are themselves cached (wp_cache
+ * group 'plugins', and WP_Theme's own 'themes' cache) — if anything earlier
+ * in the same request already called them (e.g. AutoUpdateHooks's pre-update
+ * version check, hooked to auto_update_plugin/auto_update_theme, which fire
+ * before the file swap), a naive post-update read here would silently return
+ * that stale pre-update data instead of the new version. Both caches are
+ * force-cleared before the post-update read to guard against exactly that.
+ *
+ * Deliberately does not attempt to distinguish success from failure per item
+ * within a bulk batch — WP_Upgrader's per-item result data isn't reliably
+ * exposed through this hook without relying on Skin internals that are even
+ * less stable than the hook_extra shape itself. This reports "an update ran"
+ * rather than guaranteeing every listed item fully succeeded — a reasonable
+ * trade-off for a notification feature (unlike AutoBackupHooks, nothing here
+ * blocks or depends on this being perfectly accurate).
+ *
+ * Also lists the filename(s) of any Auto-backup package(s) created for this
+ * same update run (see captureBackupFile()) — this is the one piece of
+ * information neither WordPress's native email nor a bare "updated" message
+ * provides, telling the admin exactly where their safety net is.
+ */
+class UpdateNotificationHooks
+{
+    /** @var array<string,string> plugin file => pre-update version */
+    private array $old_plugin_versions = [];
+
+    /** @var array<string,string> theme slug => pre-update version */
+    private array $old_theme_versions = [];
+
+    private ?string $old_core_version = null;
+
+    /** @var string[] backup package filenames created during this request */
+    private array $backup_files = [];
+
+    public function register(): void
+    {
+        add_filter('upgrader_pre_install',  [$this, 'capturePreInstallVersion'],      20, 2);
+        add_filter('upgrader_pre_download', [$this, 'capturePreDownloadCoreVersion'], 20, 4);
+        add_action('upgrader_process_complete', [$this, 'maybeNotify'], 10, 2);
+
+        // When our own email is configured to cover a given update type, suppress
+        // WordPress's native auto-update email for that same type to avoid sending
+        // two emails for the same event. These filters only ever fire for WP's own
+        // silent/background auto-updater, so no 'scope' check is needed here — unlike
+        // our email, WP's native one has no manual-update path to conflict with.
+        add_filter('auto_core_update_send_email', [$this, 'maybeSuppressCoreEmail']);
+        add_filter('auto_plugin_update_send_email', [$this, 'maybeSuppressPluginsThemesEmail']);
+        add_filter('auto_theme_update_send_email', [$this, 'maybeSuppressPluginsThemesEmail']);
+
+        add_action('deployguard_backup_created', [$this, 'captureBackupFile'], 10, 1);
+    }
+
+    /**
+     * Fired by ExportManager::createSyncBackup() (via AutoBackupHooks) the
+     * moment a backup package is written — strictly before upgrader_process_complete,
+     * so by the time maybeNotify() runs, every backup created during this
+     * update has already been recorded here.
+     */
+    public function captureBackupFile(string $zip_name): void
+    {
+        $this->backup_files[] = $zip_name;
+    }
+
+    /**
+     * @param mixed $send
+     * @return mixed
+     */
+    public function maybeSuppressCoreEmail($send)
+    {
+        if (!$send) {
+            return $send;
+        }
+        $settings = (array) get_option('deployguard_update_notify', []);
+        return ($settings['notify_core'] ?? false) ? false : $send;
+    }
+
+    /**
+     * @param mixed $send
+     * @return mixed
+     */
+    public function maybeSuppressPluginsThemesEmail($send)
+    {
+        if (!$send) {
+            return $send;
+        }
+        $settings = (array) get_option('deployguard_update_notify', []);
+        return ($settings['notify_plugins_themes'] ?? true) ? false : $send;
+    }
+
+    /**
+     * Snapshots a plugin/theme's pre-update version just before it's installed.
+     * Priority 20 (after AutoBackupHooks' priority 1) purely so this reads as
+     * "runs after the backup logic" — this never modifies $return, so the
+     * actual order doesn't affect correctness either way.
+     *
+     * @param mixed $return
+     * @param array $hook_extra
+     * @return mixed $return, unchanged — this only observes.
+     */
+    public function capturePreInstallVersion($return, array $hook_extra)
+    {
+        $type = $hook_extra['type'] ?? '';
+
+        if ($type === 'plugin') {
+            $file = $hook_extra['plugin'] ?? '';
+            if ($file !== '' && !isset($this->old_plugin_versions[$file])) {
+                if (!function_exists('get_plugins')) {
+                    require_once ABSPATH . 'wp-admin/includes/plugin.php';
+                }
+                $all = get_plugins();
+                $this->old_plugin_versions[$file] = $all[$file]['Version'] ?? '';
+            }
+        } elseif ($type === 'theme') {
+            $slug = $hook_extra['theme'] ?? '';
+            if ($slug !== '' && !isset($this->old_theme_versions[$slug])) {
+                $theme = wp_get_theme($slug);
+                $this->old_theme_versions[$slug] = $theme->exists() ? $theme->get('Version') : '';
+            }
+        }
+
+        return $return;
+    }
+
+    /**
+     * Snapshots the pre-update core version. Core has no per-item
+     * upgrader_pre_install (Core_Upgrader bypasses install_package — see
+     * AutoBackupHooks::maybeBackupCore()'s docblock), so this mirrors that
+     * class's choice of upgrader_pre_download instead.
+     *
+     * @param mixed  $reply
+     * @param string $package
+     * @param mixed  $upgrader
+     * @param array  $hook_extra
+     * @return mixed $reply, unchanged — this only observes.
+     */
+    public function capturePreDownloadCoreVersion($reply, $package, $upgrader, array $hook_extra)
+    {
+        if (($hook_extra['type'] ?? '') === 'core' && $this->old_core_version === null) {
+            $this->old_core_version = get_bloginfo('version');
+        }
+        return $reply;
+    }
+
+    /**
+     * @param mixed $upgrader   WP_Upgrader instance — ->skin identifies the trigger
+     *                          (Automatic_Upgrader_Skin for WordPress's own background
+     *                          auto-updater; anything else — Plugin_Upgrader_Skin,
+     *                          Bulk_*_Upgrader_Skin, or this plugin's own
+     *                          WP_Ajax_Upgrader_Skin-based Safe Update — is a deliberate,
+     *                          human-triggered update).
+     * @param array $hook_extra Upgrader context: action, type, plugin(s)/theme(s).
+     */
+    public function maybeNotify($upgrader, array $hook_extra): void
+    {
+        if (($hook_extra['action'] ?? '') !== 'update') {
+            return;
+        }
+
+        $settings = (array) get_option('deployguard_update_notify', []);
+
+        $scope = $settings['scope'] ?? 'auto_only';
+        if ($scope === 'auto_only' && !$this->isAutomaticUpdate($upgrader)) {
+            return;
+        }
+
+        $type  = $hook_extra['type'] ?? '';
+        $lines = [];
+
+        if ($type === 'plugin' || $type === 'theme') {
+            if (!($settings['notify_plugins_themes'] ?? true)) {
+                return;
+            }
+            $lines = $type === 'plugin' ? $this->pluginLines($hook_extra) : $this->themeLines($hook_extra);
+        } elseif ($type === 'core') {
+            if (!($settings['notify_core'] ?? false)) {
+                return;
+            }
+            $lines[] = $this->coreLine();
+        }
+
+        if (empty($lines)) {
+            if (defined('WP_DEBUG') && WP_DEBUG && in_array($type, ['plugin', 'theme'], true)) {
+                error_log('[DeployGuard] upgrader_process_complete: type=' . $type . ' but no items resolved from hook_extra — payload shape may have changed: ' . wp_json_encode($hook_extra));
+            }
+            return;
+        }
+
+        $this->sendEmail($lines, $settings);
+    }
+
+    /**
+     * True only for WordPress's own silent/background auto-updater
+     * (WP_Automatic_Updater::update(), typically WP-Cron), which always
+     * instantiates its upgraders with an Automatic_Upgrader_Skin — an internal,
+     * undocumented core class (see CLAUDE.md forward-compatibility watch list),
+     * so this fails closed (treated as NOT automatic) if it's ever missing or
+     * the upgrader has no ->skin, rather than risk over-firing "auto only"
+     * notifications for what might actually be a manual update.
+     */
+    private function isAutomaticUpdate($upgrader): bool
+    {
+        if (!class_exists('Automatic_Upgrader_Skin') || !isset($upgrader->skin)) {
+            return false;
+        }
+        return $upgrader->skin instanceof \Automatic_Upgrader_Skin;
+    }
+
+    private function pluginLines(array $hook_extra): array
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        // get_plugins() caches its scan in wp_cache group 'plugins' — force a fresh
+        // read, since anything earlier in this request (e.g. AutoUpdateHooks's
+        // pre-update version check) may have already cached the pre-update data.
+        wp_cache_delete('plugins', 'plugins');
+        $all = get_plugins();
+
+        $files = (!empty($hook_extra['plugins']) && is_array($hook_extra['plugins']))
+            ? $hook_extra['plugins']
+            : array_filter([$hook_extra['plugin'] ?? '']);
+
+        $lines = [];
+        foreach ($files as $file) {
+            $name = $all[$file]['Name']    ?? $file;
+            $new  = $all[$file]['Version'] ?? '';
+            $old  = $this->old_plugin_versions[$file] ?? '';
+            // translators: %1$s is the plugin name, %2$s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
+            $lines[] = trim(sprintf(__('Plugin: %1$s %2$s', 'deployguard'), $name, $this->versionSuffix($old, $new)));
+        }
+        return $lines;
+    }
+
+    private function themeLines(array $hook_extra): array
+    {
+        $slugs = (!empty($hook_extra['themes']) && is_array($hook_extra['themes']))
+            ? $hook_extra['themes']
+            : array_filter([$hook_extra['theme'] ?? '']);
+
+        // WP_Theme caches header data too (its own 'themes' cache group) — force a
+        // fresh read for the same reason as get_plugins() above. Cheap relative to
+        // the update that just ran; $clear_update_cache=false since we're not
+        // trying to touch WP's own update-checking transient here.
+        if (!empty($slugs)) {
+            wp_clean_themes_cache(false);
+        }
+
+        $lines = [];
+        foreach ($slugs as $slug) {
+            $theme = wp_get_theme($slug);
+            $name  = $theme->exists() ? $theme->get('Name') : $slug;
+            $new   = $theme->exists() ? $theme->get('Version') : '';
+            $old   = $this->old_theme_versions[$slug] ?? '';
+            // translators: %1$s is the theme name, %2$s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
+            $lines[] = trim(sprintf(__('Theme: %1$s %2$s', 'deployguard'), $name, $this->versionSuffix($old, $new)));
+        }
+        return $lines;
+    }
+
+    private function coreLine(): string
+    {
+        $new = get_bloginfo('version');
+        $old = $this->old_core_version ?? '';
+        // translators: %s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
+        return trim(sprintf(__('WordPress Core %s', 'deployguard'), $this->versionSuffix($old, $new)));
+    }
+
+    /**
+     * "(1.2.0 → 1.3.0)" when both the pre-update version is known and differs
+     * from the current one, "(now 1.3.0)" when only the new version is known
+     * (or they're unexpectedly identical), or "" if even that isn't available.
+     */
+    private function versionSuffix(string $old, string $new): string
+    {
+        if ($old !== '' && $new !== '' && $old !== $new) {
+            // translators: %1$s is the version before the update, %2$s is the version after.
+            return sprintf(__('(%1$s → %2$s)', 'deployguard'), $old, $new);
+        }
+        if ($new !== '') {
+            // translators: %s is the version now installed.
+            return sprintf(__('(now %s)', 'deployguard'), $new);
+        }
+        return '';
+    }
+
+    /**
+     * Sent as HTML (see htmlMailContentType()) since the custom heading setting
+     * allows arbitrary HTML — mixing that with a plain-text body would render
+     * literal tags in most mail clients, so the whole email is built as HTML
+     * for consistency. $lines/backup filenames are still plain strings, escaped
+     * here; only the admin-supplied heading is trusted as-is (already sanitized
+     * with wp_kses_post() on save — see SettingsAdmin::saveUpdateNotify()).
+     */
+    private function sendEmail(array $lines, array $settings): void
+    {
+        $to = trim((string) ($settings['email'] ?? ''));
+        if ($to === '' || !is_email($to)) {
+            $to = get_option('admin_email');
+        }
+        if (!$to || !is_email($to)) {
+            return;
+        }
+
+        $custom  = trim((string) ($settings['heading_text'] ?? ''));
+        $heading = $custom !== '' ? $custom : '<p>' . esc_html__('The following were updated:', 'deployguard') . '</p>';
+
+        $items_html = '<ul><li>' . implode('</li><li>', array_map('esc_html', $lines)) . '</li></ul>';
+
+        $backup_html = '';
+        if (!empty($this->backup_files)) {
+            $backup_html = '<p>' . esc_html__('Backup package(s) created for this update:', 'deployguard') . '</p>'
+                . '<ul><li>' . implode('</li><li>', array_map('esc_html', $this->backup_files)) . '</li></ul>';
+        }
+
+        $site    = get_bloginfo('name') ?: get_site_url();
+        // translators: %s is the site name (or URL, if no name is set).
+        $subject = sprintf(__('[%s] Updates completed', 'deployguard'), $site);
+        $body    = $heading . $items_html . $backup_html
+                 . '<p><a href="' . esc_url(get_site_url()) . '">' . esc_html(get_site_url()) . '</a></p>'
+                 . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
+
+        add_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
+        wp_mail($to, $subject, $body);
+        remove_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
+    }
+
+    public function htmlMailContentType(): string
+    {
+        return 'text/html';
+    }
+}

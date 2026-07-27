@@ -1,0 +1,109 @@
+<?php
+
+namespace DeployGuard\Installer;
+
+/*
+ * WordPress Coding Standards note: this file is part of the standalone
+ * installer (resources/installer/), running entirely outside WordPress.
+ * $wpdb doesn't exist here — there is no bootstrapped WordPress to own it,
+ * and even where one exists (Plugin/Theme/Core Backup restores), $wpdb would
+ * be connected to whatever's already configured in this site's wp-config.php,
+ * not necessarily the DB credentials the user is entering in the restore
+ * wizard for a fresh/different install — raw mysqli is the only option.
+ * wp_remote_get() is similarly unavailable, so downloadUrlToFile() falls back
+ * to cURL (or file_get_contents() with a stream context) directly. The
+ * mysqli_connect_error()/mysqli_error() messages thrown here are never
+ * echoed as raw HTML — bootstrap.php's AJAX dispatcher only ever surfaces
+ * them through json_encode().
+ */
+// phpcs:disable WordPress.DB.RestrictedFunctions, WordPress.Security.EscapeOutput.ExceptionNotEscaped, WordPress.WP.AlternativeFunctions
+class Db
+{
+    public static function readWpConfigDb(): array
+    {
+        $path = DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . 'wp-config.php';
+        if (!file_exists($path)) { return []; }
+        $content = @file_get_contents($path);
+        if ($content === false) { return []; }
+        $result = [];
+        foreach (['DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST'] as $const) {
+            if (preg_match("/define\s*\(\s*['\"]" . $const . "['\"]\s*,\s*'([^']*)'/", $content, $m)
+             || preg_match('/define\s*\(\s*[\'"]' . $const . '[\'"]\s*,\s*"([^"]*)"/', $content, $m)) {
+                $result[$const] = $m[1];
+            }
+        }
+        if (preg_match('/\$table_prefix\s*=\s*\'([^\']+)\'/', $content, $m)
+         || preg_match('/\$table_prefix\s*=\s*"([^"]+)"/', $content, $m)) {
+            $result['TABLE_PREFIX'] = $m[1];
+        }
+        return $result;
+    }
+
+    public static function dbConnect(string $host, string $user, string $pass, string $name): \mysqli
+    {
+        $conn = @mysqli_connect($host, $user, $pass, $name);
+        if (!$conn) {
+            throw new \Exception('Cannot connect to database: ' . mysqli_connect_error());
+        }
+        mysqli_set_charset($conn, 'utf8mb4');
+        return $conn;
+    }
+
+    public static function testDb(string $host, string $user, string $pass, string $name): array
+    {
+        if (!function_exists('mysqli_connect')) {
+            return ['ok' => false, 'error' => 'mysqli extension not available.'];
+        }
+        $conn = @mysqli_connect($host, $user, $pass);
+        if (!$conn) {
+            return ['ok' => false, 'error' => 'Cannot connect: ' . mysqli_connect_error()];
+        }
+        $safe = mysqli_real_escape_string($conn, $name);
+        if (!@mysqli_select_db($conn, $name)) {
+            $created = @mysqli_query($conn, "CREATE DATABASE IF NOT EXISTS `{$safe}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            if (!$created) {
+                mysqli_close($conn);
+                return ['ok' => false, 'error' => 'DB does not exist and could not be created: ' . mysqli_error($conn)];
+            }
+        }
+        mysqli_close($conn);
+        return ['ok' => true, 'error' => ''];
+    }
+
+    /**
+     * Download $url to $dest, checking the HTTP status rather than just "did the
+     * transfer complete" — a 404/error page would otherwise be silently saved and
+     * treated as a valid zip. Returns ['ok' => bool, 'http_code' => ?int, 'error' => ?string].
+     */
+    public static function downloadUrlToFile(string $url, string $dest): array
+    {
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            $fp = fopen($dest, 'wb');
+            curl_setopt_array($ch, [CURLOPT_FILE => $fp, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 120]);
+            curl_exec($ch);
+            $err  = curl_error($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            fclose($fp);
+            if ($err || $code < 200 || $code >= 300) {
+                @unlink($dest);
+                return ['ok' => false, 'http_code' => $code ?: null, 'error' => $err ?: "HTTP {$code}"];
+            }
+            return ['ok' => true, 'http_code' => $code, 'error' => null];
+        }
+
+        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 120]]);
+        $data = @file_get_contents($url, false, $context);
+        $code = 0;
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
+            $code = (int) $m[1];
+        }
+        if ($data === false || $code < 200 || $code >= 300) {
+            return ['ok' => false, 'http_code' => $code ?: null, 'error' => 'Cannot download from wordpress.org. Enable cURL or allow_url_fopen.'];
+        }
+        file_put_contents($dest, $data);
+        return ['ok' => true, 'http_code' => $code, 'error' => null];
+    }
+}
+// phpcs:enable WordPress.DB.RestrictedFunctions, WordPress.Security.EscapeOutput.ExceptionNotEscaped, WordPress.WP.AlternativeFunctions

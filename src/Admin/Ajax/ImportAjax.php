@@ -1,0 +1,351 @@
+<?php
+
+namespace DeployGuard\Admin\Ajax;
+
+defined('ABSPATH') || exit;
+
+use DeployGuard\Import\CompatibilityChecker;
+use DeployGuard\Import\ImportJob;
+use DeployGuard\Import\ImportManager;
+use DeployGuard\Import\PackageReader;
+
+/**
+ * AJAX surface for the Import Wizard and the accept/rollback lifecycle:
+ * upload → analyse (read manifest + compatibility check) → init → tick loop
+ * → swap (apply) → accept | rollback. swap()/rollback() deliberately skip
+ * wp_cache_flush() after touching the DB — see the inline notes on each —
+ * because it can trigger a fatal-error HTML page that corrupts the JSON
+ * response before wp_send_json_success() runs.
+ */
+class ImportAjax
+{
+    public function register(): void
+    {
+        add_action('wp_ajax_deployguard_import_upload',   [$this, 'ajax_upload']);
+        add_action('wp_ajax_deployguard_import_analyse',  [$this, 'ajax_analyse']);
+        add_action('wp_ajax_deployguard_import_init',     [$this, 'ajax_init']);
+        add_action('wp_ajax_deployguard_import_tick',     [$this, 'ajax_tick']);
+        add_action('wp_ajax_deployguard_import_swap',     [$this, 'ajax_swap']);
+        add_action('wp_ajax_deployguard_import_rollback', [$this, 'ajax_rollback']);
+        add_action('wp_ajax_deployguard_import_accept',   [$this, 'ajax_accept']);
+    }
+
+    public function ajax_upload(): void
+    {
+        $this->verifyNonce();
+
+        if (empty($_FILES['package_file'])) {
+            wp_send_json_error(['message' => 'No file uploaded.']);
+        }
+
+        $file = $_FILES['package_file'];
+
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            wp_send_json_error(['message' => 'Upload error code: ' . $file['error']]);
+        }
+
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        if ($ext !== 'zip') {
+            wp_send_json_error(['message' => 'Invalid file type. Expected a .deployguard.zip file.']);
+        }
+
+        // Extension alone is just a filename hint — check the actual file content
+        // starts with a real ZIP signature before trusting it any further (the
+        // extraction/manifest-parsing code downstream assumes a genuine zip).
+        $signature = @file_get_contents($file['tmp_name'], false, null, 0, 4);
+        $valid_zip_signatures = ["PK\x03\x04", "PK\x05\x06", "PK\x07\x08"];
+        if ($signature === false || !in_array($signature, $valid_zip_signatures, true)) {
+            wp_send_json_error(['message' => 'Invalid file type. Expected a .deployguard.zip file.']);
+        }
+
+        if (!function_exists('wp_handle_upload')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+
+        add_filter('upload_dir', [$this, 'redirectToImportsDir']);
+        try {
+            // 'zip' isn't in WordPress's default allowed mime types (deliberately, for
+            // security) — this is the same override WordPress core itself uses for its
+            // own plugin/theme .zip uploads. test_form is false since this request has
+            // no $_POST['action'] form field to check against.
+            $upload = wp_handle_upload($file, [
+                'test_form' => false,
+                'mimes'     => ['zip' => 'application/zip'],
+            ]);
+        } finally {
+            remove_filter('upload_dir', [$this, 'redirectToImportsDir']);
+        }
+
+        if (!empty($upload['error'])) {
+            wp_send_json_error(['message' => $upload['error']]);
+        }
+
+        wp_send_json_success([
+            'package_path' => $upload['file'],
+            'package_name' => basename($upload['file']),
+            'package_size' => filesize($upload['file']),
+        ]);
+    }
+
+    /**
+     * Redirects wp_handle_upload()'s destination from the default uploads/YYYY/MM/
+     * to this plugin's own imports directory, for the duration of a single upload.
+     *
+     * Must be public: registered via add_filter('upload_dir', [$this, ...]) and
+     * invoked by WP_Hook::apply_filters() from an entirely different class scope —
+     * call_user_func_array() enforces method visibility from the caller's scope,
+     * so a private method here fatals the moment WordPress's hook system tries
+     * to invoke it (confirmed live: "cannot access private method ... TypeError").
+     */
+    public function redirectToImportsDir(array $dirs): array
+    {
+        $import_dir = WP_CONTENT_DIR . '/deployguard-imports';
+        wp_mkdir_p($import_dir);
+
+        $dirs['path']   = $import_dir;
+        $dirs['url']    = content_url('deployguard-imports');
+        $dirs['subdir'] = '';
+
+        return $dirs;
+    }
+
+    public function ajax_analyse(): void
+    {
+        $this->verifyNonce();
+
+        $package_name = sanitize_text_field($_POST['package_name'] ?? '');
+        if ($package_name !== '') {
+            $package_path = $this->resolvePackagePath($package_name);
+            if ($package_path === null) {
+                wp_send_json_error(['message' => 'Package not found in packages directory.']);
+            }
+        } else {
+            $package_path = $this->resolveRawPackagePath($_POST['package_path'] ?? '');
+            if ($package_path === null) {
+                wp_send_json_error(['message' => 'Package file not found.']);
+            }
+        }
+
+        $reader = new PackageReader($package_path);
+        $result = $reader->read();
+
+        if (isset($result['error'])) {
+            wp_send_json_error(['message' => $result['error']]);
+        }
+
+        $result['compatibility'] = CompatibilityChecker::check($result['manifest'] ?? []);
+        $result['current_versions'] = $this->currentVersions($result['manifest'] ?? []);
+
+        wp_send_json_success($result);
+    }
+
+    /**
+     * Looks up what's currently installed on THIS (destination) site for
+     * each plugin/theme this package would restore, keyed by slug — lets
+     * the Import Wizard show "<current> -> <import>" so the admin knows what
+     * version they'd actually end up with, not just what's in the backup.
+     * Empty for any other package mode (nothing to compare against).
+     *
+     * @return array<string,string> slug => currently-installed version
+     */
+    private function currentVersions(array $manifest): array
+    {
+        $mode = $manifest['mode'] ?? '';
+        $current = [];
+
+        if ($mode === 'plugin_backup') {
+            if (!function_exists('get_plugins')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
+            $installed = get_plugins();
+            foreach (($manifest['plugin_backup']['plugins'] ?? []) as $p) {
+                $slug = $p['slug'] ?? '';
+                if ($slug === '') { continue; }
+                $slug_lower = strtolower($slug);
+                foreach ($installed as $file => $data) {
+                    $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+                    if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
+                        $current[$slug] = $data['Version'];
+                        break;
+                    }
+                }
+            }
+        } elseif ($mode === 'theme_backup') {
+            $installed = wp_get_themes();
+            foreach (($manifest['theme_backup']['themes'] ?? []) as $t) {
+                $slug = is_array($t) ? ($t['slug'] ?? '') : (string) $t;
+                if ($slug !== '' && isset($installed[$slug])) {
+                    $current[$slug] = $installed[$slug]->get('Version');
+                }
+            }
+        }
+
+        return $current;
+    }
+
+    public function ajax_init(): void
+    {
+        $this->verifyNonce();
+
+        $job = $this->jobFromPost();
+        $manifest_json = wp_unslash($_POST['manifest'] ?? '');
+        $manifest = json_decode($manifest_json, true);
+
+        if (!$manifest) {
+            wp_send_json_error(['message' => 'Invalid manifest data.']);
+        }
+
+        $manager = new ImportManager();
+        try {
+            $job_id = $manager->init($job, $manifest);
+        } catch (\Exception $e) {
+            wp_send_json_error(['message' => $e->getMessage()]);
+        }
+
+        wp_send_json_success(['job_id' => $job_id]);
+    }
+
+    public function ajax_tick(): void
+    {
+        $this->verifyNonce();
+
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($job_id)) {
+            wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        $manager = new ImportManager();
+        $result  = $manager->tick($job_id);
+
+        if (!empty($result['error'])) {
+            wp_send_json_error(['message' => $result['error']]);
+        }
+
+        wp_send_json_success($result);
+    }
+
+    public function ajax_swap(): void
+    {
+        $this->verifyNonce();
+
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($job_id)) {
+            wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        $manager = new ImportManager();
+        $result  = $manager->swap($job_id);
+
+        if (!empty($result['error'])) {
+            wp_send_json_error(['message' => $result['error']]);
+        }
+
+        // Do NOT call wp_cache_flush() here — after the table swap it triggers plugin
+        // hooks / shutdown functions that query the just-replaced tables and can output
+        // a WordPress fatal-error HTML page before wp_send_json_success() runs, breaking
+        // the JSON response. The object cache is naturally invalidated on the next page load.
+
+        wp_send_json_success($result);
+    }
+
+    public function ajax_rollback(): void
+    {
+        $this->verifyNonce();
+
+        $manager = new ImportManager();
+        $result  = $manager->rollback();
+
+        if (!empty($result['error'])) {
+            wp_send_json_error(['message' => $result['error']]);
+        }
+
+        // Do NOT call wp_cache_flush() here — after the rollback it triggers plugin
+        // hooks / shutdown functions that query the just-modified tables and can output
+        // a WordPress fatal-error HTML page before wp_send_json_success() runs, breaking
+        // the JSON response. The object cache is naturally invalidated on the next page load.
+        wp_send_json_success($result);
+    }
+
+    public function ajax_accept(): void
+    {
+        $this->verifyNonce();
+
+        $manager = new ImportManager();
+        $result  = $manager->accept();
+
+        if (!empty($result['noop'])) {
+            wp_send_json_error(['message' => 'No pending import to accept — it may already have been resolved.']);
+        }
+
+        wp_send_json_success($result);
+    }
+
+    private function jobFromPost(): ImportJob
+    {
+        $raw = [];
+
+        $package_name = sanitize_text_field($_POST['package_name'] ?? '');
+        if ($package_name !== '') {
+            $raw['package_path'] = $this->resolvePackagePath($package_name) ?? '';
+        } else {
+            $raw['package_path'] = $this->resolveRawPackagePath($_POST['package_path'] ?? '') ?? '';
+        }
+        $raw['source_url']        = esc_url_raw($_POST['source_url'] ?? '');
+        $raw['destination_url']   = get_site_url();
+        $raw['full_restore']      = !empty($_POST['full_restore']);
+        $raw['conflict_strategy'] = sanitize_key($_POST['conflict_strategy'] ?? 'overwrite_by_slug');
+        $raw['author_strategy']   = sanitize_key($_POST['author_strategy'] ?? 'map_to_admin');
+
+        return ImportJob::fromArray($raw);
+    }
+
+    private function resolvePackagePath(string $filename): ?string
+    {
+        $filename = basename($filename);
+        if ($filename === '' || $filename[0] === '.') { return null; }
+        $path       = WP_CONTENT_DIR . '/deployguard-packages/' . $filename;
+        return (file_exists($path) && is_file($path)) ? $path : null;
+    }
+
+    /**
+     * Confines an arbitrary POSTed package_path (used when the JS already has a
+     * full path in hand — a just-uploaded file, or a ?restore= filename resolved
+     * client-side — rather than a bare filename resolved via resolvePackagePath()
+     * above) to the two directories DeployGuard actually writes packages into.
+     * Without this, sanitize_text_field() alone does nothing to stop an admin-
+     * capable requester from pointing PackageReader at an arbitrary file elsewhere
+     * on disk — mirrors the realpath()+prefix guard ExportAjax::download_package()
+     * already uses for the equivalent download-side path.
+     */
+    private function resolveRawPackagePath($raw_path): ?string
+    {
+        $raw_path = sanitize_text_field((string) $raw_path);
+        if ($raw_path === '' || !file_exists($raw_path)) {
+            return null;
+        }
+
+        $real_path = realpath($raw_path);
+        if (!$real_path) {
+            return null;
+        }
+
+        foreach ([WP_CONTENT_DIR . '/deployguard-packages', WP_CONTENT_DIR . '/deployguard-imports'] as $dir) {
+            $allowed_dir = realpath($dir);
+            if ($allowed_dir && strncmp($real_path, $allowed_dir . DIRECTORY_SEPARATOR, strlen($allowed_dir) + 1) === 0) {
+                return $real_path;
+            }
+        }
+
+        return null;
+    }
+
+    private function verifyNonce(): void
+    {
+        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
+            wp_send_json_error(['message' => 'Invalid security token.'], 403);
+        }
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
+        }
+    }
+}

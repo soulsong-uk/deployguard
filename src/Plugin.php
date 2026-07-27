@@ -1,0 +1,149 @@
+<?php
+
+namespace DeployGuard;
+
+defined('ABSPATH') || exit;
+
+use DeployGuard\Admin\AdminMenu;
+use DeployGuard\Filesystem\Fs;
+use DeployGuard\Admin\CompatibilityNotice;
+use DeployGuard\Admin\SettingsAdmin;
+use DeployGuard\Admin\SafeUpdateAdmin;
+use DeployGuard\Admin\UpgradeMenu;
+use DeployGuard\Admin\Ajax\ExportAjax;
+use DeployGuard\Admin\Ajax\ImportAjax;
+use DeployGuard\Admin\Ajax\ImportHistoryAjax;
+use DeployGuard\Admin\Ajax\PackageAjax;
+use DeployGuard\Admin\Ajax\ReinstallAjax;
+use DeployGuard\Admin\Ajax\SafeUpdateAjax;
+use DeployGuard\AutoBackup\AutoBackupHooks;
+use DeployGuard\AutoUpdate\AutoUpdateHooks;
+use DeployGuard\Import\ImportCleanupHooks;
+use DeployGuard\Import\MaintenanceMode;
+use DeployGuard\Licensing\Tier;
+use DeployGuard\Notifications\UpdateNotificationHooks;
+
+/**
+ * Central bootstrap: registers every hook-owning class the plugin needs, and
+ * owns activation/deactivation (private upload-dir creation + cron scheduling).
+ *
+ * boot() splits registration into "runs everywhere" (backup/update/cleanup
+ * hooks — these must fire in cron and REST contexts too, not just wp-admin
+ * page loads) versus "admin screens/AJAX only" (gated behind is_admin()).
+ * A singleton purely to give plugins_loaded a single stable entry point;
+ * nothing here depends on repeated instantiation being safe.
+ */
+class Plugin
+{
+    private static ?Plugin $instance = null;
+
+    public static function instance(): self
+    {
+        if (null === self::$instance) {
+            self::$instance = new self();
+        }
+        return self::$instance;
+    }
+
+    private function __construct() {}
+
+    public function boot(): void
+    {
+        load_plugin_textdomain('deployguard', false, dirname(plugin_basename(DEPLOYGUARD_PLUGIN_FILE)) . '/languages');
+
+        // Runs in all contexts (admin, cron, REST) — upgrader hooks fire in cron for auto-updates.
+        (new AutoBackupHooks())->register();
+        (new AutoUpdateHooks())->register();
+        (new UpdateNotificationHooks())->register();
+        (new ImportCleanupHooks())->register();
+
+        // Front-end-only enforcement of a restore's continuous "maintenance
+        // mode" flag (see MaintenanceMode's docblock) — template_redirect
+        // only fires for a real front-end page render, never admin-ajax.php
+        // or wp-admin, so it can never collide with the Import Wizard's own
+        // tick loop the way holding WordPress's own .maintenance file open
+        // across requests would.
+        add_action('template_redirect', [MaintenanceMode::class, 'maybeBlockFrontend']);
+
+        if (is_admin()) {
+            (new AdminMenu())->register();
+            (new CompatibilityNotice())->register();
+            (new SettingsAdmin())->register();
+            (new ExportAjax())->register();
+            (new ImportAjax())->register();
+            (new ImportHistoryAjax())->register();
+            (new PackageAjax())->register();
+
+            // These 3 classes are physically absent from the free build's zip
+            // (see build/free-exclude-files.txt) — Tier::isPro() is baked false
+            // there, so this branch never executes and the missing files never
+            // get autoloaded. Keep this conditional; it's the only thing that
+            // makes the whole-file exclusion safe.
+            if (Tier::isPro()) {
+                $features       = (array) get_option('deployguard_features', []);
+                $safe_update_on = !isset($features['safe_update']) ? true : (bool) $features['safe_update'];
+                $reinstall_on   = !isset($features['reinstall'])   ? true : (bool) $features['reinstall'];
+
+                // SafeUpdateAdmin enqueues the one JS/CSS pair that injects UI for
+                // both Safe Update and Reinstall, so it registers if either is on.
+                if ($safe_update_on || $reinstall_on) {
+                    (new SafeUpdateAdmin())->register();
+                }
+                if ($safe_update_on) {
+                    (new SafeUpdateAjax())->register();
+                }
+                if ($reinstall_on) {
+                    (new ReinstallAjax())->register();
+                }
+            } else {
+                // Free-only upsell entry — physically absent from the Pro
+                // build too (see build/pro-exclude-files.txt); this check is
+                // the belt to that build step's suspenders. Also absent from
+                // the wporg build (build/wporg-exclude-files.txt), which has
+                // no upsell surface at all; the marker pair just below strips
+                // this call there too, since Tier::isPro() is false for
+                // wporg just like free, so this branch is reached either way.
+            }
+        }
+    }
+
+    public static function activate(): void
+    {
+        // Stored under wp-content/ (not uploads/) so packages never appear in the media library.
+        $dirs = [
+            WP_CONTENT_DIR . '/deployguard-packages',
+            WP_CONTENT_DIR . '/deployguard-imports',
+            WP_CONTENT_DIR . '/deployguard-tmp',
+        ];
+        foreach ($dirs as $dir) {
+            if (!is_dir($dir)) {
+                wp_mkdir_p($dir);
+            }
+            // Ensure the web server can read/traverse but not list the directory.
+            Fs::chmod($dir, 0755);
+            // Block direct HTTP access (Apache) and prevent directory listing.
+            // Downloads are served through the authenticated endpoint only.
+            if (!file_exists($dir . '/.htaccess')) {
+                Fs::putContents($dir . '/.htaccess',
+                    "Options -Indexes\n"
+                    . "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n"
+                    . "<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n"
+                );
+                Fs::chmod($dir . '/.htaccess', 0644);
+            }
+            if (!file_exists($dir . '/index.php')) {
+                Fs::putContents($dir . '/index.php', '<?php // Silence is golden.');
+                Fs::chmod($dir . '/index.php', 0644);
+            }
+        }
+
+        if (!wp_next_scheduled(ImportCleanupHooks::CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', ImportCleanupHooks::CRON_HOOK);
+        }
+    }
+
+    public static function deactivate(): void
+    {
+        wp_clear_scheduled_hook(ImportCleanupHooks::CRON_HOOK);
+    }
+}

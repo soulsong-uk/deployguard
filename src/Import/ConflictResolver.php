@@ -1,0 +1,432 @@
+<?php
+
+namespace DeployGuard\Import;
+
+defined('ABSPATH') || exit;
+
+/**
+ * Per-row conflict resolution for posts and terms/taxonomy during a
+ * selective import, implementing this plugin's default and only
+ * fully-supported strategy, 'overwrite_by_slug': match incoming rows to
+ * existing destination rows by slug (post_name / term slug) for an
+ * in-place update, or keep the source ID for a genuinely new row unless
+ * that ID collides with unrelated existing content, in which case it's
+ * nulled out so MySQL assigns a fresh one.
+ *
+ * Built for the plugin's actual use case — a dev site as the single source
+ * of truth being pushed to a deploy target — not for merging two
+ * independently-diverged sites. Under that assumption ID collisions are
+ * rare in practice; where one does occur, the newly-assigned ID can't be
+ * known ahead of time, so anything that references the old ID by value
+ * (not by DB foreign key) can't be resolved for that one row — an accepted,
+ * documented limitation rather than a bug, repeated consistently across
+ * resolve()/resolveTerm()/resolveTermTaxonomy() below.
+ *
+ * Every collision/slug lookup is cached per-instance (live_slugs,
+ * live_ids, live_term_slugs, etc.) since ConflictResolver is constructed
+ * once per import job and reused across every SqlImporter tick for that
+ * job — a fresh instance per request would repeat the same full-table
+ * scans on every AJAX call.
+ */
+class ConflictResolver
+{
+    private string $strategy;
+
+    // Cache live post slugs to avoid repeated queries: [post_type => [slug => ID]]
+    private array $live_slugs = [];
+
+    // Cache of all live post IDs (any type) to detect ID collisions for new posts
+    private ?array $live_ids = null;
+
+    // source_id → dest_id map built during overwriteBySlug remapping; used by
+    // ImportManager to fix up postmeta post_id values after all posts are imported.
+    private array $id_remap = [];
+
+    // Diagnostic: rows seen as "new" (no slug match in live).
+    private array $new_posts = [];
+
+    // Cache of live term slugs, scoped per taxonomy: [taxonomy => [slug => term_id]]
+    private array $live_term_slugs = [];
+
+    // Cache of all live term_ids (any taxonomy) to detect ID collisions for new terms
+    private ?array $live_term_ids = null;
+
+    // source_term_id → dest_term_id map built during resolveTerm(), nested per taxonomy so
+    // e.g. a category slug can't collide with an unrelated tag of the same slug; used to
+    // remap term_taxonomy.term_id and to resolve nav_menu_locations after import.
+    private array $term_id_remap = [];
+
+    // [taxonomy => [slug => dest_term_id]] — same data as $term_id_remap but keyed by slug,
+    // since nav_menu_locations is exported/restored by menu slug (term_ids don't survive
+    // migration).
+    private array $term_slug_map = [];
+
+    // Cache of live term_taxonomy rows, scoped per taxonomy: [taxonomy => [term_id => term_taxonomy_id]]
+    private array $live_term_taxonomy = [];
+
+    // Cache of all live term_taxonomy_ids (any taxonomy) to detect ID collisions.
+    private ?array $live_term_taxonomy_ids = null;
+
+    // source_term_taxonomy_id → dest_term_taxonomy_id map built during resolveTermTaxonomy();
+    // used to remap term_relationships.term_taxonomy_id. Flat (not nested by taxonomy) —
+    // term_taxonomy_id is a single global sequence regardless of taxonomy.
+    private array $tt_id_remap = [];
+
+    public function __construct(string $strategy = 'overwrite_by_slug')
+    {
+        $this->strategy = $strategy;
+    }
+
+    /**
+     * Resolve a single incoming post row against live data.
+     *
+     * Returns the row to insert (possibly modified), or null to skip the row.
+     *
+     * @param array $row  wp_posts row from the package.
+     * @return array|null Row to insert into temp table, or null to skip.
+     */
+    public function resolve(array $row): ?array
+    {
+        switch ($this->strategy) {
+            case 'overwrite_by_id':
+                return $row; // use incoming ID as-is; swap will overwrite
+
+            case 'skip_existing':
+                return $this->skipExisting($row);
+
+            case 'create_new':
+                return $this->createNew($row);
+
+            case 'overwrite_by_slug':
+            default:
+                return $this->overwriteBySlug($row);
+        }
+    }
+
+    /**
+     * Returns source_id → dest_id mapping built during slug-matching.
+     * ImportManager stores this and uses it to remap postmeta post_id values
+     * after the posts tick completes, so postmeta follows the remapped IDs.
+     *
+     * @return array<int,int>
+     */
+    public function getIdRemap(): array
+    {
+        return $this->id_remap;
+    }
+
+    public function getNewPosts(): array
+    {
+        return $this->new_posts;
+    }
+
+    /**
+     * Returns [taxonomy => [source_term_id => dest_term_id]] mapping built during
+     * resolveTerm(). Used to rewrite term_taxonomy.term_id so it follows the resolved term.
+     *
+     * @return array<string,array<int,int>>
+     */
+    public function getTermRemap(): array
+    {
+        return $this->term_id_remap;
+    }
+
+    /**
+     * Returns [taxonomy => [slug => dest_term_id]] mapping built during resolveTerm().
+     * nav_menu_locations is exported/restored by menu slug (source term_ids don't survive
+     * migration), so this is what ImportManager uses to resolve the final term_id for each
+     * location assignment (via the 'nav_menu' slice).
+     *
+     * @return array<string,array<string,int>>
+     */
+    public function getTermSlugMap(): array
+    {
+        return $this->term_slug_map;
+    }
+
+    /**
+     * Returns source_term_taxonomy_id → dest_term_taxonomy_id mapping built during
+     * resolveTermTaxonomy(). Used to remap term_relationships.term_taxonomy_id once all
+     * terms (any taxonomy) are resolved.
+     *
+     * @return array<int,int>
+     */
+    public function getTermTaxonomyRemap(): array
+    {
+        return $this->tt_id_remap;
+    }
+
+    private function overwriteBySlug(array $row): array
+    {
+        $live_id   = $this->findLiveId($row['post_name'] ?? '', $row['post_type'] ?? 'post');
+        $source_id = (int) ($row['ID'] ?? 0);
+
+        if ($live_id) {
+            $row['ID'] = $live_id; // remap to destination ID so REPLACE updates the right row
+            // Track remap so ImportManager can update postmeta post_id values after all posts imported.
+            if ($source_id && $source_id !== $live_id) {
+                $this->id_remap[$source_id] = $live_id;
+            }
+            return $row;
+        }
+
+        $slug         = $row['post_name'] ?? '';
+        $id_in_live   = $source_id && $this->idExistsInLive($source_id);
+
+        if ($id_in_live && $slug === '') {
+            // Empty slug — can't match by slug, but the same ID already exists in the
+            // destination (it's the same row from the original copy). Treat as an in-place
+            // update: keep the source ID so REPLACE INTO overwrites the correct dest row and
+            // postmeta at post_id=source_id stays correctly associated.
+            return $row;
+        }
+
+        // No slug match. If the source ID already exists in the destination (a DIFFERENT post
+        // owns that ID), set ID to NULL so MySQL auto-assigns a fresh ID rather than silently
+        // replacing unrelated content. NULL for an AUTO_INCREMENT column triggers auto-increment.
+        if ($id_in_live) {
+            $row['ID'] = null;
+        }
+        $this->new_posts[] = [
+            'type'        => $row['post_type'] ?? '?',
+            'slug'        => $slug,
+            'source_id'   => $source_id,
+            'id_collision' => $id_in_live,
+            'assigned_id'  => $row['ID'],
+        ];
+        return $row;
+    }
+
+    /**
+     * Resolve a single incoming wp_terms row against live data, scoped to its taxonomy (a
+     * category slug can't match/collide with an unrelated tag or nav_menu of the same slug).
+     *
+     * Mirrors overwriteBySlug(): match by slug within the given taxonomy; if found, remap to
+     * the destination's existing term_id (in-place update, since real associations already
+     * point at that term_id there). If not found, keep the source term_id unless it collides
+     * with an UNRELATED live term (term_id is a single sequence shared by every taxonomy —
+     * category, tag, another menu, etc.), in which case null it out so MySQL auto-assigns a
+     * fresh ID. Without this, TableSwapper's blind `REPLACE INTO` would silently overwrite
+     * whichever unrelated live term already owns that term_id.
+     *
+     * @param array  $row      wp_terms row from the package (term_id, name, slug, term_group).
+     * @param string $taxonomy The taxonomy this term belongs to (from the package's
+     *                         term_taxonomy.sql — see SqlImporter's pre-scan).
+     * @return array Row to insert into the temp table.
+     */
+    public function resolveTerm(array $row, string $taxonomy): array
+    {
+        $slug      = $row['slug'] ?? '';
+        $source_id = (int) ($row['term_id'] ?? 0);
+        $live_id   = $this->findLiveTermIdBySlug($slug, $taxonomy);
+
+        if ($live_id) {
+            $row['term_id'] = $live_id;
+            if ($source_id && $source_id !== $live_id) {
+                $this->term_id_remap[$taxonomy][$source_id] = $live_id;
+            }
+            if ($slug !== '') {
+                $this->term_slug_map[$taxonomy][$slug] = $live_id;
+            }
+            return $row;
+        }
+
+        $id_in_live = $source_id && $this->termIdExistsInLive($source_id);
+        if ($id_in_live) {
+            // Source ID collides with an unrelated live term. As with the equivalent posts
+            // case in overwriteBySlug(), the auto-assigned replacement ID isn't knowable here,
+            // so this specific term can't be resolved for FK fixups in this exact collision
+            // case — an accepted limitation matching existing precedent, not a new gap.
+            $row['term_id'] = null;
+        } elseif ($slug !== '') {
+            // Free ID kept as-is — final ID already known, record it now.
+            $this->term_slug_map[$taxonomy][$slug] = $source_id;
+        }
+        return $row;
+    }
+
+    /**
+     * Fallback for a wp_terms row whose taxonomy couldn't be determined from the package
+     * (a shared term_id with no matching row in term_taxonomy.sql — rare on any WP site
+     * migrated since the 4.3 shared-term split, but not impossible). Only checks for an ID
+     * collision, since slug matching needs a taxonomy to scope against — same accepted-
+     * limitation spirit as the collision case in resolveTerm() above.
+     *
+     * @param array $row wp_terms row from the package.
+     * @return array Row to insert into the temp table.
+     */
+    public function resolveTermUnknownTaxonomy(array $row): array
+    {
+        $source_id = (int) ($row['term_id'] ?? 0);
+        if ($source_id && $this->termIdExistsInLive($source_id)) {
+            $row['term_id'] = null;
+        }
+        return $row;
+    }
+
+    /**
+     * Resolve a single incoming wp_term_taxonomy row against live data. The row's own
+     * `taxonomy` column drives resolution — no separate taxonomy lookup needed here.
+     *
+     * @param array $row  wp_term_taxonomy row from the package.
+     * @return array Row to insert into the temp table.
+     */
+    public function resolveTermTaxonomy(array $row): array
+    {
+        $taxonomy       = $row['taxonomy'] ?? '';
+        $source_term_id = (int) ($row['term_id'] ?? 0);
+        $source_tt_id   = (int) ($row['term_taxonomy_id'] ?? 0);
+
+        // Rewrite the term_id FK to whatever resolveTerm() decided for this term.
+        $final_term_id  = $this->term_id_remap[$taxonomy][$source_term_id] ?? $source_term_id;
+        $row['term_id'] = $final_term_id;
+
+        // wp_term_taxonomy has a UNIQUE key on (term_id, taxonomy) — if a live term_taxonomy
+        // row already exists for this (now-resolved) term_id, its term_taxonomy_id MUST be
+        // reused, or inserting a second row for the same term_id would corrupt the migration.
+        $live_tt_id = $this->findLiveTermTaxonomyId($final_term_id, $taxonomy);
+        if ($live_tt_id) {
+            $row['term_taxonomy_id'] = $live_tt_id;
+            if ($source_tt_id && $source_tt_id !== $live_tt_id) {
+                $this->tt_id_remap[$source_tt_id] = $live_tt_id;
+            }
+            return $row;
+        }
+
+        $tt_id_in_live = $source_tt_id && $this->termTaxonomyIdExistsInLive($source_tt_id);
+        if ($tt_id_in_live) {
+            // Source term_taxonomy_id collides with an unrelated live row — null it so MySQL
+            // auto-assigns a fresh one, same reasoning/limitation as resolveTerm() above.
+            $row['term_taxonomy_id'] = null;
+        }
+        return $row;
+    }
+
+    private function skipExisting(array $row): ?array
+    {
+        $live_id = $this->findLiveId($row['post_name'] ?? '', $row['post_type'] ?? 'post');
+        return $live_id ? null : $row;
+    }
+
+    private function createNew(array $row): array
+    {
+        $slug = ($row['post_name'] ?? 'post') . '-imported-' . time();
+        $row['post_name']   = $slug;
+        $row['post_status'] = 'draft';
+        $row['ID'] = null; // NULL triggers AUTO_INCREMENT in positional INSERT
+        return $row;
+    }
+
+    private function findLiveId(string $slug, string $post_type): ?int
+    {
+        if (empty($slug)) {
+            return null;
+        }
+
+        if (!isset($this->live_slugs[$post_type])) {
+            $this->loadSlugs($post_type);
+        }
+
+        return $this->live_slugs[$post_type][$slug] ?? null;
+    }
+
+    private function loadSlugs(string $post_type): void
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT ID, post_name FROM `{$wpdb->prefix}posts`
+                 WHERE post_type = %s AND post_status != 'trash'",
+                $post_type
+            ),
+            ARRAY_A
+        );
+        $this->live_slugs[$post_type] = [];
+        foreach ($rows as $r) {
+            $this->live_slugs[$post_type][$r['post_name']] = (int) $r['ID'];
+        }
+    }
+
+    private function idExistsInLive(int $id): bool
+    {
+        if ($this->live_ids === null) {
+            global $wpdb;
+            $ids = $wpdb->get_col("SELECT ID FROM `{$wpdb->prefix}posts`");
+            $this->live_ids = array_flip(array_map('intval', $ids));
+        }
+        return isset($this->live_ids[$id]);
+    }
+
+    private function findLiveTermIdBySlug(string $slug, string $taxonomy): ?int
+    {
+        if (empty($slug)) {
+            return null;
+        }
+        if (!isset($this->live_term_slugs[$taxonomy])) {
+            $this->loadTermSlugs($taxonomy);
+        }
+        return $this->live_term_slugs[$taxonomy][$slug] ?? null;
+    }
+
+    private function loadTermSlugs(string $taxonomy): void
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT t.term_id, t.slug FROM `{$wpdb->prefix}terms` t
+                 INNER JOIN `{$wpdb->prefix}term_taxonomy` tt ON t.term_id = tt.term_id
+                 WHERE tt.taxonomy = %s",
+                $taxonomy
+            ),
+            ARRAY_A
+        );
+        $this->live_term_slugs[$taxonomy] = [];
+        foreach ($rows as $r) {
+            $this->live_term_slugs[$taxonomy][$r['slug']] = (int) $r['term_id'];
+        }
+    }
+
+    private function termIdExistsInLive(int $id): bool
+    {
+        if ($this->live_term_ids === null) {
+            global $wpdb;
+            $ids = $wpdb->get_col("SELECT term_id FROM `{$wpdb->prefix}terms`");
+            $this->live_term_ids = array_flip(array_map('intval', $ids));
+        }
+        return isset($this->live_term_ids[$id]);
+    }
+
+    private function findLiveTermTaxonomyId(int $term_id, string $taxonomy): ?int
+    {
+        if (!isset($this->live_term_taxonomy[$taxonomy])) {
+            $this->loadTermTaxonomy($taxonomy);
+        }
+        return $this->live_term_taxonomy[$taxonomy][$term_id] ?? null;
+    }
+
+    private function loadTermTaxonomy(string $taxonomy): void
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT term_id, term_taxonomy_id FROM `{$wpdb->prefix}term_taxonomy` WHERE taxonomy = %s",
+                $taxonomy
+            ),
+            ARRAY_A
+        );
+        $this->live_term_taxonomy[$taxonomy] = [];
+        foreach ($rows as $r) {
+            $this->live_term_taxonomy[$taxonomy][(int) $r['term_id']] = (int) $r['term_taxonomy_id'];
+        }
+    }
+
+    private function termTaxonomyIdExistsInLive(int $id): bool
+    {
+        if ($this->live_term_taxonomy_ids === null) {
+            global $wpdb;
+            $ids = $wpdb->get_col("SELECT term_taxonomy_id FROM `{$wpdb->prefix}term_taxonomy`");
+            $this->live_term_taxonomy_ids = array_flip(array_map('intval', $ids));
+        }
+        return isset($this->live_term_taxonomy_ids[$id]);
+    }
+}

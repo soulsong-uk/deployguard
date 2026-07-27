@@ -1,0 +1,152 @@
+<?php
+/**
+ * DeployGuard — Standalone Installer
+ *
+ * This folder (dg-installer/) sits alongside a *.deployguard.zip package at
+ * the root of the destination site (e.g. dropped into an empty hosting
+ * account, or next to an existing WordPress install for Plugin/Theme/Core
+ * Backup restores). Visit this file (dg-installer/bootstrap.php) in a
+ * browser to run the restore wizard.
+ *
+ * Supports Full Backup packages (bootstraps a fresh WordPress install — no
+ * existing WordPress required), and Plugin Backup / Theme Backup / Core
+ * Backup packages (restores files directly into an existing WordPress
+ * install — no database involved). Selective packages are not supported
+ * here; restore those via the Import Wizard inside wp-admin.
+ *
+ * WordPress.org Plugin Check note: this file deliberately has NO
+ * `defined('ABSPATH') || exit;` guard, and none should ever be added. That
+ * guard exists to stop a WordPress template/include file from being requested
+ * directly outside the WordPress bootstrap — the exact opposite of this
+ * file's purpose, which is to run standalone, on-demand, in a browser,
+ * frequently with no WordPress loaded (or even installed) at all — Full
+ * Backup's entire "restore onto an empty server" capability depends on
+ * ABSPATH never being required here. Plugin Check's
+ * missing_direct_file_access_protection finding on this file is expected and
+ * intentionally left unaddressed; "fixing" it would break the installer for
+ * its primary use case.
+ *
+ * This file acts as both the AJAX endpoint (when $_POST['installer_action']
+ * is set) and the HTML wizard UI (when loaded as a normal GET request) — it
+ * only dispatches; the actual logic lives in the classes under src/.
+ *
+ * Unlike the single-file installer this replaced, every piece of restore
+ * logic here ships as its own small, single-purpose class file (State,
+ * Environment, Db, Manifest, Sql\*, Actions\*, Wizard) rather than one large
+ * procedural script — see DeployGuard's project notes for why.
+ */
+
+define('DEPLOYGUARD_INSTALLER_VERSION', '1.0.0');
+
+// This installer's own folder (dg-installer/) — where its class files,
+// state file, and config.php live.
+define('DEPLOYGUARD_INSTALLER_SELF_DIR', __DIR__);
+
+// The destination site's root — dg-installer/'s parent directory. Every
+// filesystem operation that touches the site being restored (wp-config.php,
+// wp-content/, wp-admin/, .htaccess, the *.deployguard.zip package itself)
+// uses this, not DEPLOYGUARD_INSTALLER_SELF_DIR.
+define('DEPLOYGUARD_INSTALLER_ROOT', dirname(__DIR__));
+
+define('DEPLOYGUARD_STATE_FILE', DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'installer-state.json');
+
+// ─── Autoloader ────────────────────────────────────────────────────────────
+// Same PSR-4-ish pattern as the main plugin's own deployguard.php autoloader
+// (DeployGuard\ -> src/) — no Composer, matching this project's no-build-step
+// philosophy.
+spl_autoload_register(function (string $class): void {
+    $prefix = 'DeployGuard\\Installer\\';
+    if (strncmp($prefix, $class, strlen($prefix)) !== 0) {
+        return;
+    }
+    $relative = str_replace('\\', DIRECTORY_SEPARATOR, substr($class, strlen($prefix)));
+    $file     = DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . $relative . '.php';
+    if (file_exists($file)) {
+        require $file;
+    }
+});
+
+// ─── Per-package config ──────────────────────────────────────────────────
+// config.php is generated fresh for every package (Full-Backup auto-embed,
+// or the Packages page's "Download Installer" action) — never hand-written,
+// never checked into version control. It defines two constants:
+//   DEPLOYGUARD_INSTALLER_SECRET     — gates every AJAX action (State::verifySecret()).
+//   DEPLOYGUARD_INSTALLER_PACKAGE_ID — this installer copy's paired package identity.
+// Fails closed if it's missing rather than falling back to an empty secret
+// silently — matching the fail-closed philosophy documented on
+// State::verifySecret().
+$config_file = DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'config.php';
+if (!file_exists($config_file)) {
+    http_response_code(500);
+    exit('DeployGuard Installer: config.php not found next to bootstrap.php. Re-download this installer from DeployGuard\'s Export Wizard or Packages screen — this copy is incomplete.');
+}
+require $config_file;
+if (!defined('DEPLOYGUARD_INSTALLER_SECRET')) {
+    define('DEPLOYGUARD_INSTALLER_SECRET', '');
+}
+if (!defined('DEPLOYGUARD_INSTALLER_PACKAGE_ID')) {
+    define('DEPLOYGUARD_INSTALLER_PACKAGE_ID', '');
+}
+
+// Package-identity pairing (Duplicator-style): DEPLOYGUARD_INSTALLER_PACKAGE_ID
+// above is cross-checked against manifest.json's own installer.package_id by
+// Manifest::readManifest() — called from every action that reads a specific
+// *.deployguard.zip (PreflightAction, StartAction) — so this installer copy
+// refuses to proceed against any package it wasn't generated for.
+
+use DeployGuard\Installer\Actions\CleanupAction;
+use DeployGuard\Installer\Actions\PreflightAction;
+use DeployGuard\Installer\Actions\ScanAction;
+use DeployGuard\Installer\Actions\StartAction;
+use DeployGuard\Installer\Actions\TickFilesAction;
+use DeployGuard\Installer\Actions\TickSqlAction;
+use DeployGuard\Installer\State;
+use DeployGuard\Installer\Wizard;
+
+// ─── AJAX dispatcher ─────────────────────────────────────────────────────────
+
+if (isset($_POST['installer_action'])) {
+    header('Content-Type: application/json');
+    try {
+        $action = (string) $_POST['installer_action'];
+
+        // Every action requires the per-package secret (see
+        // State::verifySecret()) — scan/preflight/start included, since those
+        // used to run with no gate at all.
+        State::verifySecret();
+
+        switch ($action) {
+            case 'scan':
+                $result = (new ScanAction())->run();
+                break;
+            case 'preflight':
+                $result = (new PreflightAction())->run();
+                break;
+            case 'start':
+                $result = (new StartAction())->run();
+                break;
+            case 'tick_files':
+                State::verifyToken();
+                $result = (new TickFilesAction())->run();
+                break;
+            case 'tick_sql':
+                State::verifyToken();
+                $result = (new TickSqlAction())->run();
+                break;
+            case 'cleanup':
+                State::verifyToken();
+                $result = (new CleanupAction())->run();
+                break;
+            default:
+                throw new \Exception('Unknown action: ' . htmlspecialchars($action, ENT_QUOTES));
+        }
+        echo json_encode(['success' => true, 'data' => $result]);
+    } catch (\Throwable $e) {
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// ─── HTML wizard ─────────────────────────────────────────────────────────────
+
+Wizard::render();

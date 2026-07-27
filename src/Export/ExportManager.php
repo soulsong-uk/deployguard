@@ -1,0 +1,2447 @@
+<?php
+
+namespace DeployGuard\Export;
+
+defined('ABSPATH') || exit;
+
+use DeployGuard\Filesystem\Fs;
+use DeployGuard\Options\OptionsWhitelist;
+
+/**
+ * Orchestrates both export modes via AJAX ticks.
+ *
+ * SELECTIVE tick sequence:
+ *   sql_posts → sql_postmeta → sql_terms → sql_term_taxonomy
+ *   → sql_term_relationships → sql_termmeta → sql_options → [media_scan → media_batch(×N) →] manifest → done
+ *
+ * FULL BACKUP tick sequence:
+ *   sql_table (repeats per table) → files_scan → files_batch (repeats) → manifest → done
+ *
+ * Assumption: every tick method is idempotent-safe to re-run with the same
+ * ExportState (a client retry must not duplicate rows/progress) and always
+ * writes its file(s) under tmpDirForJob($job_id), which tickManifest() later
+ * zips up via its own hardcoded per-file list — see the note on
+ * ManifestBuilder for why that list and this one must be kept in sync by hand.
+ */
+class ExportManager
+{
+    private SqlExporter     $exporter;
+    private ManifestBuilder $manifest_builder;
+
+    public function __construct()
+    {
+        $this->exporter         = new SqlExporter();
+        $this->manifest_builder = new ManifestBuilder();
+    }
+
+    /**
+     * Build a FileExporter configured with the job's excluded extensions.
+     * Created per-call so the job's choices are always reflected.
+     */
+    private function makeFileExporter(ExportJob $job, array $extra_patterns = [], array $top_level_excludes = [], bool $exclude_top_level_files = false): FileExporter
+    {
+        $patterns = array_map(function (string $ext): string {
+            $ext = ltrim(trim($ext), '.');
+            return $ext !== '' ? ('*.' . $ext) : '';
+        }, $job->exclude_extensions ?: []);
+
+        foreach ($job->exclude_folders as $folder) {
+            $folder = trim($folder, '/\\ ');
+            if ($folder !== '') {
+                $patterns[] = '*/' . $folder . '/*';
+            }
+        }
+
+        return new FileExporter(array_filter(array_merge($patterns, $extra_patterns)), $top_level_excludes, $exclude_top_level_files);
+    }
+
+    /**
+     * WordPress's own core FOLDERS (wp-admin/wp-includes) are the one thing
+     * "Include Core" still gates at the folder level — everything else at the
+     * WordPress root is always scanned regardless (see resolveBackupDirs()).
+     * Returned as exact top-level names (see FileExporter's $top_level_excludes),
+     * not glob patterns — a glob like '*\/wp-admin/*' would also match a sibling
+     * WordPress install's own wp-admin subfolder nested elsewhere in the tree,
+     * which is real content that must NOT be discarded.
+     *
+     * The loose FILES WordPress core ships at the root alongside these two
+     * folders (index.php, wp-login.php, wp-config.php, etc.) are handled
+     * separately, by resolveScanFileExporter()/scan() passing
+     * FileExporter's blanket $exclude_top_level_files flag instead of a
+     * hand-maintained name list — a non-WordPress root-level FILE isn't a
+     * realistic scenario the way a non-WordPress root-level FOLDER (e.g. a
+     * sibling subdomain install) is, so "every loose file at the root" is a
+     * simpler and more robust rule than trying to enumerate WordPress's own
+     * file set (which would need to track new files across WP releases).
+     *
+     * Single source of truth for the folder list, used both by the unified
+     * scan-size estimate and by resolveScanFileExporter()'s per-target
+     * archiving pass, so they can never diverge on what counts as excluded.
+     */
+    private function coreFolderTopLevelExcludes(ExportJob $job): array
+    {
+        return $job->include_core ? [] : ['wp-admin', 'wp-includes'];
+    }
+
+    /**
+     * Resolves which FileExporter to use for a given full-backup scan dir/prefix
+     * pair. For the 'files/core/' (WordPress root) pass, this dedupes wp-content
+     * (already captured separately under 'files/wp-content/', so it must NOT be
+     * double-counted in this per-target archiving pass — unlike the unified
+     * scan-size estimate in scan(), which deliberately does its own single
+     * whole-root walk instead of calling this, precisely so it isn't split
+     * across two dirs_to_scan entries the same way) and, when include_core is
+     * off, also excludes wp-admin/wp-includes (coreFolderTopLevelExcludes()) and
+     * every loose root-level file (FileExporter's $exclude_top_level_files).
+     * The wp-content dedup itself is an exact top-level-only exclusion (see
+     * FileExporter's $top_level_excludes) rather than a glob pattern, so a
+     * sibling WordPress install's own nested wp-content folder — real content —
+     * is never mistaken for the site's own top-level one. Any other prefix
+     * passes through $default unchanged.
+     */
+    private function resolveScanFileExporter(ExportJob $job, string $dir, string $prefix, FileExporter $default): FileExporter
+    {
+        if ($prefix !== 'files/core/') {
+            return $default;
+        }
+
+        $top_level = $this->coreFolderTopLevelExcludes($job);
+        $extra     = [];
+
+        $wpc_abs  = rtrim(str_replace('\\', '/', WP_CONTENT_DIR), '/');
+        $dir_norm = rtrim(str_replace('\\', '/', $dir), '/');
+        if (strpos($wpc_abs . '/', $dir_norm . '/') === 0) {
+            $wpc_rel = substr($wpc_abs, strlen($dir_norm) + 1);
+            if (strpos($wpc_rel, '/') === false) {
+                // Common case: WP_CONTENT_DIR is a direct child of $dir.
+                $top_level[] = $wpc_rel;
+            } else {
+                // Rare: WP_CONTENT_DIR overridden to a nested location. Falls back to
+                // a glob pattern, which can't be exactly anchored the way a single
+                // top-level name can — an acceptable residual risk for a setup this
+                // unusual, versus the common single-segment case above.
+                $extra[] = '*/' . $wpc_rel;
+                $extra[] = '*/' . $wpc_rel . '/*';
+            }
+        }
+
+        // $top_level is only ever empty when include_core is true (see
+        // coreFolderTopLevelExcludes()), so reaching here with both empty
+        // already implies include_core is on and there's nothing to exclude.
+        if (empty($extra) && empty($top_level)) {
+            return $default;
+        }
+        return $this->makeFileExporter($job, $extra, $top_level, !$job->include_core);
+    }
+
+    // =========================================================================
+    // Scan
+    // =========================================================================
+
+    public function scan(ExportJob $job): array
+    {
+        global $wpdb;
+
+        $package_dir = $this->ensurePackageDir();
+        $writable    = wp_is_writable($package_dir);
+        $warnings    = [];
+
+        if (!$writable) {
+            $warnings[] = 'Package directory is not writable: ' . $package_dir;
+        }
+        if (!class_exists('ZipArchive')) {
+            $warnings[] = 'PHP ZipArchive extension is not available.';
+        }
+
+        if ($job->plugin_backup) {
+            return $this->scanPluginBackup($writable, $warnings);
+        }
+
+        if ($job->theme_backup || $job->core_backup) {
+            $fe   = new FileExporter();
+            $dirs = $this->getBackupDirs($job);
+            $size = array_sum(array_map([$fe, 'estimateSize'], array_keys($dirs)));
+            return [
+                'mode'         => $job->theme_backup ? 'theme_backup' : 'core_backup',
+                'content_size' => $size,
+                'writable'     => $writable,
+                'warnings'     => $warnings,
+                'can_proceed'  => $writable && class_exists('ZipArchive') && empty($warnings),
+            ];
+        }
+
+        if ($job->full_backup) {
+            $tables = $this->exporter->getAllTables();
+            $table_counts = [];
+            foreach ($tables as $table) {
+                $table_counts[$table] = (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`");
+            }
+
+            // The WordPress root is always a scan target now (see resolveBackupDirs()),
+            // so estimate from ABSPATH unconditionally — it already contains
+            // WP_CONTENT_DIR, so one whole-root walk covers both without double-
+            // counting wp-content. Deliberately NOT resolveScanFileExporter() here:
+            // that method dedupes wp-content OUT (correct for the real archiving
+            // pass, which scans wp-content and the root as two separate
+            // dirs_to_scan entries), which would make this single-walk estimate
+            // undercount by excluding wp-content from the only walk it does.
+            $fe           = $this->makeFileExporter($job, [], $this->coreFolderTopLevelExcludes($job), !$job->include_core);
+            $content_size = $fe->estimateSize(ABSPATH);
+
+            return [
+                'mode'         => 'full_backup',
+                'table_count'  => count($tables),
+                'total_rows'   => array_sum($table_counts),
+                // Full per-table breakdown is opt-in via Verbose Logging (see
+                // verboseExportLogging()) — otherwise the JS falls back to the
+                // table_count/total_rows summary above.
+                'table_counts' => $this->verboseExportLogging() ? $table_counts : null,
+                'content_size' => $content_size,
+                'writable'     => $writable,
+                'warnings'     => $warnings,
+                'can_proceed'  => $writable && class_exists('ZipArchive') && empty($warnings),
+            ];
+        }
+
+        // Selective scan
+        $post_counts = [];
+        foreach ($job->post_types as $type) {
+            $post_counts[$type] = (int) $wpdb->get_var(
+                $wpdb->prepare(
+                    "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
+                     WHERE post_type = %s AND post_status IN ('publish','draft','future','private','inherit')",
+                    $type
+                )
+            );
+        }
+
+        $menu_count = 0;
+        if ($job->include_menus) {
+            $menu_count = (int) $wpdb->get_var(
+                "SELECT COUNT(*) FROM `{$wpdb->prefix}terms` t
+                 INNER JOIN `{$wpdb->prefix}term_taxonomy` tt ON t.term_id = tt.term_id
+                 WHERE tt.taxonomy = 'nav_menu'"
+            );
+        }
+
+        $divi_template_count = 0;
+        if (in_array('divi', $job->option_groups, true)) {
+            $divi_types = $this->resolveDiviTemplatePostTypes();
+            if (!empty($divi_types)) {
+                $placeholders = implode(',', array_fill(0, count($divi_types), '%s'));
+                $divi_template_count = (int) $wpdb->get_var(
+                    $wpdb->prepare(
+                        "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
+                         WHERE post_type IN ($placeholders) AND post_status IN ('publish','draft','future','private','inherit')",
+                        ...$divi_types
+                    )
+                );
+            }
+        }
+
+        // Options: discover per group
+        $grouped_options = $this->exporter->getGroupedOptionNames(
+            $job->option_groups,
+            $this->resolveOptionThemeSlugs($job)
+        );
+
+        // Media dependency warning: if 'theme_plugins' group is included and customizer references
+        // media attachments, warn the operator if media files aren't being exported.
+        if (!$job->include_media && isset($grouped_options['theme_plugins'])) {
+            $active_theme = get_option('stylesheet', '');
+            if ($active_theme) {
+                $theme_mods = get_option('theme_mods_' . $active_theme, []);
+                $media_keys = ['custom_logo', 'header_image_attachment', 'background_image_attachment'];
+                foreach ($media_keys as $key) {
+                    if (!empty($theme_mods[$key]) && is_numeric($theme_mods[$key])) {
+                        $warnings[] = 'Customizer references media attachments (logo or header image). Enable "Include Media Files" to include them in this package.';
+                        break;
+                    }
+                }
+            }
+        }
+
+        return [
+            'mode'                => 'selective',
+            'post_counts'         => $post_counts,
+            'menu_count'          => $menu_count,
+            'divi_template_count' => $divi_template_count,
+            'safe_options'        => array_merge(...array_values($grouped_options) ?: [[]]),
+            'grouped_options'     => $grouped_options,
+            'writable'            => $writable,
+            'warnings'            => $warnings,
+            'can_proceed'         => $writable && class_exists('ZipArchive') && empty($warnings),
+        ];
+    }
+
+    // =========================================================================
+    // Init
+    // =========================================================================
+
+    public function init(ExportJob $job): string
+    {
+        $state_data = [
+            'job'      => $job->toArray(),
+            'progress' => 0,
+        ];
+
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+            $plugin_info = [];
+            if ($job->plugin_backup) {
+                // Capture plugin info at init time so the manifest can record versions
+                if (!function_exists('get_plugins')) {
+                    require_once ABSPATH . 'wp-admin/includes/plugin.php';
+                }
+                $all_plugins  = get_plugins();
+                $update_data  = get_site_transient('update_plugins');
+                $needs_update = is_object($update_data) ? ($update_data->response ?? []) : [];
+                foreach ($job->plugin_backup_slugs as $slug) {
+                    $slug_lower = strtolower(sanitize_key($slug));
+                    foreach ($all_plugins as $file => $data) {
+                        $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+                        if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
+                            $plugin_info[$slug_lower] = [
+                                'slug'        => $real_dir,
+                                'name'        => $data['Name'],
+                                'version'     => $data['Version'],
+                                'has_update'  => isset($needs_update[$file]),
+                                'new_version' => isset($needs_update[$file]) ? $needs_update[$file]->new_version : null,
+                            ];
+                            break;
+                        }
+                    }
+                }
+            }
+            $theme_info = [];
+            if ($job->theme_backup) {
+                // Same purpose as plugin_info above, for themes — lets the manifest
+                // record each backed-up theme's version at export time so the Import
+                // Wizard can show it next to the currently-installed version.
+                $all_themes = wp_get_themes();
+                foreach ($job->theme_backup_slugs as $slug) {
+                    if (isset($all_themes[$slug])) {
+                        $theme_info[] = [
+                            'slug'    => $slug,
+                            'name'    => $all_themes[$slug]->get('Name'),
+                            'version' => $all_themes[$slug]->get('Version'),
+                        ];
+                    }
+                }
+            }
+            $state_data += [
+                'next_tick'   => 'files_scan',
+                'plugin_info' => $plugin_info,
+                'theme_info'  => $theme_info,
+            ];
+        } elseif ($job->full_backup) {
+            $all_tables = $this->exporter->getAllTables();
+            $state_data += [
+                'next_tick'    => 'sql_table',
+                'all_tables'   => $all_tables,
+                'table_index'  => 0,
+                'table_offset' => 0,
+            ];
+        } else {
+            $state_data += [
+                'next_tick'          => 'sql_posts',
+                'offset'             => 0,
+                'post_ids'           => [],
+                'term_ids_to_export' => [],
+                'term_taxonomy_ids'  => [],
+                'options_keys'       => [],
+            ];
+        }
+
+        $state = new ExportState();
+        $state->set($state_data);
+
+        // Ensure per-job temp directory exists before any tick tries to write to it
+        wp_mkdir_p($this->tmpDirForJob($state->id()));
+
+        // Pre-create the temp ZIP using file_put_contents so the file exists on disk
+        // before ZipArchive touches it. ZipArchive then opens in modify mode (flag=0)
+        // rather than create mode, which stages its temp file in the same directory
+        // instead of the system temp dir. This avoids failures when open_basedir
+        // restricts PHP to the web root (e.g. Synology NAS), since ZipArchive's
+        // internal create-mode temp file would otherwise land outside the allowed path.
+        $zip_path = $this->tempZipPath($state->id());
+        // Minimal valid ZIP: end-of-central-directory record with zero entries (22 bytes)
+        file_put_contents($zip_path, "PK\x05\x06" . str_repeat("\x00", 18));
+
+        $archive = new PackageArchive($zip_path);
+        $archive->open();
+        $archive->close();
+
+        return $state->id();
+    }
+
+    // =========================================================================
+    // Tick dispatcher
+    // =========================================================================
+
+    public function tick(string $job_id): array
+    {
+        $state = ExportState::load($job_id);
+        $data  = $state->get();
+
+        if (!$data) {
+            return ['error' => 'Export state not found or expired.', 'done' => true];
+        }
+
+        $job  = ExportJob::fromArray($data['job']);
+        $tick = $data['next_tick'];
+
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+            return $this->tickFilesBackup($state, $data, $job, $tick, $job_id);
+        }
+
+        if ($job->full_backup) {
+            return $this->tickFullBackup($state, $data, $job, $tick, $job_id);
+        }
+
+        return $this->tickSelective($state, $data, $job, $tick, $job_id);
+    }
+
+    // =========================================================================
+    // Full backup ticks
+    // =========================================================================
+
+    private function tickFilesBackup(ExportState $state, array $data, ExportJob $job, string $tick, string $job_id): array
+    {
+        // Shared dispatcher for plugin, theme, and core backups.
+        // All three use the same files_scan → (files_batch | manifest → files_zip_exec) → done sequence.
+        // getBackupDirs() returns the appropriate directory map for each mode.
+        switch ($tick) {
+            case 'files_scan':     return $this->tickFilesScan($state, $data, $job, $job_id);
+            case 'files_batch':    return $this->tickFilesBatch($state, $data, $job, $job_id);
+            case 'files_zip_exec': return $this->tickFilesZipExec($state, $data, $job_id);
+            case 'manifest':       return $this->tickManifest($state, $data, $job, $job_id);
+            case 'done':           return $this->tickDone($state, $data, $job, $job_id);
+        }
+        return ['error' => 'Unknown files backup tick: ' . $tick, 'done' => true];
+    }
+
+    private function tickFullBackup(ExportState $state, array $data, ExportJob $job, string $tick, string $job_id): array
+    {
+        switch ($tick) {
+            case 'sql_table':
+                return $this->tickFullSqlTable($state, $data, $job);
+
+            case 'files_scan':
+                return $this->tickFilesScan($state, $data, $job, $job_id);
+
+            case 'files_batch':
+                return $this->tickFilesBatch($state, $data, $job, $job_id);
+
+            case 'files_zip_exec':
+                return $this->tickFilesZipExec($state, $data, $job_id);
+
+            case 'manifest':
+                return $this->tickManifest($state, $data, $job, $job_id);
+
+            case 'done':
+                return $this->tickDone($state, $data, $job, $job_id);
+        }
+
+        return ['error' => 'Unknown full backup tick: ' . $tick, 'done' => true];
+    }
+
+    /**
+     * Settings screen's "Verbose Logging" checkbox (deployguard_export option) —
+     * off by default, so a Full Backup's progress log shows one summary line for
+     * the whole database phase instead of one line per table. Only consulted by
+     * tickFullSqlTable(); other tick methods (files/media) already only emit
+     * batch-level summaries, never per-item messages, so there's nothing else
+     * currently noisy enough to need the same toggle.
+     */
+    private function verboseExportLogging(): bool
+    {
+        return !empty(get_option('deployguard_export', [])['verbose']);
+    }
+
+    private function tickFullSqlTable(ExportState $state, array $data, ExportJob $job): array
+    {
+        $all_tables   = $data['all_tables']   ?? [];
+        $table_index  = (int) ($data['table_index']  ?? 0);
+        $table_offset = (int) ($data['table_offset'] ?? 0);
+        $total_tables = count($all_tables);
+
+        if ($table_index >= $total_tables) {
+            $state->update(['next_tick' => 'files_scan', 'progress' => 60]);
+            // Unconditional, regardless of the verbose setting below — this is the one
+            // line non-verbose users get for the whole database phase, not silence.
+            return ['tick' => 'sql_table', 'done' => false, 'progress' => 60, 'next_tick' => 'files_scan', 'message' => "Exported {$total_tables} database tables"];
+        }
+
+        $table   = $all_tables[$table_index];
+        $tmp_dir = $this->tmpDirForJob($state->id());
+
+        if (!is_dir($tmp_dir)) {
+            wp_mkdir_p($tmp_dir);
+        }
+
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements across many ticks; WP_Filesystem's put_contents() has no append mode and would require re-reading+rewriting the whole growing .sql file every tick.
+        $sql_file = $tmp_dir . '/' . $table . '.sql';
+        $handle   = fopen($sql_file, 'a');
+
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file for table: ' . $table, 'done' => false];
+        }
+
+        $result = $this->exporter->exportTableChunk($handle, $table, $table_offset);
+        fclose($handle);
+        // phpcs:enable
+
+        $progress = (int) (($table_index / max($total_tables, 1)) * 60);
+
+        if ($result['done']) {
+            $state->update([
+                'table_index'  => $table_index + 1,
+                'table_offset' => 0,
+                'progress'     => $progress,
+                // Stay on sql_table tick — next call will process the next table
+                'next_tick'    => ($table_index + 1 >= $total_tables) ? 'files_scan' : 'sql_table',
+            ]);
+        } else {
+            $state->update([
+                'table_offset' => $result['new_offset'],
+                'progress'     => $progress,
+            ]);
+        }
+
+        return [
+            'tick'        => 'sql_table',
+            'table'       => $table,
+            'rows'        => $result['rows_written'],
+            'done_table'  => $result['done'],
+            'done'        => false,
+            'progress'    => $progress,
+            'next_tick'   => $state->get()['next_tick'] ?? 'sql_table',
+            // Per-table messages are opt-in via the Verbose Logging setting (default
+            // off — see verboseExportLogging()); continuation chunks stay silent
+            // either way. The one-line "Exported N database tables" summary above
+            // (when $table_index >= $total_tables) covers the non-verbose case.
+            'message'     => ($this->verboseExportLogging() && $table_offset === 0)
+                ? "Exporting table {$table} (" . ($table_index + 1) . "/{$total_tables})"
+                : '',
+        ];
+    }
+
+    private function tickFilesScan(ExportState $state, array $data, ExportJob $job, string $job_id): array
+    {
+        $tmp_dir   = $this->tmpDirForJob($job_id);
+        $list_file = $tmp_dir . '/files_list.json';
+
+        $resolved     = $this->resolveBackupDirs($job);
+        $dirs_to_scan = $resolved['dirs'];
+        $missing      = $resolved['missing'];
+        $skip_warning = null;
+
+        if (!empty($missing)) {
+            if (empty($dirs_to_scan)) {
+                // Nothing at all could be resolved. Covers Safe Update's single-item
+                // "no backup, no update" contract (one requested slug, that one is
+                // missing) and the degenerate multi-item case where every requested
+                // item is missing — either way there's nothing to hard-fail *from*,
+                // so this stays a fatal error.
+                return [
+                    'error' => 'Could not find on disk: ' . implode(', ', $missing)
+                        . '. No backup was created, so the update was not started.',
+                    'done'  => true,
+                ];
+            }
+            // Partial resolution: at least one requested item was found. A single
+            // missing/renamed/emptied plugin or theme (e.g. a bare single-file
+            // plugin like the classic "Hello Dolly" that never had its own
+            // directory to begin with) shouldn't discard an entire multi-item
+            // backup — skip it and continue with what was found.
+            $skip_warning = 'Skipped (not found on disk): ' . implode(', ', $missing);
+        }
+
+        $fe       = $this->makeFileExporter($job);
+        $total    = 0;
+        $scan_map = [];
+        foreach ($dirs_to_scan as $dir => $prefix) {
+            $scan_fe = $this->resolveScanFileExporter($job, $dir, $prefix, $fe);
+            $count  = $scan_fe->scan($dir, $tmp_dir . '/' . sanitize_key($prefix) . '_list.json');
+            $total += $count;
+            $scan_map[] = [
+                'dir'       => $dir,
+                'prefix'    => $prefix,
+                'list_file' => $tmp_dir . '/' . sanitize_key($prefix) . '_list.json',
+                'total'     => $count,
+            ];
+        }
+
+        $use_system_zip = $this->canUseSystemZip();
+        $next_tick      = $use_system_zip ? 'manifest' : 'files_batch';
+
+        $state->update([
+            'next_tick'          => $next_tick,
+            'system_zip_pending' => $use_system_zip,
+            'scan_map'           => $scan_map,
+            'scan_map_idx'       => 0,
+            'files_offset'       => 0,
+            'files_total'        => $total,
+            'progress'           => 62,
+        ]);
+
+        $message = "Found {$total} files to include";
+        $result  = [
+            'tick'     => 'files_scan',
+            'total'    => $total,
+            'done'     => false,
+            'progress' => 62,
+            'next_tick'=> $next_tick,
+            'message'  => $message,
+        ];
+        if ($skip_warning !== null) {
+            $result['messages'] = [$message, $skip_warning];
+        }
+        return $result;
+    }
+
+    private function tickFilesBatch(ExportState $state, array $data, ExportJob $job, string $job_id): array
+    {
+        $scan_map     = $data['scan_map']     ?? [];
+        $scan_map_idx = (int) ($data['scan_map_idx'] ?? 0);
+        $files_offset = (int) ($data['files_offset']  ?? 0);
+        $files_total  = (int) ($data['files_total']   ?? 0);
+
+        if ($scan_map_idx >= count($scan_map)) {
+            $state->update(['next_tick' => 'manifest', 'progress' => 88]);
+            return ['tick' => 'files_batch', 'done' => false, 'progress' => 88, 'next_tick' => 'manifest', 'message' => 'All files batched'];
+        }
+
+        $entry     = $scan_map[$scan_map_idx];
+        $zip_path  = $this->tempZipPath($job_id);
+        $archive   = new PackageArchive($zip_path);
+        $archive->open();
+
+        $result = $this->makeFileExporter($job)->addBatch(
+            $entry['list_file'],
+            $entry['dir'],
+            $entry['prefix'],
+            $files_offset,
+            $archive
+        );
+
+        $archive->close();
+
+        // Calculate overall progress: 62% → 88% across all files
+        $files_done_so_far = 0;
+        for ($i = 0; $i < $scan_map_idx; $i++) {
+            $files_done_so_far += $scan_map[$i]['total'];
+        }
+        $files_done_so_far += $result['new_offset'];
+        $progress = 62 + (int) (($files_done_so_far / max($files_total, 1)) * 26);
+
+        // Folder currently being processed, for the else-branch message below —
+        // computed before the state update so we can compare against the
+        // previously-shown folder and only emit a line when it actually changes,
+        // the same "one line per item, not per tick" convention plugin_backup/
+        // theme_backup already use for their "Backed up <slug>" messages.
+        $label       = $this->currentFolderLabel($result['last_rel'] ?? '');
+        $folder_name = rtrim($label, '/');
+        if ($folder_name === '') {
+            $folder_name = trim(str_replace('files/', '', $entry['prefix']), '/');
+        }
+        $last_shown_folder = $data['last_shown_folder'] ?? '';
+
+        if ($result['done']) {
+            $next_idx = $scan_map_idx + 1;
+            $state->update([
+                'scan_map_idx'       => $next_idx,
+                'files_offset'       => 0,
+                'progress'           => $progress,
+                'next_tick'          => ($next_idx >= count($scan_map)) ? 'manifest' : 'files_batch',
+                'last_shown_folder'  => $folder_name,
+            ]);
+        } else {
+            $state->update([
+                'files_offset'       => $result['new_offset'],
+                'progress'           => $progress,
+                'last_shown_folder'  => $folder_name,
+            ]);
+        }
+
+        $current = $state->get();
+
+        // For named-dir backups: suppress chunk messages, log only when that dir is fully done.
+        if ($job->plugin_backup) {
+            $slug    = trim(str_replace('plugins/', '', $entry['prefix']), '/');
+            $message = $result['done'] ? 'Backed up ' . $slug : '';
+        } elseif ($job->theme_backup) {
+            $slug    = trim(str_replace('themes/', '', $entry['prefix']), '/');
+            $message = $result['done'] ? 'Backed up theme: ' . $slug : '';
+        } else {
+            $message = ($folder_name !== $last_shown_folder) ? $folder_name : '';
+        }
+
+        return [
+            'tick'       => 'files_batch',
+            'added'      => $result['added'],
+            'done'       => false,
+            'progress'   => $current['progress'] ?? 0,
+            'next_tick'  => $current['next_tick'] ?? 'files_batch',
+            'message'    => $message,
+        ];
+    }
+
+    /**
+     * Derives a short "currently processing" folder label from the relative
+     * path of the last file archived in a batch — e.g. 'plugins/woocommerce/',
+     * 'themes/twentytwentyfour/', 'uploads/2024/03/', 'mu-plugins/'. Used by
+     * tickFilesBatch() to make Full Backup's single, undifferentiated
+     * wp-content/core scan report which subfolder it's currently in, instead
+     * of a static message that never changes across tens of thousands of files.
+     */
+    private function currentFolderLabel(string $rel): string
+    {
+        $dir = trim(dirname($rel), '/');
+        if ($dir === '' || $dir === '.') {
+            return '';
+        }
+
+        $segments = explode('/', $dir);
+        $label    = implode('/', array_slice($segments, 0, 2));
+
+        return $label . '/';
+    }
+
+    // =========================================================================
+    // Selective ticks (unchanged logic, reorganised)
+    // =========================================================================
+
+    private function tickSelective(ExportState $state, array $data, ExportJob $job, string $tick, string $job_id): array
+    {
+        $tmp_dir = $this->tmpDirForJob($job_id);
+
+        switch ($tick) {
+            case 'sql_posts':
+                return $this->tickSqlPosts($state, $data, $job, $tmp_dir);
+            case 'sql_postmeta':
+                return $this->tickSqlPostmeta($state, $data, $job, $tmp_dir);
+            case 'sql_terms':
+                return $this->tickSqlTerms($state, $data, $job, $tmp_dir);
+            case 'sql_term_taxonomy':
+                return $this->tickSqlTermTaxonomy($state, $data, $job, $tmp_dir);
+            case 'sql_term_relationships':
+                return $this->tickSqlTermRelationships($state, $data, $job, $tmp_dir);
+            case 'sql_termmeta':
+                return $this->tickSqlTermMeta($state, $data, $job, $tmp_dir);
+            case 'sql_options':
+                return $this->tickSqlOptions($state, $data, $job, $tmp_dir);
+            case 'plugin_theme_files_scan':
+                return $this->tickPluginThemeFilesScan($state, $data, $job, $tmp_dir, $job_id);
+            case 'plugin_theme_files_batch':
+                return $this->tickPluginThemeFilesBatch($state, $data, $job, $tmp_dir, $job_id);
+            case 'media_scan':
+                return $this->tickMediaScan($state, $data, $job, $tmp_dir, $job_id);
+            case 'sql_attach':
+                return $this->tickSqlAttach($state, $data, $tmp_dir);
+            case 'media_batch':
+                return $this->tickMediaBatch($state, $data, $job, $tmp_dir, $job_id);
+            case 'manifest':
+                return $this->tickManifest($state, $data, $job, $job_id);
+            case 'selective_zip_exec':
+                return $this->tickSelectiveZipExec($state, $data, $job_id);
+            case 'done':
+                return $this->tickDone($state, $data, $job, $job_id);
+        }
+
+        return ['error' => 'Unknown selective tick: ' . $tick, 'done' => true];
+    }
+
+    private function tickSqlPosts(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $offset  = (int) ($data['offset'] ?? 0);
+        $all_ids = $data['post_ids'] ?? [];
+
+        $divi_types  = in_array('divi', $job->option_groups, true) ? $this->resolveDiviTemplatePostTypes() : [];
+        $style_types = in_array('theme_plugins', $job->option_groups, true) ? $this->resolveGlobalStylesPostType() : [];
+        $acf_types   = $this->resolveAcfConfigPostTypes($job);
+
+        $types = array_unique(array_filter(array_merge(
+            $job->post_types,
+            $job->include_menus ? ['nav_menu_item', 'wp_navigation'] : [],
+            ($job->include_media && $job->media_mode !== 'related') ? ['attachment'] : [],
+            $divi_types,
+            $style_types,
+            $acf_types
+        )));
+
+        $result = $this->exporter->exportPosts($types, $offset, $tmp_dir . '/posts.sql');
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        $all_ids = array_unique(array_merge($all_ids, $result['post_ids']));
+        $done    = $result['done'];
+
+        $state->update([
+            'next_tick' => $done ? 'sql_postmeta' : 'sql_posts',
+            'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'post_ids'  => $all_ids,
+            'progress'  => $done ? 15 : max(5, (int) (($offset / max($result['total'], 1)) * 15)),
+        ]);
+
+        $current = $state->get();
+
+        // Describe what's actually contributing to this tick's rows rather than a
+        // blanket "Exporting posts..." — e.g. a Theme & Plugin Settings-only export
+        // (no post types/menus ticked) still exports one hidden wp_global_styles
+        // post, and "posts" reads as misleading when nothing from the Posts picker
+        // is involved at all.
+        $labels = [];
+        if (!empty($job->post_types)) { $labels[] = 'posts'; }
+        if ($job->include_menus) { $labels[] = 'menu items'; }
+        if ($job->include_media && $job->media_mode !== 'related') { $labels[] = 'media'; }
+        if (!empty($divi_types)) { $labels[] = 'Divi templates'; }
+        if (!empty($style_types)) { $labels[] = 'theme style data'; }
+        if (!empty($acf_types)) { $labels[] = 'SCF/ACF configuration'; }
+
+        $message = ($result['row_count'] > 0 && !empty($labels))
+            ? 'Exporting ' . implode(', ', $labels) . '…'
+            : '';
+
+        return ['tick' => 'sql_posts', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
+                'message' => $message];
+    }
+
+    private function tickSqlPostmeta(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $offset   = (int) ($data['offset'] ?? 0);
+        $post_ids = $data['post_ids'] ?? [];
+        $result   = $this->exporter->exportPostmeta($post_ids, $offset, $tmp_dir . '/postmeta.sql');
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        $done = $result['done'];
+        $state->update([
+            'next_tick' => $done ? 'sql_terms' : 'sql_postmeta',
+            'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'progress'  => $done ? 30 : 20,
+        ]);
+
+        $current = $state->get();
+        return ['tick' => 'sql_postmeta', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
+                'message' => $result['row_count'] > 0 ? 'Exporting post meta…' : ''];
+    }
+
+    /**
+     * Two internal sub-stages, both feeding the same 'term_ids_to_export' accumulator that
+     * tickSqlTermTaxonomy() consumes:
+     *   'menu'    — chunked export of ALL nav_menu terms site-wide (only when include_menus),
+     *               unchanged from the original menu-only implementation.
+     *   'content' — one-shot discovery+export of whatever OTHER terms (categories, tags,
+     *               Divi Library's scope/layout_type/module_width, etc.) the exported posts'
+     *               term_relationships actually reference — always runs, since
+     *               term_relationships.sql already exports those rows for any exported post
+     *               regardless of taxonomy (SelectiveQueryBuilder::termRelationshipsQuery()),
+     *               so their term/term_taxonomy definitions must travel too or the
+     *               relationship rows point at nothing on import.
+     */
+    private function tickSqlTerms(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $stage = $data['terms_stage'] ?? ($job->include_menus ? 'menu' : 'content');
+
+        // Capture menu location assignments and auto-add-pages settings once, up front —
+        // direct queries independent of the chunked terms export below (so they're
+        // unaffected by which offset/chunk or stage we're on).
+        $menu_locations = $data['menu_locations'] ?? null;
+        if ($menu_locations === null) {
+            $menu_locations = $job->include_menus ? $this->exporter->exportMenuLocations() : [];
+        }
+        $menu_auto_add = $data['menu_auto_add'] ?? null;
+        if ($menu_auto_add === null) {
+            $menu_auto_add = $job->include_menus ? $this->exporter->exportMenuAutoAdd() : [];
+        }
+
+        if ($stage === 'menu') {
+            $offset = (int) ($data['offset'] ?? 0);
+            $result = $this->exporter->exportMenuTerms($offset, $tmp_dir . '/terms.sql');
+
+            if (isset($result['error'])) {
+                return ['error' => $result['error'], 'done' => false];
+            }
+
+            $term_ids = array_unique(array_merge($data['term_ids_to_export'] ?? [], $result['term_ids']));
+            $done     = $result['done'];
+
+            $state->update([
+                'next_tick'          => 'sql_terms',
+                'terms_stage'        => $done ? 'content' : 'menu',
+                'offset'             => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+                'term_ids_to_export' => $term_ids,
+                'menu_locations'     => $menu_locations,
+                'menu_auto_add'      => $menu_auto_add,
+                'progress'           => $done ? 38 : 35,
+            ]);
+
+            $current = $state->get();
+            return ['tick' => 'sql_terms', 'rows' => $result['row_count'], 'done' => false,
+                    'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
+                    'message' => $result['row_count'] > 0 ? 'Exporting menus…' : ''];
+        }
+
+        // 'content' stage — one-shot, not chunked across ticks (term counts here are small
+        // relative to posts/postmeta; exportTermTaxonomy() already gets the same treatment).
+        $existing_ids = $data['term_ids_to_export'] ?? [];
+        $discovered   = $this->exporter->exportContentTermTaxonomyIds($data['post_ids'] ?? []);
+        $new_ids      = array_values(array_diff($discovered['term_ids'], $existing_ids));
+
+        if (!empty($new_ids)) {
+            $result = $this->exporter->exportTermsByIds($new_ids, 0, $tmp_dir . '/terms.sql');
+            if (isset($result['error'])) {
+                return ['error' => $result['error'], 'done' => false];
+            }
+        }
+
+        $term_ids = array_unique(array_merge($existing_ids, $new_ids));
+
+        $state->update([
+            'next_tick'          => 'sql_term_taxonomy',
+            'offset'             => 0,
+            'term_ids_to_export' => $term_ids,
+            'menu_locations'     => $menu_locations,
+            'menu_auto_add'      => $menu_auto_add,
+            'progress'           => 40,
+        ]);
+
+        return ['tick' => 'sql_terms', 'rows' => count($new_ids), 'done' => false,
+                'progress' => 40, 'next_tick' => 'sql_term_taxonomy',
+                'message' => count($new_ids) > 0 ? 'Exporting terms…' : ''];
+    }
+
+    private function tickSqlTermTaxonomy(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $result = $this->exporter->exportTermTaxonomy($data['term_ids_to_export'] ?? [], 0, $tmp_dir . '/term_taxonomy.sql');
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        $state->update(['next_tick' => 'sql_term_relationships', 'offset' => 0,
+                        'term_taxonomy_ids' => $result['term_taxonomy_ids'], 'progress' => 50]);
+
+        return ['tick' => 'sql_term_taxonomy', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => 50, 'next_tick' => 'sql_term_relationships',
+                'message' => $result['row_count'] > 0 ? 'Exporting term taxonomy…' : ''];
+    }
+
+    private function tickSqlTermRelationships(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $all_ids = $data['post_ids'] ?? [];
+
+        // Pass all exported post IDs so that Polylang language/translation assignments,
+        // categories, tags, and nav_menu membership are all included in the export.
+        $result = $this->exporter->exportTermRelationships($all_ids, $data['term_taxonomy_ids'] ?? [], 0, $tmp_dir . '/term_relationships.sql');
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        $state->update(['next_tick' => 'sql_termmeta', 'offset' => 0, 'progress' => 60]);
+
+        return ['tick' => 'sql_term_relationships', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => 60, 'next_tick' => 'sql_termmeta',
+                'message' => $result['row_count'] > 0 ? 'Exporting term relationships…' : ''];
+    }
+
+    private function tickSqlTermMeta(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $offset    = (int) ($data['offset'] ?? 0);
+        $term_ids  = $data['term_ids_to_export'] ?? [];
+        $result    = $this->exporter->exportTermMeta($term_ids, $offset, $tmp_dir . '/termmeta.sql');
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        $done = $result['done'];
+        $state->update([
+            'next_tick' => $done ? 'sql_options' : 'sql_termmeta',
+            'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'progress'  => $done ? 65 : 62,
+        ]);
+
+        $current = $state->get();
+        return ['tick' => 'sql_termmeta', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
+                'message' => $result['row_count'] > 0 ? 'Exporting term meta…' : ''];
+    }
+
+    private function tickSqlOptions(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
+    {
+        $names = $job->options_keys ?: $this->exporter->getSafeOptionNames(
+            $job->option_groups,
+            $this->resolveOptionThemeSlugs($job)
+        );
+
+        if (empty($names)) {
+            $next = $this->afterOptionsTick($job);
+            $state->update(['next_tick' => $next, 'options_keys' => [], 'progress' => 70]);
+            return ['tick' => 'sql_options', 'rows' => 0, 'done' => false,
+                    'progress' => 70, 'next_tick' => $next, 'message' => ''];
+        }
+
+        $result = $this->exporter->exportOptions($names, $tmp_dir . '/options.sql', $job->option_groups);
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
+
+        // Detect option values that are attachment post IDs (site_icon, custom_logo).
+        // These must travel as attachment SQL rows — and as files if media is being exported.
+        $option_att_ids = $this->collectOptionAttachmentIds($names);
+
+        // When media is NOT being exported we still need the attachment posts + postmeta
+        // in the SQL so the option value resolves to a real post on the destination.
+        if (!$job->include_media && !empty($option_att_ids)) {
+            $this->appendAttachmentSql($option_att_ids, $tmp_dir);
+        }
+
+        $next = $this->afterOptionsTick($job);
+        $state->update([
+            'next_tick'      => $next,
+            'options_keys'   => $result['options_keys'] ?? $names,
+            'option_att_ids' => $option_att_ids,
+            'progress'       => 70,
+        ]);
+
+        return ['tick' => 'sql_options', 'rows' => $result['row_count'], 'done' => false,
+                'progress' => 70, 'next_tick' => $next,
+                'message' => $result['row_count'] > 0 ? 'Exporting options…' : ''];
+    }
+
+    /**
+     * What comes after sql_options in the selective tick sequence: theme/plugin
+     * files (Export Wizard Step 4), then media, then manifest — whichever of
+     * these the job actually requested.
+     */
+    private function afterOptionsTick(ExportJob $job): string
+    {
+        if ($job->include_plugins || $job->include_themes) {
+            return 'plugin_theme_files_scan';
+        }
+        return $job->include_media ? 'media_scan' : 'manifest';
+    }
+
+    /** What comes after the theme/plugin files step: media, or straight to manifest. */
+    private function afterPluginThemeFilesTick(ExportJob $job): string
+    {
+        return $job->include_media ? 'media_scan' : 'manifest';
+    }
+
+    /**
+     * What comes after media's own scan/attach steps: skip the PHP batch loop
+     * straight to manifest when system zip is available (actual archiving is
+     * deferred until tickManifest(), same reasoning as afterPluginThemeFilesTick),
+     * otherwise fall through to the existing media_batch loop.
+     */
+    private function afterMediaFilesTick(bool $use_system_zip): string
+    {
+        return $use_system_zip ? 'manifest' : 'media_batch';
+    }
+
+    // =========================================================================
+    // Theme/plugin files ticks (selective mode — Export Wizard Step 4)
+    // =========================================================================
+
+    /**
+     * Theme slug(s) to scope the 'theme_plugins' option group's theme_mods_
+     * matching to. Mirrors resolveSelectiveFileDirs()'s theme resolution, but
+     * for the "Theme & Plugin Settings" checkbox rather than "Theme Files" —
+     * separate wizard concerns that happen to share the same $job->theme_slugs
+     * picker data.
+     *
+     * Only trusts $job->theme_slugs when Theme Files was actually enabled: the
+     * picker checkboxes keep their checked state (including the active theme
+     * being pre-checked by default) even when "Theme Files" itself is
+     * unchecked, so gating on include_themes avoids that becoming an implicit,
+     * accidental scoping signal. Empty return here means
+     * OptionsWhitelist::filter() falls back to the currently active theme —
+     * today's unchanged default for plain deploys that never touch Step 4.
+     *
+     * @return string[]
+     */
+    private function resolveOptionThemeSlugs(ExportJob $job): array
+    {
+        return ($job->include_themes && !empty($job->theme_slugs)) ? $job->theme_slugs : [];
+    }
+
+    /**
+     * Divi Theme Builder / Library post types (et_template, et_header_layout,
+     * et_body_layout, et_footer_layout, et_theme_builder, et_pb_layout, and any
+     * other current or future Divi type following the same et_ convention).
+     * These are registered show_ui => false, so they never appear in the Post
+     * Types picker (templates\export\wizard.php only queries show_ui => true
+     * types) — there's no way for a user to select them manually, so they're
+     * bundled automatically whenever "Divi (Theme, Builder & Settings)" is ticked, mirroring
+     * how tickSqlPosts() already auto-bundles nav_menu_item/wp_navigation for
+     * Navigation Menus.
+     *
+     * Divi only registers its classic Library post type (et_pb_layout) on a
+     * handful of specific wp-admin pages (checked via $pagenow in Divi's own
+     * includes/builder/core.php) — deliberately skipped everywhere else,
+     * including every admin-ajax.php request, for performance. Since this
+     * plugin's whole export tick loop runs over admin-ajax.php, et_pb_layout
+     * would silently never appear in get_post_types() here without forcing it —
+     * confirmed live: it was present via WP-CLI/front-end bootstrap but absent
+     * during a real deployguard_export_tick AJAX call, while sibling Theme Builder
+     * types (et_template etc., registered unconditionally elsewhere) came
+     * through fine. et_builder_load_library() is Divi's own public bootstrap
+     * function for this (also used internally to backfill AJAX actions that
+     * need it — see et_builder_should_load_library_only() in the same file);
+     * calling it is safe to repeat (its requires are require_once, and
+     * ET_Builder_Library::instance() is a singleton) if Divi already loaded it
+     * for this request via its own $pagenow check. Guarded by function_exists()
+     * since this is an internal Divi function, not documented Plugin API — see
+     * CLAUDE.md's "Forward-compatibility watch list".
+     *
+     * @return string[]
+     */
+    private function resolveDiviTemplatePostTypes(): array
+    {
+        if (function_exists('et_builder_load_library')) {
+            et_builder_load_library();
+        }
+
+        return array_values(array_filter(get_post_types(), function (string $post_type): bool {
+            return strncmp($post_type, 'et_', 3) === 0;
+        }));
+    }
+
+    /**
+     * WordPress core's Global Styles post type (wp_global_styles) — where a block
+     * theme's Site Editor "Styles" customizations (colors, typography, spacing
+     * overrides) actually live: one post per theme ever activated, linked to that
+     * theme via a wp_theme taxonomy term matching its stylesheet slug. Registered
+     * show_ui => false, same as Divi's et_ types above, so it never appears in the
+     * Post Types picker either — there's no way to select it manually. Bundled
+     * automatically whenever "Theme & Plugin Settings" is ticked, since this is
+     * unambiguously a theme setting, mirroring how Divi's types are bundled
+     * whenever the Divi group is ticked.
+     *
+     * No further plumbing is needed beyond including the post itself:
+     * tickSqlTerms()'s 'content' stage / exportContentTermTaxonomyIds() already
+     * discover and export term/term_taxonomy definitions for whatever taxonomy an
+     * exported post's term_relationships reference, regardless of which taxonomy
+     * that is, and ConflictResolver::resolveTerm()/resolveTermTaxonomy() are
+     * likewise already taxonomy-agnostic on import. Post-level conflict resolution
+     * is the same slug-based matching used for every other post — wp_global_styles
+     * posts have a deterministic slug ("wp-global-styles-{theme-slug}"), so an
+     * existing destination post for the same theme is updated in place rather
+     * than duplicated.
+     *
+     * @return string[]
+     */
+    private function resolveGlobalStylesPostType(): array
+    {
+        return post_type_exists('wp_global_styles') ? ['wp_global_styles'] : [];
+    }
+
+    /**
+     * ACF's own post types: acf-field-group and acf-field (the individual field
+     * definitions inside a group, post_parent = the owning group's post ID), plus
+     * acf-post-type/acf-taxonomy/acf-ui-options-page (custom post types, taxonomies,
+     * and options pages registered through ACF PRO's own UI, rather than code).
+     * acf-field-group/acf-post-type/acf-taxonomy/acf-ui-options-page are all
+     * show_ui => true and would otherwise each appear as their own Post Types
+     * checkbox, but acf-field is show_ui => false and never would — confirmed
+     * live — so a field group ticked on its own previously exported as an empty
+     * shell with none of its actual fields. All five are bundled together behind
+     * the single "SCF/ACF (Field Groups, Post Types & Taxonomies)" option group
+     * instead of exposing each as its own Post Types checkbox, mirroring how
+     * Divi's et_ templates are bundled behind its own settings group rather than
+     * picked individually.
+     *
+     * No conflict-resolution changes needed: these all have a deterministic slug
+     * (ACF's own generated key, e.g. field_6a5c23861aba8, or group_...), so the
+     * existing slug-based post matching already resolves them correctly, same as
+     * wp_global_styles above. acf-post-type/acf-taxonomy/acf-ui-options-page are
+     * ACF PRO-only features, hence the individual post_type_exists() guards below.
+     *
+     * @return string[]
+     */
+    private function resolveAcfConfigPostTypes(ExportJob $job): array
+    {
+        if (!in_array('acf_config', $job->option_groups, true)) {
+            return [];
+        }
+        return array_values(array_filter([
+            post_type_exists('acf-field-group')     ? 'acf-field-group'     : null,
+            post_type_exists('acf-field')            ? 'acf-field'          : null,
+            post_type_exists('acf-post-type')        ? 'acf-post-type'      : null,
+            post_type_exists('acf-taxonomy')         ? 'acf-taxonomy'       : null,
+            post_type_exists('acf-ui-options-page')  ? 'acf-ui-options-page' : null,
+        ]));
+    }
+
+    /**
+     * Directories to include when a selective export additionally requests
+     * theme and/or plugin files, bundled alongside the SQL/media content
+     * selective mode already exports — not a substitute for the dedicated
+     * Plugin/Theme Backup modes (plugin_backup_slugs/theme_backup_slugs).
+     *
+     * Themes: whichever themes were checked in the Export Wizard's theme
+     * picker ($job->theme_slugs), each including its parent theme's directory
+     * too if it's a child theme. Falls back to just the active theme if
+     * theme_slugs is empty (e.g. a direct API call bypassing the wizard) —
+     * the wizard's own JS validation normally prevents include_themes being
+     * set with no theme selected.
+     * Plugins: every installed plugin directory, matching the wizard's "All
+     * plugin directories" description. Single-file plugins (no directory of
+     * their own) are not included — there is no "plugins/{slug}/" layout for
+     * them to travel in.
+     */
+    private function resolveSelectiveFileDirs(ExportJob $job): array
+    {
+        $dirs = [];
+
+        if ($job->include_themes) {
+            $slugs = !empty($job->theme_slugs) ? $job->theme_slugs : [get_stylesheet()];
+            foreach ($slugs as $slug) {
+                $theme = wp_get_theme($slug);
+                if (!$theme->exists()) {
+                    continue;
+                }
+                $stylesheet_dir = $theme->get_stylesheet_directory();
+                $template_dir   = $theme->get_template_directory();
+                if (is_dir($stylesheet_dir) && !isset($dirs[$stylesheet_dir])) {
+                    $dirs[$stylesheet_dir] = 'themes/' . basename($stylesheet_dir) . '/';
+                }
+                if ($template_dir !== $stylesheet_dir && is_dir($template_dir) && !isset($dirs[$template_dir])) {
+                    $dirs[$template_dir] = 'themes/' . basename($template_dir) . '/';
+                }
+            }
+        }
+
+        if ($job->include_plugins) {
+            if (!function_exists('get_plugins')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
+            foreach (array_keys(get_plugins()) as $plugin_file) {
+                $real_dir  = dirname($plugin_file) === '.' ? basename($plugin_file, '.php') : dirname($plugin_file);
+                $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
+                if (is_dir($real_path) && !isset($dirs[$real_path])) {
+                    $dirs[$real_path] = 'plugins/' . $real_dir . '/';
+                }
+            }
+        }
+
+        return $dirs;
+    }
+
+    private function tickPluginThemeFilesScan(ExportState $state, array $data, ExportJob $job, string $tmp_dir, string $job_id): array
+    {
+        $dirs = $this->resolveSelectiveFileDirs($job);
+
+        $fe       = $this->makeFileExporter($job);
+        $total    = 0;
+        $scan_map = [];
+        foreach ($dirs as $dir => $prefix) {
+            $list_file = $tmp_dir . '/' . sanitize_key($prefix) . '_list.json';
+            $count     = $fe->scan($dir, $list_file);
+            $total    += $count;
+            $scan_map[] = ['dir' => $dir, 'prefix' => $prefix, 'list_file' => $list_file, 'total' => $count];
+        }
+
+        $after          = $this->afterPluginThemeFilesTick($job);
+        $use_system_zip = $this->canUseSystemZip() && !empty($scan_map);
+        // System zip available: skip the PHP batch loop entirely — the actual
+        // shell exec is deferred until tickManifest() (see pt_system_zip_pending),
+        // since it must run after the manifest/SQL files are already in the zip.
+        $next = $use_system_zip ? $after : (!empty($scan_map) ? 'plugin_theme_files_batch' : $after);
+
+        // Derive the actual bundled plugin/theme slugs from the resolved zip
+        // prefixes ('plugins/{slug}/', 'themes/{slug}/') rather than trusting
+        // $job->plugin_slugs/theme_slugs directly — plugins has no picker at all
+        // (always "every installed plugin"), and themes falls back to the active
+        // theme when nothing was explicitly checked. ManifestBuilder reads these
+        // resolved lists so manifest.content.plugin_slugs/theme_slugs always
+        // reflects exactly what got zipped, for the Import Wizard's restore picker.
+        $exported_plugin_slugs = [];
+        $exported_theme_slugs  = [];
+        foreach ($dirs as $prefix) {
+            if (strpos($prefix, 'plugins/') === 0) {
+                $exported_plugin_slugs[] = rtrim(substr($prefix, strlen('plugins/')), '/');
+            } elseif (strpos($prefix, 'themes/') === 0) {
+                $exported_theme_slugs[] = rtrim(substr($prefix, strlen('themes/')), '/');
+            }
+        }
+
+        $state->update([
+            'next_tick'              => $next,
+            'pt_scan_map'             => $scan_map,
+            'pt_scan_map_idx'         => 0,
+            'pt_files_offset'         => 0,
+            'pt_files_total'          => $total,
+            'pt_system_zip_pending'   => $use_system_zip,
+            'progress'                => 68,
+            'exported_plugin_slugs'   => $exported_plugin_slugs,
+            'exported_theme_slugs'    => $exported_theme_slugs,
+        ]);
+
+        return ['tick' => 'plugin_theme_files_scan', 'total' => $total, 'done' => false,
+                'progress' => 68, 'next_tick' => $next, 'message' => "Found {$total} theme/plugin files…"];
+    }
+
+    private function tickPluginThemeFilesBatch(ExportState $state, array $data, ExportJob $job, string $tmp_dir, string $job_id): array
+    {
+        $scan_map     = $data['pt_scan_map']     ?? [];
+        $scan_map_idx = (int) ($data['pt_scan_map_idx'] ?? 0);
+        $files_offset = (int) ($data['pt_files_offset']  ?? 0);
+
+        $after = $this->afterPluginThemeFilesTick($job);
+
+        if ($scan_map_idx >= count($scan_map)) {
+            $state->update(['next_tick' => $after, 'progress' => 71]);
+            return ['tick' => 'plugin_theme_files_batch', 'done' => false, 'progress' => 71,
+                    'next_tick' => $after, 'message' => 'Theme/plugin files archived'];
+        }
+
+        $entry    = $scan_map[$scan_map_idx];
+        $zip_path = $this->tempZipPath($job_id);
+        $archive  = new PackageArchive($zip_path);
+        $archive->open();
+
+        $result = $this->makeFileExporter($job)->addBatch(
+            $entry['list_file'],
+            $entry['dir'],
+            $entry['prefix'],
+            $files_offset,
+            $archive
+        );
+
+        $archive->close();
+
+        if ($result['done']) {
+            $next_idx  = $scan_map_idx + 1;
+            $next_tick = ($next_idx >= count($scan_map)) ? $after : 'plugin_theme_files_batch';
+            $state->update([
+                'pt_scan_map_idx' => $next_idx,
+                'pt_files_offset' => 0,
+                'progress'        => 70,
+                'next_tick'       => $next_tick,
+            ]);
+            return ['tick' => 'plugin_theme_files_batch', 'added' => $result['added'], 'done' => false,
+                    'progress' => 70, 'next_tick' => $next_tick, 'message' => 'Archiving theme/plugin files…'];
+        }
+
+        $state->update(['pt_files_offset' => $result['new_offset'], 'progress' => 69]);
+        return ['tick' => 'plugin_theme_files_batch', 'added' => $result['added'], 'done' => false,
+                'progress' => 69, 'next_tick' => 'plugin_theme_files_batch', 'message' => 'Archiving theme/plugin files…'];
+    }
+
+    // =========================================================================
+    // Media file ticks (selective mode)
+    // =========================================================================
+
+    private function tickMediaScan(ExportState $state, array $data, ExportJob $job, string $tmp_dir, string $job_id): array
+    {
+        $list_file   = $tmp_dir . '/media_files.json';
+        $uploads_dir = WP_CONTENT_DIR . '/uploads';
+
+        if ($job->media_mode === 'related') {
+            [$total, $att_ids] = $this->buildRelatedMediaList($data['post_ids'] ?? [], $uploads_dir, $list_file);
+
+            // Merge attachments referenced by exported options (e.g. site_icon, custom_logo).
+            $option_att_ids = array_map('intval', $data['option_att_ids'] ?? []);
+            $extra_att_ids  = array_values(array_diff($option_att_ids, $att_ids));
+            if (!empty($extra_att_ids)) {
+                $extra_paths = $this->resolveAttachmentPaths($extra_att_ids, $uploads_dir);
+                if (!empty($extra_paths)) {
+                    $existing = json_decode(file_get_contents($list_file), true) ?: [];
+                    file_put_contents($list_file, json_encode(array_values(array_unique(array_merge($existing, $extra_paths)))));
+                    $total += count($extra_paths);
+                }
+                $att_ids = array_values(array_unique(array_merge($att_ids, $extra_att_ids)));
+            }
+
+            $use_system_zip = $this->canUseSystemZip() && $total > 0;
+            $media_scan_map = $total > 0
+                ? [['dir' => $uploads_dir, 'prefix' => 'files/wp-content/uploads/', 'list_file' => $list_file, 'total' => $total]]
+                : [];
+
+            $next = !empty($att_ids) ? 'sql_attach' : $this->afterMediaFilesTick($use_system_zip);
+            $state->update([
+                'next_tick'               => $next,
+                'media_offset'            => 0,
+                'progress'                => 72,
+                'att_ids'                 => $att_ids,
+                'media_scan_map'          => $media_scan_map,
+                'media_system_zip_pending'=> $use_system_zip,
+            ]);
+        } else {
+            $total = 0;
+            $fe    = $this->makeFileExporter($job);
+            $total = $fe->scan($uploads_dir, $list_file);
+
+            $use_system_zip = $this->canUseSystemZip() && $total > 0;
+            $media_scan_map = $total > 0
+                ? [['dir' => $uploads_dir, 'prefix' => 'files/wp-content/uploads/', 'list_file' => $list_file, 'total' => $total]]
+                : [];
+
+            $next = $this->afterMediaFilesTick($use_system_zip);
+            $state->update([
+                'next_tick'                => $next,
+                'media_offset'             => 0,
+                'progress'                 => 72,
+                'media_scan_map'           => $media_scan_map,
+                'media_system_zip_pending' => $use_system_zip,
+            ]);
+        }
+        return ['tick' => 'media_scan', 'files' => $total, 'done' => false,
+                'progress' => 72, 'next_tick' => $next, 'message' => "Found {$total} media files…"];
+    }
+
+    private function tickSqlAttach(ExportState $state, array $data, string $tmp_dir): array
+    {
+        global $wpdb;
+        $att_ids = array_map('intval', array_filter($data['att_ids'] ?? []));
+
+        if (!empty($att_ids)) {
+            $ph = implode(',', array_fill(0, count($att_ids), '%d'));
+
+            // Append attachment wp_posts rows
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ({$ph})",
+                ...$att_ids
+            ), ARRAY_A);
+            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements to a growing export .sql file across many ticks; WP_Filesystem's put_contents() has no append mode.
+            if (!empty($rows)) {
+                $handle = fopen($tmp_dir . '/posts.sql', 'a');
+                if ($handle) {
+                    foreach ($rows as $row) {
+                        $values = array_map(
+                            fn($v) => is_null($v) ? 'NULL' : ('"' . $wpdb->_escape($v) . '"'),
+                            array_values($row)
+                        );
+                        fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
+                    }
+                    fclose($handle);
+                }
+            }
+
+            // Append attachment wp_postmeta rows
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $meta_rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT * FROM `{$wpdb->postmeta}` WHERE post_id IN ({$ph})",
+                ...$att_ids
+            ), ARRAY_A);
+            if (!empty($meta_rows)) {
+                $handle = fopen($tmp_dir . '/postmeta.sql', 'a');
+                if ($handle) {
+                    foreach ($meta_rows as $row) {
+                        $values = array_map(
+                            fn($v) => is_null($v) ? 'NULL' : ('"' . $wpdb->_escape($v) . '"'),
+                            array_values($row)
+                        );
+                        fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
+                    }
+                    fclose($handle);
+                }
+            }
+            // phpcs:enable
+        }
+
+        $next = $this->afterMediaFilesTick(!empty($data['media_system_zip_pending']));
+        $state->update(['next_tick' => $next, 'progress' => 74]);
+        return ['tick' => 'sql_attach', 'done' => false, 'progress' => 74,
+                'next_tick' => $next, 'message' => 'Exporting attachment records…'];
+    }
+
+    private function tickMediaBatch(ExportState $state, array $data, ExportJob $job, string $tmp_dir, string $job_id): array
+    {
+        $list_file   = $tmp_dir . '/media_files.json';
+        $uploads_dir = WP_CONTENT_DIR . '/uploads';
+        $offset      = (int) ($data['media_offset'] ?? 0);
+
+        $zip_path = $this->tempZipPath($job_id);
+        $archive  = new PackageArchive($zip_path);
+        $archive->open();
+
+        $result = $this->makeFileExporter($job)->addBatch(
+            $list_file,
+            $uploads_dir,
+            'files/wp-content/uploads/',
+            $offset,
+            $archive
+        );
+
+        $archive->close();
+
+        if ($result['done']) {
+            $state->update(['next_tick' => 'manifest', 'progress' => 88]);
+            return ['tick' => 'media_batch', 'added' => $result['added'], 'done' => false,
+                    'progress' => 88, 'next_tick' => 'manifest', 'message' => 'Media files archived'];
+        }
+
+        $progress = 72 + (int) (($result['new_offset'] / max($result['total'], 1)) * 16);
+        $state->update(['media_offset' => $result['new_offset'], 'progress' => $progress]);
+        return ['tick' => 'media_batch', 'added' => $result['added'], 'done' => false,
+                'progress' => $progress, 'next_tick' => 'media_batch',
+                'message' => "Archiving media files ({$result['new_offset']}/{$result['total']})…"];
+    }
+
+    /**
+     * Build a media file list (as absolute paths) for the 'related' media mode.
+     * Finds: featured images (_thumbnail_id), directly attached (post_parent),
+     * Gutenberg block IDs ("id":N, wp-image-N), URL references (/uploads/…)
+     * in post_content and postmeta (Divi, Elementor, ACF, WPBakery, etc.).
+     * Returns the number of files written to $list_file.
+     */
+    private function buildRelatedMediaList(array $post_ids, string $uploads_dir, string $list_file): array
+    {
+        global $wpdb;
+
+        if (empty($post_ids)) {
+            file_put_contents($list_file, '[]');
+            return [0, []];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($post_ids), '%d'));
+
+        // Featured images: _thumbnail_id meta value is the attachment ID.
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $featured_ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT CAST(meta_value AS UNSIGNED) FROM `{$wpdb->postmeta}`
+             WHERE meta_key = '_thumbnail_id' AND post_id IN ({$placeholders})",
+            ...$post_ids
+        ));
+
+        // For content scanning we only want non-attachment posts — attachment records have no
+        // meaningful content that references other images.
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $content_post_ids = array_map('intval', $wpdb->get_col($wpdb->prepare(
+            "SELECT ID FROM `{$wpdb->posts}` WHERE ID IN ({$placeholders}) AND post_type != 'attachment'",
+            ...$post_ids
+        )));
+
+        $inline_ids = [];
+        $url_paths  = [];
+
+        if (!empty($content_post_ids)) {
+            $content_ph   = implode(',', array_fill(0, count($content_post_ids), '%d'));
+
+            // post_content scan (Gutenberg + classic editor)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $content_rows = $wpdb->get_col($wpdb->prepare(
+                "SELECT post_content FROM `{$wpdb->posts}` WHERE ID IN ({$content_ph})",
+                ...$content_post_ids
+            ));
+            foreach ($content_rows as $content) {
+                if (empty($content)) {
+                    continue;
+                }
+                // Gutenberg core media blocks embed the attachment ID inside the opening block
+                // comment: <!-- wp:image {"id":123} -->, <!-- wp:cover {"id":123} -->, etc.
+                // Scope strictly to known Gutenberg media block types to avoid false positives
+                // from Divi 5 / other builders whose JSON also contains numeric "id" fields for
+                // structural elements (sections, rows, columns) that aren't attachment IDs.
+                preg_match_all(
+                    '/<!--\s*wp:(?:image|gallery|media-text|cover|audio|video|file)\s+[^-]*"id"\s*:\s*(\d+)/i',
+                    $content,
+                    $block_matches
+                );
+                foreach ($block_matches[1] as $id) {
+                    $inline_ids[] = (int) $id;
+                }
+                // Classic editor / Gutenberg img markup: class="wp-image-123"
+                preg_match_all('/wp-image-(\d+)/', $content, $class_matches);
+                foreach ($class_matches[1] as $id) {
+                    $inline_ids[] = (int) $id;
+                }
+                $this->extractUploadPaths($content, $url_paths);
+            }
+
+            // postmeta scan: Elementor JSON (_elementor_data), Divi, ACF, WPBakery, etc.
+            // Builders store layout data including image URLs in postmeta, not post_content.
+            // Params built as one flat array (not `...$content_post_ids, $extra`) — PHP 7.4
+            // (this plugin's minimum) doesn't allow a positional argument after a spread.
+            $meta_query_params   = $content_post_ids;
+            $meta_query_params[] = '%' . $wpdb->esc_like('uploads') . '%';
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $meta_values = $wpdb->get_col($wpdb->prepare(
+                "SELECT meta_value FROM `{$wpdb->postmeta}`
+                 WHERE post_id IN ({$content_ph})
+                   AND meta_value LIKE %s
+                   AND meta_key NOT IN ('_wp_attached_file','_wp_attachment_metadata',
+                                        '_thumbnail_id','_edit_lock','_edit_last','_wp_old_slug')",
+                ...$meta_query_params
+            ));
+            foreach ($meta_values as $meta_value) {
+                if (!empty($meta_value)) {
+                    $this->extractUploadPaths($meta_value, $url_paths);
+                }
+            }
+        }
+
+        // Reverse-lookup attachment IDs for URL-based references
+        $url_ids   = [];
+        $url_paths = array_values(array_unique($url_paths));
+        if (!empty($url_paths)) {
+            // Also try stripping the image-size suffix (image-300x200.jpg → image.jpg)
+            // so we match the primary attachment record.
+            $base_paths = $url_paths;
+            foreach ($url_paths as $rel) {
+                $no_size = preg_replace('/-\d+x\d+(\.\w+)$/', '$1', $rel);
+                if ($no_size !== $rel) {
+                    $base_paths[] = $no_size;
+                }
+            }
+            $base_paths = array_values(array_unique($base_paths));
+            $url_ph     = implode(',', array_fill(0, count($base_paths), '%s'));
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $url_ids = $wpdb->get_col($wpdb->prepare(
+                "SELECT DISTINCT post_id FROM `{$wpdb->postmeta}`
+                 WHERE meta_key = '_wp_attached_file' AND meta_value IN ({$url_ph})",
+                ...$base_paths
+            ));
+        }
+
+        $att_ids = array_values(array_unique(array_filter(
+            array_map('intval', array_merge($featured_ids, $inline_ids, $url_ids))
+        )));
+
+        if (empty($att_ids)) {
+            file_put_contents($list_file, '[]');
+            return [0, []];
+        }
+
+        $paths = $this->resolveAttachmentPaths($att_ids, $uploads_dir);
+        file_put_contents($list_file, json_encode($paths));
+        return [count($paths), $att_ids];
+    }
+
+    /**
+     * Given a list of attachment post IDs, return absolute paths of all related files
+     * (primary file + all generated image size variants) that exist on disk.
+     *
+     * @param int[]  $att_ids
+     * @param string $uploads_dir  Absolute path to wp-content/uploads
+     * @return string[]
+     */
+    private function resolveAttachmentPaths(array $att_ids, string $uploads_dir): array
+    {
+        global $wpdb;
+        if (empty($att_ids)) {
+            return [];
+        }
+        $uploads_dir = rtrim($uploads_dir, '/\\');
+        $ph          = implode(',', array_fill(0, count($att_ids), '%d'));
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $primary_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT post_id, meta_value FROM `{$wpdb->postmeta}`
+             WHERE post_id IN ({$ph}) AND meta_key = '_wp_attached_file'",
+            ...$att_ids
+        ));
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $meta_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT post_id, meta_value FROM `{$wpdb->postmeta}`
+             WHERE post_id IN ({$ph}) AND meta_key = '_wp_attachment_metadata'",
+            ...$att_ids
+        ));
+
+        $paths   = [];
+        $dir_map = [];
+        foreach ($primary_rows as $row) {
+            $dir_map[$row->post_id] = dirname($row->meta_value);
+            $abs = $uploads_dir . '/' . ltrim($row->meta_value, '/\\');
+            if (file_exists($abs)) {
+                $paths[] = $abs;
+            }
+        }
+        foreach ($meta_rows as $row) {
+            $meta = @unserialize($row->meta_value);
+            if (!is_array($meta) || empty($meta['sizes'])) { continue; }
+            $dir = $dir_map[$row->post_id] ?? '';
+            foreach ($meta['sizes'] as $size) {
+                if (empty($size['file'])) { continue; }
+                $rel = ($dir !== '' && $dir !== '.') ? $dir . '/' . $size['file'] : $size['file'];
+                $abs = $uploads_dir . '/' . ltrim($rel, '/\\');
+                if (file_exists($abs)) {
+                    $paths[] = $abs;
+                }
+            }
+        }
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Collect attachment post IDs stored as values of the given option names.
+     * Covers options like site_icon and custom_logo whose values are numeric IDs.
+     *
+     * @param  string[] $option_names
+     * @return int[]
+     */
+    private function collectOptionAttachmentIds(array $option_names): array
+    {
+        // Known options whose values are attachment post IDs.
+        $att_keys = ['site_icon', 'custom_logo'];
+        $ids      = [];
+        foreach (array_intersect($att_keys, $option_names) as $key) {
+            $val = get_option($key);
+            if (!empty($val) && is_numeric($val) && (int) $val > 0) {
+                $ids[] = (int) $val;
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * Append wp_posts and wp_postmeta INSERT rows for the given attachment IDs
+     * directly into the SQL files in $tmp_dir (creating them if needed).
+     * Used when media files are not being exported but the attachment records
+     * still need to travel (so options like site_icon resolve on the destination).
+     *
+     * @param int[]  $att_ids
+     * @param string $tmp_dir
+     */
+    private function appendAttachmentSql(array $att_ids, string $tmp_dir): void
+    {
+        global $wpdb;
+        if (empty($att_ids)) {
+            return;
+        }
+        $ph = implode(',', array_fill(0, count($att_ids), '%d'));
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ({$ph})",
+            ...$att_ids
+        ), ARRAY_A);
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements to a growing export .sql file across many ticks; WP_Filesystem's put_contents() has no append mode.
+        if (!empty($rows)) {
+            $handle = fopen($tmp_dir . '/posts.sql', 'a');
+            if ($handle) {
+                foreach ($rows as $row) {
+                    $values = array_map(
+                        fn($v) => is_null($v) ? 'NULL' : ('"' . $wpdb->_escape($v) . '"'),
+                        array_values($row)
+                    );
+                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
+                }
+                fclose($handle);
+            }
+        }
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $meta_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM `{$wpdb->postmeta}` WHERE post_id IN ({$ph})",
+            ...$att_ids
+        ), ARRAY_A);
+        if (!empty($meta_rows)) {
+            $handle = fopen($tmp_dir . '/postmeta.sql', 'a');
+            if ($handle) {
+                foreach ($meta_rows as $row) {
+                    $values = array_map(
+                        fn($v) => is_null($v) ? 'NULL' : ('"' . $wpdb->_escape($v) . '"'),
+                        array_values($row)
+                    );
+                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
+                }
+                fclose($handle);
+            }
+        }
+        // phpcs:enable
+    }
+
+    /**
+     * Extract relative upload paths from arbitrary text (post_content, postmeta JSON/shortcodes).
+     * Appends to $paths in-place; deduplication happens at the caller.
+     */
+    private function extractUploadPaths(string $text, array &$paths): void
+    {
+        // JSON stored by PHP's json_encode escapes / as \/ — unescape before scanning.
+        $text = str_replace('\\/', '/', $text);
+        preg_match_all(
+            '#/uploads/([\w/.\-]+\.(?:jpe?g|png|gif|webp|svg|avif|bmp|pdf|mp4|mp3|m4v|mov|ogg|ogv|webm|ico))#i',
+            $text,
+            $matches
+        );
+        foreach ($matches[1] as $rel) {
+            $paths[] = ltrim($rel, '/');
+        }
+    }
+
+    // =========================================================================
+    // Shared manifest + done ticks
+    // =========================================================================
+
+    private function tickManifest(ExportState $state, array $data, ExportJob $job, string $job_id): array
+    {
+        $manifest      = $this->manifest_builder->build($job, $state);
+        $manifest_json = $this->manifest_builder->toJson($manifest);
+
+        $zip_path = $this->tempZipPath($job_id);
+        $archive  = new PackageArchive($zip_path);
+        $archive->open();
+
+        if ($job->full_backup) {
+            // SQL files are already in the ZIP from tickFilesBatch.
+            // Add per-table SQL files that were written to tmp dir.
+            $tmp_dir    = $this->tmpDirForJob($job_id);
+            $all_tables = $data['all_tables'] ?? [];
+            foreach ($all_tables as $table) {
+                $file = $tmp_dir . '/' . $table . '.sql';
+                if (file_exists($file)) {
+                    $archive->addFile($file, 'sql/tables/' . $table . '.sql');
+                }
+            }
+        } else {
+            // Add selective SQL temp files. Plugin/Theme/Core Backup packages
+            // fall into this branch too (only full_backup gets the dedicated
+            // per-table path above) — none of these files exist for those
+            // modes (they carry no DB content), so the file_exists() checks
+            // below just add nothing for them.
+            $tmp_dir   = $this->tmpDirForJob($job_id);
+            $sql_files = [
+                'sql/posts.sql'              => $tmp_dir . '/posts.sql',
+                'sql/postmeta.sql'           => $tmp_dir . '/postmeta.sql',
+                'sql/terms.sql'              => $tmp_dir . '/terms.sql',
+                'sql/term_taxonomy.sql'      => $tmp_dir . '/term_taxonomy.sql',
+                'sql/term_relationships.sql' => $tmp_dir . '/term_relationships.sql',
+                'sql/termmeta.sql'           => $tmp_dir . '/termmeta.sql',
+                'sql/options.sql'            => $tmp_dir . '/options.sql',
+            ];
+            foreach ($sql_files as $archive_path => $abs_path) {
+                if (file_exists($abs_path)) {
+                    $archive->addFile($abs_path, $archive_path);
+                }
+            }
+        }
+
+        // Bundled into every installer-eligible package (full_backup,
+        // plugin_backup, theme_backup, core_backup — ManifestBuilder only sets
+        // 'installer' for those, never for 'selective'), not just Full Backup —
+        // the standalone download (ExportAjax::download_installer()) now serves
+        // a package-agnostic, un-zipped extractor loader that expects
+        // dg-installer/ to already be bundled inside whatever package it's
+        // paired with, for every restorable mode.
+        if (!empty($manifest['installer'])) {
+            $this->bundleInstaller($archive, $manifest['installer']);
+        }
+
+        $archive->addFromString('manifest.json', $manifest_json);
+        // close() is when ZipArchive actually reads all queued addFile() paths —
+        // unlinks must happen AFTER this, not before.
+        $archive->close();
+
+        if (!empty($data['system_zip_pending'])) {
+            // Dedicated backup/full-backup modes — unchanged existing behavior.
+            $next = 'files_zip_exec';
+            $state->update(['next_tick' => $next, 'progress' => 95]);
+        } else {
+            // Selective mode: merge whichever of plugin/theme files or media
+            // deferred their archiving to the system-zip fast path. Both can be
+            // pending at once (e.g. Plugin Files + Media both selected) — one
+            // combined shell call handles all of it rather than sequencing
+            // multiple separate zip-exec ticks.
+            $deferred_map = array_merge(
+                !empty($data['pt_system_zip_pending']) ? ($data['pt_scan_map'] ?? []) : [],
+                !empty($data['media_system_zip_pending']) ? ($data['media_scan_map'] ?? []) : []
+            );
+
+            if (!empty($deferred_map)) {
+                $next = 'selective_zip_exec';
+                $state->update(['next_tick' => $next, 'selective_zip_exec_map' => $deferred_map, 'progress' => 95]);
+            } else {
+                $next = 'done';
+                $state->update(['next_tick' => $next, 'progress' => 95]);
+            }
+        }
+
+        return ['tick' => 'manifest', 'done' => false, 'progress' => 95, 'next_tick' => $next, 'message' => 'Building manifest…'];
+    }
+
+    /**
+     * Copies the standalone installer (resources/installer/) into a Full Backup
+     * package as real, unmodified files under dg-installer/ — no concatenation,
+     * no build step. Ships each source file exactly as it sits on disk (see
+     * D:\Dev\projects\migration\duplicator\installer for the precedent this
+     * mirrors: real per-class files avoid WordPress.org Plugin Check's
+     * application_detected heuristic in a way a reassembled single-file
+     * installer would not). config.php is the only generated file — it carries
+     * this specific package's installer secret/identity from $installer (the
+     * manifest's 'installer' sub-array) so the bundled installer only works
+     * against this package. Both entries are added unencrypted (placeholder for
+     * the not-yet-built zip password protection feature — see PackageArchive's
+     * $encrypted param) since the installer must be readable before anything
+     * else in the archive can be decrypted.
+     */
+    private function bundleInstaller(PackageArchive $archive, array $installer): void
+    {
+        foreach (InstallerBundle::files() as $rel => $abs_path) {
+            $archive->addFile($abs_path, 'dg-installer/' . $rel, false);
+        }
+
+        $archive->addFromString('dg-installer/config.php', InstallerBundle::configContents($installer), false);
+    }
+
+    private function tickSelectiveZipExec(ExportState $state, array $data, string $job_id): array
+    {
+        $scan_map = $data['selective_zip_exec_map'] ?? [];
+        $zip_path = $this->tempZipPath($job_id);
+
+        $result = $this->runSystemZipExec($scan_map, $zip_path, $job_id);
+        if (!$result['success']) {
+            return ['error' => $result['error'], 'done' => true];
+        }
+
+        $state->update(['next_tick' => 'done', 'progress' => 97]);
+
+        $messages = array_map(
+            fn(array $entry): string => 'Archived: ' . trim($entry['prefix'], '/'),
+            $scan_map
+        );
+
+        return [
+            'tick'      => 'selective_zip_exec',
+            'done'      => false,
+            'progress'  => 97,
+            'next_tick' => 'done',
+            'messages'  => $messages,
+        ];
+    }
+
+    private function tickDone(ExportState $state, array $data, ExportJob $job, string $job_id): array
+    {
+        $package_dir  = WP_CONTENT_DIR . '/deployguard-packages';
+        // Short 'dg-' prefix, not 'deployguard-' — the .deployguard.zip extension
+        // below already identifies these as DeployGuard packages. Domain root
+        // right after 'dg-' so packages from different sites are distinguishable
+        // at a glance (e.g. dg-soulsong-full-backup-...) when several end up in
+        // the same downloads folder.
+        $package_name = sanitize_file_name($job->package_name ?: 'dg-' . $this->domainRoot() . '-' . $this->defaultPackageName($job)) . '-' . current_time('Ymd-His') . '.deployguard.zip';
+        $dest_path    = $package_dir . '/' . $package_name;
+
+        $temp_zip = $this->tempZipPath($job_id);
+
+        // If the temp ZIP doesn't exist the archive was never built (ZipArchive failed earlier).
+        if (!file_exists($temp_zip)) {
+            return ['error' => 'Package build failed: archive not found at ' . $temp_zip . '. ZipArchive may have been unable to write to that location.', 'done' => true];
+        }
+
+        $archive = new PackageArchive($temp_zip);
+        $moved   = $archive->moveTo($dest_path);
+
+        // Cleanup per-job temp dir (SQL files etc.)
+        $tmp_dir = $this->tmpDirForJob($job_id);
+        if (is_dir($tmp_dir)) {
+            Fs::delete($tmp_dir, true);
+        }
+
+        // Flush stat cache so file_exists reflects the rename/copy result
+        clearstatcache(true, $dest_path);
+
+        if (!$moved || !file_exists($dest_path)) {
+            $temp_still_exists = file_exists($temp_zip) ? 'source still exists' : 'source removed';
+            $dest_writable     = wp_is_writable($package_dir) ? 'dest dir writable' : 'dest dir not writable';
+            return ['error' => 'Failed to move ' . basename($temp_zip) . ' → ' . $package_dir . ' (' . $temp_still_exists . ', ' . $dest_writable . ').', 'done' => true];
+        }
+
+        $size = filesize($dest_path);
+
+        Fs::putContents($dest_path . '.meta', json_encode($this->buildMeta($job)));
+
+        $state->update(['next_tick' => 'done', 'progress' => 100, 'package_path' => $dest_path,
+                        'package_name' => $package_name, 'package_size' => $size]);
+
+        return [
+            'tick'         => 'done',
+            'done'         => true,
+            'progress'     => 100,
+            'package_name' => $package_name,
+            'package_size' => $size,
+            'message'      => 'Package complete!',
+        ];
+    }
+
+    // =========================================================================
+    // Plugin backup helpers
+    // =========================================================================
+
+    /**
+     * Return the directories to scan and their corresponding ZIP prefixes for the current job.
+     * Plugin backup: one entry per selected plugin slug → plugins/{slug}/
+     * Full backup:   wp-content (and optionally core)
+     */
+    public function getBackupDirs(ExportJob $job): array
+    {
+        return $this->resolveBackupDirs($job)['dirs'];
+    }
+
+    /**
+     * Resolves plugin_backup_slugs/theme_backup_slugs to real directories and
+     * reports any requested slugs that couldn't be found on disk, so a caller
+     * can treat a partial resolution (renamed/deleted plugin, permissions) as
+     * an outright backup failure instead of silently backing up fewer items
+     * than were requested — see tickFilesScan(), which is what lets Safe
+     * Update's "backup succeeded" signal decide whether the real WordPress
+     * update is allowed to proceed.
+     *
+     * @return array{dirs: array<string,string>, missing: string[]}
+     */
+    private function resolveBackupDirs(ExportJob $job): array
+    {
+        if ($job->plugin_backup) {
+            if (!function_exists('get_plugins')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
+            $all_plugins = get_plugins();
+            $dirs        = [];
+            $missing     = [];
+            foreach ($job->plugin_backup_slugs as $slug) {
+                $slug_lower = strtolower(sanitize_key($slug));
+                $found      = false;
+                foreach ($all_plugins as $file => $data) {
+                    $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+                    if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
+                        $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
+                        if (is_dir($real_path)) {
+                            $dirs[$real_path] = 'plugins/' . $real_dir . '/';
+                            $found = true;
+                        }
+                        break;
+                    }
+                }
+                if (!$found) {
+                    $missing[] = $slug;
+                }
+            }
+            return ['dirs' => $dirs, 'missing' => $missing];
+        }
+
+        if ($job->theme_backup) {
+            $all_themes = wp_get_themes();
+            $dirs       = [];
+            $missing    = [];
+            foreach ($job->theme_backup_slugs as $slug) {
+                $slug_lower = strtolower(sanitize_key($slug));
+                $found      = false;
+                foreach ($all_themes as $theme_slug => $theme) {
+                    if (strtolower($theme_slug) === $slug_lower) {
+                        $real_path = $theme->get_stylesheet_directory();
+                        if (is_dir($real_path)) {
+                            $dirs[$real_path] = 'themes/' . $theme_slug . '/';
+                            $found = true;
+                        }
+                        break;
+                    }
+                }
+                if (!$found) {
+                    $missing[] = $slug;
+                }
+            }
+            return ['dirs' => $dirs, 'missing' => $missing];
+        }
+
+        if ($job->core_backup) {
+            $abs = rtrim(str_replace('\\', '/', ABSPATH), '/');
+            return [
+                'dirs' => [
+                    $abs . '/wp-admin'    => 'core/wp-admin/',
+                    $abs . '/wp-includes' => 'core/wp-includes/',
+                ],
+                'missing' => [],
+            ];
+        }
+
+        // ABSPATH (the WordPress root) is always a scan target — not gated behind
+        // include_core — so a root-level folder (e.g. a sibling subdomain's own
+        // WordPress install, picked in the "WordPress root/" section of the Export
+        // Wizard's folder grid — see ExportAjax::ajax_list_wp_dirs()) can always be
+        // found and excluded regardless of that checkbox. include_core instead
+        // narrows to specifically mean "also include wp-admin/wp-includes" — see
+        // resolveScanFileExporter(), which excludes those two folders from the
+        // 'files/core/' scan whenever include_core is off.
+        return [
+            'dirs'    => [
+                WP_CONTENT_DIR => 'files/wp-content/',
+                ABSPATH        => 'files/core/',
+            ],
+            'missing' => [],
+        ];
+    }
+
+    private function scanPluginBackup(bool $writable, array $warnings): array
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+
+        $all_plugins  = get_plugins();
+        $update_data  = get_site_transient('update_plugins');
+        $needs_update = is_object($update_data) ? ($update_data->response ?? []) : [];
+        $fe           = new FileExporter();
+
+        $plugin_list = [];
+        foreach ($all_plugins as $plugin_file => $plugin_data) {
+            $slug = dirname($plugin_file);
+            if ($slug === '.') {
+                $slug = basename($plugin_file, '.php');
+            }
+            $dir      = WP_PLUGIN_DIR . '/' . $slug;
+            $has_upd  = isset($needs_update[$plugin_file]);
+
+            $plugin_list[] = [
+                'slug'        => $slug,
+                'file'        => $plugin_file,
+                'name'        => $plugin_data['Name'],
+                'version'     => $plugin_data['Version'],
+                'new_version' => $has_upd ? $needs_update[$plugin_file]->new_version : null,
+                'has_update'  => $has_upd,
+                'dir_size'    => is_dir($dir) ? $fe->estimateSize($dir) : 0,
+            ];
+        }
+
+        usort($plugin_list, function (array $a, array $b): int {
+            return (int) $b['has_update'] - (int) $a['has_update'];
+        });
+
+        return [
+            'mode'        => 'plugin_backup',
+            'plugins'     => $plugin_list,
+            'writable'    => $writable,
+            'warnings'    => $warnings,
+            'can_proceed' => $writable && class_exists('ZipArchive') && empty($warnings),
+        ];
+    }
+
+    // =========================================================================
+
+    private function tmpDir(): string
+    {
+        return WP_CONTENT_DIR . '/deployguard-tmp';
+    }
+
+    private function tmpDirForJob(string $job_id): string
+    {
+        return WP_CONTENT_DIR . '/deployguard-tmp/' . $job_id;
+    }
+
+    /**
+     * Ensure deployguard-packages exists and return its path.
+     * Called early (from tempZipPath) so the directory is always ready before writing begins.
+     */
+    private function ensurePackageDir(): string
+    {
+        $package_dir = WP_CONTENT_DIR . '/deployguard-packages';
+        if (!is_dir($package_dir)) {
+            wp_mkdir_p($package_dir);
+            Fs::putContents($package_dir . '/.htaccess', 'deny from all' . PHP_EOL);
+            Fs::putContents($package_dir . '/index.php', '<?php // Silence is golden.');
+        }
+        return $package_dir;
+    }
+
+    /**
+     * In-progress ZIP lives inside deployguard-packages/ so the final rename never crosses
+     * a filesystem boundary (system temp dir is often on a separate partition/tmpfs).
+     */
+    private function tempZipPath(string $job_id): string
+    {
+        return $this->ensurePackageDir() . DIRECTORY_SEPARATOR . 'deployguard-' . $job_id . '.tmp.zip';
+    }
+
+    private function defaultPackageName(ExportJob $job): string
+    {
+        if ($job->plugin_backup) { return 'plugin-backup'; }
+        if ($job->theme_backup)  { return 'theme-backup'; }
+        if ($job->core_backup)   { return 'core-backup'; }
+        if ($job->full_backup)   { return 'full-backup'; }
+        return 'content';
+    }
+
+    /**
+     * The "root" label used in export filenames — an admin-set override
+     * (Settings → General) if one exists, otherwise DomainRoot::detect()'s
+     * auto-detection from the site's own URL.
+     */
+    private function domainRoot(): string
+    {
+        $general  = (array) get_option('deployguard_general', []);
+        $override = trim((string) ($general['domain_root_override'] ?? ''));
+        return $override !== '' ? $override : DomainRoot::detect();
+    }
+
+    private function buildMeta(ExportJob $job): array
+    {
+        if ($job->plugin_backup) { return ['mode' => 'plugin_backup', 'subjects' => $job->plugin_backup_slugs]; }
+        if ($job->theme_backup)  { return ['mode' => 'theme_backup',  'subjects' => $job->theme_backup_slugs]; }
+        if ($job->core_backup)   { return ['mode' => 'core_backup',   'subjects' => []]; }
+        if ($job->full_backup)   { return ['mode' => 'full_backup',   'subjects' => []]; }
+        return ['mode' => 'selective', 'subjects' => $job->post_types ?: []];
+    }
+
+    private function canUseSystemZip(): bool
+    {
+        if (!function_exists('exec')) return false;
+        $disabled = array_map('trim', explode(',', ini_get('disable_functions') ?: ''));
+        if (in_array('exec', $disabled, true)) return false;
+        exec('which zip 2>/dev/null', $out, $code);
+        return $code === 0 && !empty($out[0]);
+    }
+
+    private function tickFilesZipExec(ExportState $state, array $data, string $job_id): array
+    {
+        $scan_map = $data['scan_map'] ?? [];
+        $zip_path = $this->tempZipPath($job_id);
+
+        $result = $this->runSystemZipExec($scan_map, $zip_path, $job_id);
+        if (!$result['success']) {
+            return ['error' => $result['error'], 'done' => true];
+        }
+
+        $state->update(['next_tick' => 'done', 'progress' => 97]);
+
+        // For plugin/theme backups, emit one log line per backed-up directory.
+        $first_prefix = $scan_map[0]['prefix'] ?? '';
+        if (strpos($first_prefix, 'plugins/') === 0 || strpos($first_prefix, 'themes/') === 0) {
+            $strip    = strpos($first_prefix, 'plugins/') === 0 ? 'plugins/' : 'themes/';
+            $label    = $strip === 'themes/' ? 'Backed up theme: ' : 'Backed up ';
+            $messages = array_map(function (array $entry) use ($strip, $label): string {
+                return $label . trim(str_replace($strip, '', $entry['prefix']), '/');
+            }, $scan_map);
+            return [
+                'tick'     => 'files_zip_exec',
+                'done'     => false,
+                'progress' => 97,
+                'next_tick'=> 'done',
+                'messages' => $messages,
+            ];
+        }
+
+        return [
+            'tick'     => 'files_zip_exec',
+            'done'     => false,
+            'progress' => 97,
+            'next_tick'=> 'done',
+            'message'  => 'Files archived',
+        ];
+    }
+
+    /**
+     * Archives a resolved scan_map (each entry: dir/prefix/list_file) into an
+     * existing zip via one system `zip` shell exec call, instead of looping
+     * PHP ZipArchive in small batches. Shared by the dedicated backup modes'
+     * files_zip_exec and selective mode's selective_zip_exec — both need the
+     * identical staging/symlink/exec mechanics, just triggered from different
+     * points in their respective tick sequences.
+     *
+     * @return array{success: bool, error?: string}
+     */
+    private function runSystemZipExec(array $scan_map, string $zip_path, string $job_id): array
+    {
+        $staging = $this->tmpDirForJob($job_id) . '/zip_staging';
+        wp_mkdir_p($staging);
+
+        $list_lines = [];
+        foreach ($scan_map as $entry) {
+            $abs_dir   = rtrim(str_replace('\\', '/', $entry['dir']), '/');
+            $prefix    = rtrim($entry['prefix'], '/');
+            $link_path = $staging . '/' . $prefix;
+
+            wp_mkdir_p(dirname($link_path));
+            if (!file_exists($link_path)) {
+                symlink($entry['dir'], $link_path);
+            }
+
+            $abs_files = json_decode(file_get_contents($entry['list_file']), true) ?: [];
+            foreach ($abs_files as $abs_file) {
+                $rel          = ltrim(str_replace($abs_dir, '', str_replace('\\', '/', $abs_file)), '/');
+                $list_lines[] = $prefix . '/' . $rel;
+            }
+        }
+
+        if (empty($list_lines)) {
+            // Nothing resolved to any actual files — e.g. every selected plugin's
+            // folder was empty, or was itself skipped by tickFilesScan()'s partial-
+            // resolution handling. Info-ZIP's `zip` exits non-zero ("nothing to
+            // do") when fed an empty file list via -@, which would otherwise be
+            // mistaken for a real failure; there's simply nothing to archive here,
+            // which isn't an error condition — the manifest still gets written.
+            return ['success' => true];
+        }
+
+        $filelist = $this->tmpDirForJob($job_id) . '/zip_filelist.txt';
+        file_put_contents($filelist, implode("\n", $list_lines));
+
+        $cmd = 'cd ' . escapeshellarg($staging)
+             . ' && zip -q ' . escapeshellarg($zip_path)
+             . ' -@ < ' . escapeshellarg($filelist) . ' 2>&1';
+        exec($cmd, $output, $exit_code);
+
+        if ($exit_code !== 0) {
+            return [
+                'success' => false,
+                'error'   => 'System zip failed (exit ' . $exit_code . '): ' . implode('; ', array_slice($output, 0, 3)),
+            ];
+        }
+
+        return ['success' => true];
+    }
+
+    // =========================================================================
+    // Synchronous backup (for upgrader_pre_install / auto-update context)
+    // =========================================================================
+
+    /**
+     * Create a backup package synchronously — no AJAX tick loop required.
+     * Used by AutoBackupHooks when WordPress fires upgrader_pre_install.
+     *
+     * Returns true on success, false on failure (errors logged to error_log).
+     */
+    public function createSyncBackup(ExportJob $job): bool
+    {
+        @set_time_limit(300);
+
+        try {
+            $dirs = $this->getBackupDirs($job);
+            if (empty($dirs)) {
+                error_log('[DEPLOYGUARD] createSyncBackup: no directories found for backup');
+                return false;
+            }
+
+            $type = $job->plugin_backup ? 'plugin' : ($job->theme_backup ? 'theme' : 'core');
+            $slug = $job->plugin_backup
+                ? (implode('-', $job->plugin_backup_slugs) ?: 'plugin')
+                : ($job->theme_backup ? (implode('-', $job->theme_backup_slugs) ?: 'theme') : 'core');
+
+            $package_dir = WP_CONTENT_DIR . '/deployguard-packages';
+            wp_mkdir_p($package_dir);
+            $zip_name    = 'dg-auto-bak-' . $this->domainRoot() . '-' . $type . '-' . sanitize_file_name($slug) . '-' . current_time('Ymd-His') . '.deployguard.zip';
+            $zip_path    = $package_dir . '/' . $zip_name;
+
+            $archive = new PackageArchive($zip_path);
+            if (!$archive->open()) {
+                error_log('[DEPLOYGUARD] createSyncBackup: could not create archive at ' . $zip_path);
+                return false;
+            }
+
+            $tmp_dir = WP_CONTENT_DIR . '/deployguard-tmp/autobak-' . uniqid('', true);
+            wp_mkdir_p($tmp_dir);
+
+            $fe = new FileExporter();
+            $i  = 0;
+            foreach ($dirs as $abs_dir => $zip_prefix) {
+                $list_file = $tmp_dir . '/list_' . $i++ . '.json';
+                $fe->scan($abs_dir, $list_file);
+                $offset = 0;
+                do {
+                    $result = $fe->addBatch($list_file, $abs_dir, $zip_prefix, $offset, $archive);
+                    $offset = $result['new_offset'];
+                } while (!$result['done']);
+            }
+
+            $archive->addFromString('manifest.json', json_encode(
+                $this->buildSyncManifest($job),
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+            ));
+
+            $archive->close();
+
+            $meta         = $this->buildMeta($job);
+            $meta['auto'] = true;
+            Fs::putContents($zip_path . '.meta', json_encode($meta));
+
+            // Cleanup temp dir
+            Fs::delete($tmp_dir, true);
+
+            $success = file_exists($zip_path);
+            if ($success) {
+                // Lets other code (e.g. UpdateNotificationHooks) learn which backup
+                // package(s) were created for this update without needing shared
+                // object state — createSyncBackup() is the only place that knows
+                // $zip_name, and this fires before upgrader_process_complete since
+                // AutoBackupHooks calls this from upgrader_pre_install/_pre_download,
+                // both strictly earlier in the same request.
+                do_action('deployguard_backup_created', $zip_name, $type, $slug);
+            }
+            return $success;
+
+        } catch (\Throwable $e) {
+            error_log('[DEPLOYGUARD] createSyncBackup exception: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    private function buildSyncManifest(ExportJob $job): array
+    {
+        global $wpdb;
+
+        if ($job->plugin_backup)     { $mode = 'plugin_backup'; }
+        elseif ($job->theme_backup)  { $mode = 'theme_backup'; }
+        else                          { $mode = 'core_backup'; }
+
+        $manifest = [
+            'format_version' => '1.0',
+            'created_at'     => gmdate('c'),
+            'mode'           => $mode,
+            'source'         => [
+                'site_url'       => get_site_url(),
+                'home_url'       => get_home_url(),
+                'wp_version'     => get_bloginfo('version'),
+                'php_version'    => PHP_VERSION,
+                'db_prefix'      => $wpdb->prefix,
+                'plugin_version' => DEPLOYGUARD_VERSION,
+            ],
+        ];
+
+        if ($job->plugin_backup) {
+            if (!function_exists('get_plugins')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
+            $all_plugins  = get_plugins();
+            $update_data  = get_site_transient('update_plugins');
+            $needs_update = is_object($update_data) ? ($update_data->response ?? []) : [];
+            $plugin_info  = [];
+            foreach ($job->plugin_backup_slugs as $slug) {
+                $slug_lower = strtolower(sanitize_key($slug));
+                foreach ($all_plugins as $file => $data) {
+                    $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+                    if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
+                        $plugin_info[] = [
+                            'slug'        => $real_dir,
+                            'name'        => $data['Name'],
+                            'version'     => $data['Version'],
+                            'has_update'  => isset($needs_update[$file]),
+                            'new_version' => isset($needs_update[$file]) ? $needs_update[$file]->new_version : null,
+                        ];
+                        break;
+                    }
+                }
+            }
+            $manifest['plugin_backup'] = ['plugins' => $plugin_info, 'plugins_dir' => 'plugins/'];
+
+        } elseif ($job->theme_backup) {
+            $all_themes = wp_get_themes();
+            $theme_info = [];
+            foreach ($job->theme_backup_slugs as $slug) {
+                if (isset($all_themes[$slug])) {
+                    $theme_info[] = [
+                        'slug'    => $slug,
+                        'name'    => $all_themes[$slug]->get('Name'),
+                        'version' => $all_themes[$slug]->get('Version'),
+                    ];
+                }
+            }
+            $manifest['theme_backup'] = ['themes' => $theme_info, 'themes_dir' => 'themes/'];
+
+        } else {
+            $manifest['core_backup'] = ['dirs' => ['wp-admin', 'wp-includes']];
+        }
+
+        return $manifest;
+    }
+}

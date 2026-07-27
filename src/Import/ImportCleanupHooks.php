@@ -1,0 +1,127 @@
+<?php
+
+namespace DeployGuard\Import;
+
+defined('ABSPATH') || exit;
+
+use DeployGuard\AutoBackup\AutoBackupRetention;
+use DeployGuard\Export\ExportState;
+
+/**
+ * Hourly backstop for the accept/rollback lifecycle: auto-accepts a pending
+ * import backup after 24h with no user decision, and sweeps any orphaned
+ * deployguard_bak_* / deployguard_tmp_* tables that ended up untracked by the
+ * deployguard_last_backup_* options (e.g. left behind by a bug, a crashed
+ * request, or an older plugin version predating this cleanup). Also runs
+ * ExportState's and ImportState's own cleanup() methods — both existed but
+ * neither was ever wired into anything before this class: confirmed live on
+ * mytest/improv, 27 lingering deployguard_export_state_* options had
+ * accumulated on each site with no expiry ever actually applied.
+ * ImportState::cleanup() was added alongside ExportState's wiring to close
+ * the same gap on the import side (it had no cleanup() at all until then).
+ * Also runs AutoBackupRetention::sweep(), which deletes automatic backup
+ * packages older than the admin-configured retention period (disabled/no-op
+ * by default) — never touches manual backups or regular exports.
+ */
+class ImportCleanupHooks
+{
+    const CRON_HOOK      = 'deployguard_import_cleanup';
+    const EXPIRY_SECONDS = DAY_IN_SECONDS;
+
+    public function register(): void
+    {
+        add_action(self::CRON_HOOK, [$this, 'sweep']);
+    }
+
+    public function sweep(): void
+    {
+        $this->expireStalePendingBackup();
+        $this->sweepOrphanedTables();
+        ExportState::cleanup();
+        ExportState::cleanupOrphanedFiles();
+        ImportState::cleanup();
+        AutoBackupRetention::sweep();
+    }
+
+    /**
+     * If the currently-tracked pending backup is >24h old, auto-accept it
+     * (per the decided behaviour: expiry commits, it does not revert).
+     */
+    private function expireStalePendingBackup(): void
+    {
+        $timestamp = get_option('deployguard_last_backup_timestamp', '');
+        if (!$timestamp) {
+            return;
+        }
+
+        $created = \DateTime::createFromFormat('YmdHis', $timestamp);
+        if (!$created) {
+            return;
+        }
+
+        if (time() - $created->getTimestamp() < self::EXPIRY_SECONDS) {
+            return;
+        }
+
+        (new TableSwapper())->commitBackup('expired');
+    }
+
+    /**
+     * Defense-in-depth: directly scan for deployguard_bak_* / deployguard_tmp_*
+     * tables older than 24h that aren't the currently-tracked pending backup
+     * (which expireStalePendingBackup() above already handles), and drop them.
+     */
+    private function sweepOrphanedTables(): void
+    {
+        global $wpdb;
+        $prefix = $wpdb->prefix;
+
+        // Re-fetch — expireStalePendingBackup() may have just cleared it.
+        $pending_timestamp = get_option('deployguard_last_backup_timestamp', '');
+
+        $bak_like = $wpdb->esc_like($prefix . TableSwapper::BACKUP_PREFIX) . '%';
+        $bak_tables = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $bak_like));
+
+        foreach ($bak_tables as $table) {
+            $short = substr($table, strlen($prefix . TableSwapper::BACKUP_PREFIX));
+            if (!preg_match('/^(\d{14})_/', $short, $m)) {
+                continue;
+            }
+            $table_timestamp = $m[1];
+
+            if ($pending_timestamp && $table_timestamp === $pending_timestamp) {
+                continue;
+            }
+
+            $created = \DateTime::createFromFormat('YmdHis', $table_timestamp);
+            if (!$created || (time() - $created->getTimestamp()) < self::EXPIRY_SECONDS) {
+                continue;
+            }
+
+            $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
+        }
+
+        // deployguard_tmp_* tables carry no embedded timestamp — fall back to
+        // information_schema.TABLES.CREATE_TIME. Skip (never guess) if it's
+        // unavailable, rather than risk dropping a tmp table an in-flight
+        // import is still using.
+        $tmp_like = $wpdb->esc_like($prefix . TableSwapper::TMP_PREFIX) . '%';
+        $tmp_tables = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT TABLE_NAME, CREATE_TIME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE %s",
+                $tmp_like
+            )
+        );
+
+        foreach ((array) $tmp_tables as $row) {
+            if (empty($row->CREATE_TIME)) {
+                continue;
+            }
+            $created_ts = strtotime($row->CREATE_TIME);
+            if (!$created_ts || (time() - $created_ts) < self::EXPIRY_SECONDS) {
+                continue;
+            }
+            $wpdb->query("DROP TABLE IF EXISTS `{$row->TABLE_NAME}`");
+        }
+    }
+}
