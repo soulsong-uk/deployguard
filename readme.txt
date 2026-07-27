@@ -22,13 +22,15 @@ Full Backup restores fetch WordPress core through the installer if it's not alre
 
 * **Selective Deploy** — export and import specific post types, navigation menus, media, and settings; conflict resolution matches by slug so re-running a deploy updates existing content instead of duplicating it.
 * **Full Backup** — a complete database and file export, usable as a safety net before a selective deploy or as a standalone site backup.
-* **Plugin Backup / Theme Backup** — back up individual plugins or themes before updating them.
+* **Plugin Backup / Theme Backup** — back up every installed plugin or theme before updating them.
 * **Standalone Installer** — Full, Plugin, Theme, and Core Backup packages can be restored on any server via a self-contained installer script, independent of whether DeployGuard is installed there.
-* **Safe Update** — back up a plugin, theme, or WordPress core automatically before it updates, with a one-click Reinstall to repair a corrupted install from WordPress.org.
+* **Rollback** — undo a selective deploy's database changes if something doesn't look right, no separate manual backup required.
+* **Automatic Pre-Update Backups** — plugin, theme, and core updates are backed up automatically before they run, so you're covered even if you forget to check first.
 * **Update Notifications** — get emailed when an update completes, including which backup package(s) were created as a result, and suppress WordPress's own bare completion email to avoid duplicates.
-* **Divi Support** — Theme Builder templates, the classic Divi Library, global colours/fonts/theme settings, and Customizer CSS all travel correctly, including conflict resolution across Divi's custom taxonomies.
+* **Divi Support** — Theme Builder templates and the classic Divi Library travel correctly as real content, including conflict resolution across Divi's custom taxonomies.
 * **Polylang Compatibility** — language assignments and per-language content travel correctly, not just the raw post data.
 * **No Build Step** — plain PHP and vanilla JS; no Composer, no Node toolchain required to run it.
+
 
 = Why Not a Full-Site Migration Plugin? =
 
@@ -46,7 +48,7 @@ Tools built for whole-site cloning are the wrong shape for a routine content dep
 No. Selective Deploy only touches the content types you choose to export (pages, menus, media, settings, etc.). Dynamic data — orders, user accounts, memberships — is never part of a deploy.
 
 = What happens if an update breaks my site? =
-If Safe Update is enabled, a backup is taken automatically before the update runs. If the site goes down afterward, the standalone installer can restore that backup independently of WordPress — so you're not locked out of your own recovery path even if wp-admin is inaccessible.
+A backup is taken automatically before plugin, theme, and core updates either way. If the site goes down afterward, the standalone installer can restore that backup independently of WordPress — so you're not locked out of your own recovery path even if wp-admin is inaccessible.
 
 = Does the backup include WordPress core? =
 Not by default. The standalone installer can fetch the matching WordPress core version on restore, keeping backup packages smaller and faster to create.
