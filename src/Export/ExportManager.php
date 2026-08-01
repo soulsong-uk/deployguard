@@ -206,6 +206,21 @@ class ExportManager
         // Selective scan
         $post_counts = [];
         foreach ($job->post_types as $type) {
+            // Pages narrowed via the Pro page picker (job->page_ids) should be counted
+            // against that specific selection, not every page of the type — otherwise
+            // this summary would misleadingly show "50" when only 3 were actually picked.
+            if ($type === 'page' && !empty($job->page_ids)) {
+                $placeholders = implode(',', array_fill(0, count($job->page_ids), '%d'));
+                $post_counts[$type] = (int) $wpdb->get_var(
+                    $wpdb->prepare(
+                        "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
+                         WHERE post_type = 'page' AND ID IN ({$placeholders})
+                         AND post_status IN ('publish','draft','future','private','inherit')",
+                        ...$job->page_ids
+                    )
+                );
+                continue;
+            }
             $post_counts[$type] = (int) $wpdb->get_var(
                 $wpdb->prepare(
                     "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
@@ -261,6 +276,27 @@ class ExportManager
             }
         }
 
+        // Advisory only (does NOT gate can_proceed below, unlike $warnings above) —
+        // Navigation Menus is all-or-nothing (no per-menu picker), so if it's checked,
+        // ALL of the site's menu items are going, regardless of which post types are
+        // selected. Warn when a menu item's own target post type isn't among them —
+        // those links won't resolve on the destination — but still allow exporting
+        // menu structure alone, or content alone, since both are legitimate workflows.
+        $advisory_warnings = [];
+        if ($job->include_menus) {
+            $referenced_types = $wpdb->get_col(
+                "SELECT DISTINCT pm2.meta_value FROM `{$wpdb->postmeta}` pm1
+                 INNER JOIN `{$wpdb->postmeta}` pm2 ON pm1.post_id = pm2.post_id AND pm2.meta_key = '_menu_item_object'
+                 WHERE pm1.meta_key = '_menu_item_type' AND pm1.meta_value = 'post_type'"
+            );
+            $missing_types = array_diff($referenced_types, $job->post_types);
+            if (!empty($missing_types)) {
+                $advisory_warnings[] = 'Your navigation menu(s) include links to ' . implode(', ', $missing_types)
+                    . ', but ' . (count($missing_types) === 1 ? 'that type isn\'t' : 'those types aren\'t')
+                    . ' selected for export — those menu links may not resolve correctly on the destination.';
+            }
+        }
+
         return [
             'mode'                => 'selective',
             'post_counts'         => $post_counts,
@@ -269,7 +305,7 @@ class ExportManager
             'safe_options'        => array_merge(...array_values($grouped_options) ?: [[]]),
             'grouped_options'     => $grouped_options,
             'writable'            => $writable,
-            'warnings'            => $warnings,
+            'warnings'            => array_merge($warnings, $advisory_warnings),
             'can_proceed'         => $writable && class_exists('ZipArchive') && empty($warnings),
         ];
     }
@@ -771,7 +807,7 @@ class ExportManager
             $acf_types
         )));
 
-        $result = $this->exporter->exportPosts($types, $offset, $tmp_dir . '/posts.sql');
+        $result = $this->exporter->exportPosts($types, $offset, $tmp_dir . '/posts.sql', $job->page_ids);
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1518,6 +1554,19 @@ class ExportManager
             ...$post_ids
         ));
 
+        // Directly attached media: classic [gallery] shortcode attachments and any other
+        // attachment whose post_parent is one of the selected posts. This method's own
+        // docblock has claimed post_parent coverage since it was first written, but no
+        // such query actually existed until now — an attachment reachable ONLY via
+        // post_parent (no featured-image meta, no inline block/URL reference in content,
+        // e.g. a classic gallery image) was silently missed.
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $attached_ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT ID FROM `{$wpdb->posts}`
+             WHERE post_type = 'attachment' AND post_parent IN ({$placeholders})",
+            ...$post_ids
+        ));
+
         // For content scanning we only want non-attachment posts — attachment records have no
         // meaningful content that references other images.
         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -1609,7 +1658,7 @@ class ExportManager
         }
 
         $att_ids = array_values(array_unique(array_filter(
-            array_map('intval', array_merge($featured_ids, $inline_ids, $url_ids))
+            array_map('intval', array_merge($featured_ids, $attached_ids, $inline_ids, $url_ids))
         )));
 
         if (empty($att_ids)) {
@@ -1917,12 +1966,14 @@ class ExportManager
     private function tickDone(ExportState $state, array $data, ExportJob $job, string $job_id): array
     {
         $package_dir  = WP_CONTENT_DIR . '/deployguard-packages';
-        // Short 'dg-' prefix, not 'deployguard-' — the .deployguard.zip extension
-        // below already identifies these as DeployGuard packages. Domain root
-        // right after 'dg-' so packages from different sites are distinguishable
-        // at a glance (e.g. dg-soulsong-full-backup-...) when several end up in
-        // the same downloads folder.
-        $package_name = sanitize_file_name($job->package_name ?: 'dg-' . $this->domainRoot() . '-' . $this->defaultPackageName($job)) . '-' . current_time('Ymd-His') . '.deployguard.zip';
+        // Short 'dg-' prefix, not 'deployguard-' — the .dg.zip extension below
+        // already identifies these as DeployGuard packages. Domain root right
+        // after 'dg-' so packages from different sites are distinguishable at
+        // a glance (e.g. dg-soulsong-full-backup-...) when several end up in
+        // the same downloads folder. New exports use .dg.zip (not the older
+        // .deployguard.zip) — imports still accept both, see PackageAjax,
+        // AutoBackupRetention, and the installer's Manifest::findZips().
+        $package_name = sanitize_file_name($job->package_name ?: 'dg-' . $this->domainRoot() . '-' . $this->defaultPackageName($job)) . '-' . current_time('Ymd-His') . '.dg.zip';
         $dest_path    = $package_dir . '/' . $package_name;
 
         $temp_zip = $this->tempZipPath($job_id);
@@ -2320,7 +2371,7 @@ class ExportManager
 
             $package_dir = WP_CONTENT_DIR . '/deployguard-packages';
             wp_mkdir_p($package_dir);
-            $zip_name    = 'dg-auto-bak-' . $this->domainRoot() . '-' . $type . '-' . sanitize_file_name($slug) . '-' . current_time('Ymd-His') . '.deployguard.zip';
+            $zip_name    = 'dg-auto-bak-' . $this->domainRoot() . '-' . $type . '-' . sanitize_file_name($slug) . '-' . current_time('Ymd-His') . '.dg.zip';
             $zip_path    = $package_dir . '/' . $zip_name;
 
             $archive = new PackageArchive($zip_path);

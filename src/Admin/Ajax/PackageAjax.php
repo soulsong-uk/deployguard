@@ -29,7 +29,11 @@ class PackageAjax
         $package_dir = $this->packageDir();
         $packages    = [];
 
-        foreach (glob($package_dir . '/*.deployguard.zip') ?: [] as $file) {
+        // Both extensions: .dg.zip is what new exports write now; .deployguard.zip
+        // is the older naming still sitting on disk from before this change and
+        // must keep showing up here too.
+        $files = array_merge(glob($package_dir . '/*.dg.zip') ?: [], glob($package_dir . '/*.deployguard.zip') ?: []);
+        foreach ($files as $file) {
             $meta_file = $file . '.meta';
             $meta      = file_exists($meta_file) ? (json_decode(file_get_contents($meta_file), true) ?: []) : [];
             $packages[] = [

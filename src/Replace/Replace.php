@@ -169,4 +169,25 @@ class Replace
         json_decode($data);
         return json_last_error() === JSON_ERROR_NONE;
     }
+
+    /**
+     * Cheap, name-agnostic proxy for "how many elements will
+     * recursive_unserialize_replace() have to visit" — WITHOUT actually
+     * unserializing. A single substr_count() pass over the raw serialized
+     * (SQL-escaped is fine — escaping only touches quotes/backslashes/
+     * newlines, never the a:N:{ / s:N:" / O:N:" markers themselves) string,
+     * counting PHP serialization type markers as a proxy for element count.
+     *
+     * This exists so oversized/deeply-nested option values can be identified
+     * generically — by the objective shape of the data — rather than by
+     * hardcoding the name of whichever theme/plugin produced the last one
+     * found. Any theme or plugin that autoloads a large cached catalog
+     * (Astra Sites' remote demo-site listing was the first real repro: one
+     * row alone can carry ~350 nested arrays / ~2,000 string elements) looks
+     * the same to this check, with zero foreknowledge of its name.
+     */
+    public static function estimateComplexity(string $raw): int
+    {
+        return substr_count($raw, 'a:') + substr_count($raw, 's:') + substr_count($raw, 'O:');
+    }
 }

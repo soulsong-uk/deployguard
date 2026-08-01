@@ -345,3 +345,17 @@
     padding-bottom: 4px;
 }
 
+/* Page picker's Recent/All Pages tabs — .nav-tab-wrapper/.nav-tab are WP admin's
+   own native tab styling, sized for a whole screen's top-level tabs; scaled down
+   here since this is a small sub-picker nested inside one wizard step, not a
+   page-level tab bar. */
+.deployguard-page-tabs.nav-tab-wrapper {
+    margin-bottom: 8px;
+    padding-bottom: 0;
+}
+.deployguard-page-tabs .nav-tab {
+    font-size: 12px;
+    padding: 4px 10px;
+    line-height: 1.6;
+}
+

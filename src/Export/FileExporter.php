@@ -36,6 +36,7 @@ class FileExporter
         '*/deployguard-imports/*',
         '*/deployguard-tmp/*',
         '*.deployguard.zip',
+        '*.dg.zip',
         '*.tmp.zip',
         // Same three, under this plugin's pre-rename name (wp-selective-deploy,
         // "wpsd") — sites that used the plugin before the DeployGuard rename can

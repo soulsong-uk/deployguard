@@ -5,6 +5,7 @@ namespace DeployGuard\Import;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Sql\TableHelper;
+use DeployGuard\Replace\Replace;
 
 /**
  * Reads SQL files from the package and imports them into temp tables.
@@ -42,6 +43,19 @@ class SqlImporter
     // Options rows are typically far fewer in number than posts/postmeta, so a small
     // per-tick cap here trades a few extra AJAX round-trips for bounded worst-case time.
     const MAX_DIRECT_UPSERT_ROWS_PER_TICK = 25;
+
+    // Companion to the row cap above, for the same reason MAX_OPTION_COMPLEXITY
+    // exists on the export side (SqlExporter): a flat row count doesn't bound
+    // aggregate cost when several large/deeply-nested rows land in the same tick
+    // — confirmed live when 16+ Astra Sites/Astra Blocks cache rows (each ~2,000+
+    // via Replace::estimateComplexity()) clustered together in one options.sql and
+    // stalled a tick well past its time budget despite being under the 25-row cap.
+    // Tracked as a running total across the tick; once accepting another row would
+    // exceed this, that row is DEFERRED (not skipped/dropped) to the next tick by
+    // rewinding the file handle to its start — except the tick's first row, which
+    // is always accepted regardless of size so a single pathological row can never
+    // stall forever. Name-agnostic: no theme/plugin ever needs to be known here.
+    const MAX_DIRECT_UPSERT_COMPLEXITY_PER_TICK = 3000;
 
     private TableHelper    $helper;
     private UrlReplacer    $url_replacer;
@@ -106,9 +120,17 @@ class SqlImporter
      * @param bool   $full_restore    When true: apply URL replacement but skip conflict/author resolution.
      * @param bool   $direct_upsert  When true: bypass temp table and UPSERT directly into the live table.
      *                                Use this for wp_options — swapping the whole table would destroy all other options.
+     * @param string $source_prefix  The table prefix baked into this file's own INSERT/CREATE
+     *                                TABLE statements (manifest.source.db_prefix — the SOURCE
+     *                                site's $wpdb->prefix at export time). Every exported .sql
+     *                                file's table names use this prefix, not the destination's —
+     *                                when it differs from $wpdb->prefix here, every row would
+     *                                otherwise silently fail to match (see remapTablePrefix()).
+     *                                '' (default) is treated as "same as destination", i.e. a
+     *                                no-op remap — today's behavior for any caller that omits it.
      * @return array ['bytes_read' => int, 'rows' => int, 'done' => bool, 'error'? => string]
      */
-    public function importFile(string $sql_file_path, string $target_table, int $byte_offset = 0, bool $full_restore = false, bool $direct_upsert = false): array
+    public function importFile(string $sql_file_path, string $target_table, int $byte_offset = 0, bool $full_restore = false, bool $direct_upsert = false, string $source_prefix = ''): array
     {
         global $wpdb;
 
@@ -146,21 +168,28 @@ class SqlImporter
         // writes) so 'terms' rows below can be resolved with taxonomy-scoped slug matching.
         if ($target_table === 'terms' && $this->term_id_taxonomy_map === null) {
             $this->term_id_taxonomy_map = $this->buildTermIdTaxonomyMap(
-                dirname($sql_file_path) . '/term_taxonomy.sql'
+                dirname($sql_file_path) . '/term_taxonomy.sql',
+                $source_prefix
             );
         }
 
-        $buffer             = '';
-        $rows               = 0;
-        $skipped            = 0;
-        $failed             = 0;
-        $last_error         = '';
-        $bytes_read         = 0;
-        $direct_upsert_rows = 0;
+        $buffer                   = '';
+        $rows                     = 0;
+        $skipped                  = 0;
+        $failed                   = 0;
+        $last_error               = '';
+        $bytes_read               = 0;
+        $direct_upsert_rows       = 0;
+        $direct_upsert_complexity = 0;
+        $row_start_bytes_read     = 0;
 
         while (!feof($handle) && $bytes_read < self::CHUNK_BYTES) {
             if ($direct_upsert && $direct_upsert_rows >= self::MAX_DIRECT_UPSERT_ROWS_PER_TICK) {
                 break;
+            }
+
+            if ($buffer === '') {
+                $row_start_bytes_read = $bytes_read;
             }
 
             $line        = fgets($handle);
@@ -183,7 +212,24 @@ class SqlImporter
             $buffer .= $line;
 
             if (substr($buffer, -1) === ';') {
+                // Rewrite the SOURCE-prefixed table name this line actually carries (e.g.
+                // `wpsoul_options`) to the DESTINATION's prefix (`$live_table`'s prefix)
+                // before any matching below — see remapTablePrefix()'s docblock. A no-op
+                // when the prefixes are already the same.
+                $buffer = $this->remapTablePrefix($buffer, $source_prefix, $prefix);
                 if ($direct_upsert) {
+                    // Defer this row to the next tick if accepting it would blow the
+                    // tick's complexity budget — but never defer the tick's first row,
+                    // so one pathological row can't stall forever (see class docblock).
+                    $row_complexity = Replace::estimateComplexity($buffer);
+                    if ($direct_upsert_rows > 0
+                        && ($direct_upsert_complexity + $row_complexity) > self::MAX_DIRECT_UPSERT_COMPLEXITY_PER_TICK
+                    ) {
+                        $bytes_read = $row_start_bytes_read;
+                        fseek($handle, $byte_offset + $bytes_read);
+                        break;
+                    }
+                    $direct_upsert_complexity += $row_complexity;
                     $direct_upsert_rows++;
                     $row = $this->parseAndReplaceRow($buffer, $live_table);
                     if ($row !== null) {
@@ -203,6 +249,14 @@ class SqlImporter
                     if ($stmt) {
                         if (false !== $wpdb->query($stmt)) {
                             $rows++;
+                            // Feeds a resolved slug/ID collision's real auto-assigned ID back
+                            // into $id_remap — a no-op whenever nothing is actually pending
+                            // (every ordinary row), so safe to call unconditionally here.
+                            // Scoped to 'posts' since that's the only table whose rows can
+                            // have had their ID nulled by ConflictResolver this way.
+                            if ($target_table === 'posts') {
+                                $this->conflict_resolver->captureAssignedId((int) $wpdb->insert_id);
+                            }
                         } else {
                             error_log('[DEPLOYGUARD] SQL import error: ' . $wpdb->last_error . ' | stmt: ' . substr($stmt, 0, 200));
                         }
@@ -243,7 +297,7 @@ class SqlImporter
      *
      * @return array<int,string>
      */
-    private function buildTermIdTaxonomyMap(string $term_taxonomy_sql_path): array
+    private function buildTermIdTaxonomyMap(string $term_taxonomy_sql_path, string $source_prefix = ''): array
     {
         $map = [];
         if (!file_exists($term_taxonomy_sql_path)) {
@@ -267,6 +321,7 @@ class SqlImporter
             }
             $buffer .= $line;
             if (substr($buffer, -1) === ';') {
+                $buffer = $this->remapTablePrefix($buffer, $source_prefix, $wpdb->prefix);
                 if (preg_match($pattern, $buffer, $m)) {
                     $row = $this->parseValues($m[1], $table);
                     if ($row !== null && isset($row['term_id'], $row['taxonomy'])) {
@@ -279,6 +334,28 @@ class SqlImporter
 
         fclose($handle);
         return $map;
+    }
+
+    /**
+     * Rewrites every backtick-quoted `{source_prefix}whatever` identifier in $stmt to
+     * `{dest_prefix}whatever` — mirrors the standalone installer's proven
+     * DeployGuard\Installer\Sql\SqlEscaping::remapPrefix(), needed for the exact same
+     * reason: an exported .sql file's INSERT/CREATE TABLE statements always carry the
+     * SOURCE site's own table prefix baked in (SqlExporter always writes using the
+     * source's own $wpdb), which only happens to already equal the destination's prefix
+     * when both sites use the same one — this project's own mytest/improv NAS test pair
+     * (both 'wp_') masked this for a long time. A real cross-prefix source (confirmed
+     * live: 'wpsoul_' -> 'wp_') meant every INSERT line failed processStatement()'s /
+     * parseAndReplaceRow()'s regex match, silently skipping every single row with no
+     * error — this remap runs first so those methods' existing matching logic, built
+     * from the destination's prefix, keeps working unchanged.
+     */
+    private function remapTablePrefix(string $stmt, string $source_prefix, string $dest_prefix): string
+    {
+        if ($source_prefix === $dest_prefix || $source_prefix === '') {
+            return $stmt;
+        }
+        return preg_replace('/`' . preg_quote($source_prefix, '/') . '([^`]+)`/', '`' . $dest_prefix . '$1`', $stmt);
     }
 
     /**
@@ -461,7 +538,14 @@ class SqlImporter
 
         $cols   = array_keys($row);
         $values = [];
-        foreach ($row as $value) {
+        foreach ($row as $col => $value) {
+            // wp_options.option_value is NOT NULL — a source row with a genuinely NULL
+            // value (confirmed live on a legacy 'post_by_email_address1' row) would
+            // otherwise fail the UPSERT outright rather than just importing as empty.
+            if ($value === null && $col === 'option_value') {
+                $values[] = '""';
+                continue;
+            }
             $values[] = is_null($value) ? 'NULL' : ('"' . $wpdb->remove_placeholder_escape($wpdb->_escape($value)) . '"');
         }
         $col_list = implode(', ', array_map(function (string $c): string { return "`{$c}`"; }, $cols));

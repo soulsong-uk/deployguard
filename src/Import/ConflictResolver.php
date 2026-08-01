@@ -38,9 +38,22 @@ class ConflictResolver
     // Cache of all live post IDs (any type) to detect ID collisions for new posts
     private ?array $live_ids = null;
 
+    // Cache of live post title/slug/post_type lookups by ID, for ambiguous-match display —
+    // see getLiveRowInfo().
+    private array $live_row_info_cache = [];
+
     // source_id → dest_id map built during overwriteBySlug remapping; used by
     // ImportManager to fix up postmeta post_id values after all posts are imported.
     private array $id_remap = [];
+
+    // Set by overwriteBySlug() when it nulls a row's ID for MySQL to auto-assign (the
+    // "renamed copy" collision case — no slug match, but the source ID is occupied by
+    // unrelated-by-slug destination content) — the fresh ID isn't known until the
+    // corresponding INSERT actually runs, one layer up in SqlImporter. Single-slot: safe
+    // because SqlImporter processes exactly one row (resolve -> build INSERT -> execute
+    // -> capture) at a time, never interleaved, so there's only ever one row awaiting
+    // capture. See captureAssignedId().
+    private ?int $pending_insert_id_source = null;
 
     // Diagnostic: rows seen as "new" (no slug match in live).
     private array $new_posts = [];
@@ -115,6 +128,25 @@ class ConflictResolver
         return $this->id_remap;
     }
 
+    /**
+     * Called by SqlImporter immediately after executing the INSERT for a row
+     * overwriteBySlug() nulled the ID for (a resolved "renamed copy" collision) — records
+     * the real, final auto-assigned ID into the same $id_remap every other resolution path
+     * already populates, so downstream fixups (postmeta post_id, _thumbnail_id,
+     * _menu_item_object_id, post_parent, Divi template refs) pick it up with no changes of
+     * their own needed. A no-op whenever nothing is actually pending (the ordinary case,
+     * every row that wasn't a collision) — safe to call unconditionally after every posts
+     * INSERT.
+     */
+    public function captureAssignedId(int $insert_id): void
+    {
+        if ($this->pending_insert_id_source === null) {
+            return;
+        }
+        $this->id_remap[$this->pending_insert_id_source] = $insert_id;
+        $this->pending_insert_id_source = null;
+    }
+
     public function getNewPosts(): array
     {
         return $this->new_posts;
@@ -184,17 +216,64 @@ class ConflictResolver
         // No slug match. If the source ID already exists in the destination (a DIFFERENT post
         // owns that ID), set ID to NULL so MySQL auto-assigns a fresh ID rather than silently
         // replacing unrelated content. NULL for an AUTO_INCREMENT column triggers auto-increment.
+        $live_info = null;
         if ($id_in_live) {
+            $live_info = $this->getLiveRowInfo($source_id);
             $row['ID'] = null;
+            // The auto-assigned ID isn't known until the INSERT actually runs — flag this
+            // source_id as awaiting capture so captureAssignedId() can record the real final
+            // ID into $id_remap once SqlImporter executes the statement this row becomes.
+            // Without this, anything referencing the source_id by value (postmeta like
+            // _thumbnail_id/_menu_item_object_id, not a real FK) would keep pointing at the
+            // old ID forever — this was the actual root cause behind a renamed-copy page
+            // (same ID, new slug) silently breaking its own menu link on re-import. Default
+            // outcome (no decision made): treated as a new, separate page — the safe default,
+            // unless the Preview screen's "ambiguous match" decision (see ImportManager::
+            // applyAmbiguousMatchDecisions()) later chooses to merge it back into the
+            // original instead.
+            $this->pending_insert_id_source = $source_id;
         }
         $this->new_posts[] = [
-            'type'        => $row['post_type'] ?? '?',
-            'slug'        => $slug,
-            'source_id'   => $source_id,
-            'id_collision' => $id_in_live,
-            'assigned_id'  => $row['ID'],
+            'type'          => $row['post_type'] ?? '?',
+            'slug'          => $slug,
+            'source_id'     => $source_id,
+            'id_collision'  => $id_in_live,
+            'assigned_id'   => $row['ID'],
+            // Present only when id_collision is true — what this row's source ID currently
+            // holds on the destination, so the Preview screen can show the user exactly
+            // what "update in place" would overwrite. See ImportManager's ambiguous-match
+            // preview/decision handling.
+            'source_title'  => $row['post_title'] ?? '',
+            'live_title'    => $live_info['post_title'] ?? '',
+            'live_slug'     => $live_info['post_name'] ?? '',
+            'live_post_type' => $live_info['post_type'] ?? '',
         ];
         return $row;
+    }
+
+    /**
+     * One-shot lookup of a live post's basic display info by ID, for the ambiguous-match
+     * collision case above — cached per-instance since the same ID is only ever looked up
+     * once per row (no repeat-query risk, but cheap insurance against a pathological package
+     * with duplicate source IDs).
+     *
+     * @return array{post_title:string,post_name:string,post_type:string}|null
+     */
+    private function getLiveRowInfo(int $id): ?array
+    {
+        if (array_key_exists($id, $this->live_row_info_cache)) {
+            return $this->live_row_info_cache[$id];
+        }
+        global $wpdb;
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT post_title, post_name, post_type FROM `{$wpdb->posts}` WHERE ID = %d",
+                $id
+            ),
+            ARRAY_A
+        );
+        $this->live_row_info_cache[$id] = $row ?: null;
+        return $this->live_row_info_cache[$id];
     }
 
     /**

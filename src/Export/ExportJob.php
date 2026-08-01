@@ -19,6 +19,10 @@ class ExportJob
 
     // Selective deploy options
     public array  $post_types       = [];
+    // Pro only: specific page IDs to export instead of every page of that type.
+    // Empty = no filter, i.e. every page matching post_types (today's behavior,
+    // and always the case on Free/wporg — see ExportAjax::jobFromPost()).
+    public array  $page_ids         = [];
     public bool   $include_menus    = false;
     public bool   $include_media    = false;
     public string $media_mode      = 'all'; // 'all' or 'related'

@@ -27,6 +27,7 @@
     var jobId           = null;
     var pollInterval    = null;
     var jobActive       = false;
+    var pollFailCount   = 0; // consecutive failed ticks — see poll()'s onError
     var pendingDecision = false;
     var restoreFilename = (new URLSearchParams(window.location.search)).get('restore') || '';
     var lastPreview      = [];   // most recent selective preview rows, for the done-screen summary
@@ -44,7 +45,15 @@
         body.append('nonce', deployguard.nonce);
         for (var k in data) {
             if (Object.prototype.hasOwnProperty.call(data, k)) {
-                body.append(k, data[k]);
+                var val = data[k];
+                // Matches export-wizard.js's ajax() convention — FormData.append() would
+                // otherwise coerce an array to a single comma-joined string (Array#toString),
+                // which PHP's $_POST would then see as one scalar, not a real array.
+                if (Array.isArray(val)) {
+                    val.forEach(function (v) { body.append(k + '[]', v); });
+                } else {
+                    body.append(k, val);
+                }
             }
         }
         fetch(deployguard.ajax_url, { method: 'POST', body: body })
@@ -629,6 +638,7 @@
     function poll() {
         if (!jobId) { return; }
         ajax('deployguard_import_tick', { job_id: jobId }, function (data) {
+            pollFailCount = 0; // a successful tick resets any prior retry backoff
             if (data.new_posts && data.new_posts.length) {
                 console.log('[DEPLOYGUARD] new_posts seen by ConflictResolver:', data.new_posts);
             }
@@ -647,6 +657,7 @@
                     lastPreview = data.preview || [];
                     renderPreview(lastPreview);
                     renderFilesSummary(manifest);
+                    renderAmbiguousMatches(data.ambiguous_matches || []);
                     document.getElementById('deployguard-preview-wrap').style.display = '';
                 }
             } else if (data.done) {
@@ -689,12 +700,21 @@
                     // Selective import with nothing staged in tmp tables (a files/settings-
                     // only package, or post types/menus both deselected) — tickSwapPreview()
                     // applied it immediately rather than pausing on an empty preview screen.
-                    // No live DB tables were touched, so — same reasoning as the Plugin/Theme/
-                    // Core Backup branches above — Rollback has nothing to undo.
+                    // "Nothing to review" isn't the same as "nothing changed" though: a
+                    // Theme & Plugin Settings import writes straight to wp_options via
+                    // direct_upsert, bypassing tmp tables/preview entirely but still making
+                    // real changes — data.options_changed (from a real, working options
+                    // snapshot taken before the import) tells us which case this actually is.
                     renderImportSummary(manifest, []);
+                    renderPostImportWarnings(data.warnings);
                     document.getElementById('deployguard-done-title').textContent = 'Import Complete!';
-                    document.getElementById('deployguard-done-text').textContent  = 'No content required a database change, so nothing needed review — rollback is not applicable.';
-                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
+                    if (data.options_changed) {
+                        document.getElementById('deployguard-done-text').textContent = 'Settings were applied directly to the database — there was no other content to preview first. Rollback can still undo just this settings change.';
+                        document.getElementById('deployguard-btn-rollback').style.display = '';
+                    } else {
+                        document.getElementById('deployguard-done-text').textContent  = 'No content required a database change, so nothing needed review — rollback is not applicable.';
+                        document.getElementById('deployguard-btn-rollback').style.display = 'none';
+                    }
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
                 } else {
@@ -706,6 +726,15 @@
                 schedulePoll();
             }
         }, function (err) {
+            // A long-running step (options.sql can take ~174 ticks on a large site) means
+            // a single transient network blip or momentary server hiccup shouldn't
+            // permanently freeze the wizard at whatever progress it last reached — retry
+            // a few times with backoff before actually giving up and surfacing an error.
+            pollFailCount++;
+            if (pollFailCount <= 5) {
+                pollInterval = setTimeout(poll, Math.min(2000 * pollFailCount, 10000));
+                return;
+            }
             stopPolling();
             showError(err);
         });
@@ -729,6 +758,50 @@
         });
         html += '</tbody></table>';
         document.getElementById('deployguard-preview-table').innerHTML = html;
+    }
+
+    /**
+     * Ambiguous ID-collision rows — see ImportManager::checkMenuItemReferences()'s sibling
+     * applyAmbiguousMatchDecisions() and ConflictResolver::overwriteBySlug()'s id_collision
+     * case. Each row is a source post whose ID already exists on the destination under a
+     * DIFFERENT slug (typically: an existing page was copied and reworked into new content,
+     * keeping the original ID) — ambiguous because DeployGuard can't safely guess whether
+     * that's really the same page renamed, or two genuinely unrelated pieces of content.
+     * "Create as new page" is pre-selected (the safe default, matching what happens if the
+     * user does nothing) — "Update in place" is an explicit, deliberate opt-in per row.
+     */
+    function renderAmbiguousMatches(matches) {
+        var target = document.getElementById('deployguard-ambiguous-matches');
+        if (!target) { return; }
+        if (!matches || !matches.length) { target.innerHTML = ''; return; }
+
+        var html = '<div class="notice notice-warning inline"><p><strong>Some imported pages share an ID with different existing pages</strong> — '
+            + 'this usually means a page was copied and reworked into new content. Choose how to handle each one:</p></div>';
+        html += '<table class="widefat" style="margin-bottom:12px"><thead><tr>'
+            + '<th>Incoming</th><th>Currently on this site</th><th>Choice</th></tr></thead><tbody>';
+        matches.forEach(function (m) {
+            var name = 'deployguard-ambig-' + m.source_id;
+            html += '<tr>'
+                + '<td><strong>' + escHtml(m.source_title || '(untitled)') + '</strong></td>'
+                + '<td>' + escHtml(m.live_title || '(untitled)') + ' <span class="description">(ID ' + m.source_id
+                + ', slug: ' + escHtml(m.live_slug || '') + ')</span></td>'
+                + '<td>'
+                + '<label><input type="radio" name="' + name + '" value="new" checked> Create as new page</label><br>'
+                + '<label><input type="radio" name="' + name + '" value="merge" class="deployguard-ambig-choice" data-source-id="' + m.source_id + '"> '
+                + 'Update "' + escHtml(m.live_title || '(untitled)') + '" in place</label>'
+                + '</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table>';
+        target.innerHTML = html;
+    }
+
+    // Every source_id whose radio group is currently set to "merge" (update in place) —
+    // sent alongside Confirm & Apply so ImportManager can reverse just those rows' default
+    // "treat as new" outcome. Empty when nothing was ambiguous, or nothing was opted in.
+    function gatherMergeSourceIds() {
+        return Array.from(document.querySelectorAll('.deployguard-ambig-choice:checked'))
+            .map(function (el) { return el.getAttribute('data-source-id'); });
     }
 
     function renderFullRestorePreview(data) {
@@ -796,14 +869,28 @@
         target.innerHTML = html;
     }
 
+    // Post-import sanity-check warnings (currently: nav menu items pointing at content
+    // that doesn't exist on the destination — see ImportManager::checkMenuItemReferences()).
+    // Reuses the exact notice-warning shape the export side's scan warnings already use.
+    function renderPostImportWarnings(warnings) {
+        var target = document.getElementById('deployguard-done-warnings');
+        if (!target) { return; }
+        if (!warnings || !warnings.length) { target.innerHTML = ''; return; }
+        var html = '<div class="notice notice-warning inline"><ul style="margin:0.5em 0">';
+        warnings.forEach(function (w) { html += '<li>' + escHtml(w) + '</li>'; });
+        html += '</ul></div>';
+        target.innerHTML = html;
+    }
+
     // ---- Confirm selective swap ----
     document.getElementById('deployguard-btn-confirm-swap').addEventListener('click', function () {
         this.disabled = true;
-        ajax('deployguard_import_swap', { job_id: jobId }, function (data) {
+        ajax('deployguard_import_swap', { job_id: jobId, merge_source_ids: gatherMergeSourceIds() }, function (data) {
             console.log('[DEPLOYGUARD] swap diagnostic:', data.diagnostic);
             pendingDecision = true;
             document.getElementById('deployguard-preview-wrap').style.display = 'none';
             renderImportSummary(manifest, lastPreview);
+            renderPostImportWarnings(data.warnings);
             document.getElementById('deployguard-done-wrap').style.display = '';
             updateProgress(100, 'Deployed!');
         }, function (err) { showError(err); });

@@ -32,7 +32,9 @@ class AutoBackupRetention
         $cutoff      = time() - ($days * DAY_IN_SECONDS);
 
         $groups = [];
-        foreach (glob($package_dir . '/*.deployguard.zip') ?: [] as $file) {
+        // Both extensions - see PackageAjax::list_packages()'s identical merge.
+        $files = array_merge(glob($package_dir . '/*.dg.zip') ?: [], glob($package_dir . '/*.deployguard.zip') ?: []);
+        foreach ($files as $file) {
             $meta_file = $file . '.meta';
             $meta      = file_exists($meta_file) ? (json_decode(file_get_contents($meta_file), true) ?: []) : [];
 

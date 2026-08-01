@@ -24,11 +24,22 @@ defined('ABSPATH') || exit;
  *     prefix from its slug; a name-based "anything unclaimed" catch-all);
  *     see CLAUDE.md for the full history.
  * getBlacklist() is defense-in-depth under both strategies, excluding
- * known-non-portable rows (site-specific secrets, cache/telemetry blobs,
- * one-time migration markers) that would otherwise leak in as "settings".
+ * known-non-portable rows (site-specific secrets, license/account tokens,
+ * one-time migration markers) that would otherwise leak in as "settings" —
+ * this is a name-based list because these are non-portable for reasons a
+ * size/shape check can never detect (e.g. a secret key is small).
  * theme_mods_{slug} is handled as a third, separate case
  * (resolveActiveThemeModsKeys()) since those rows stay autoloaded for every
  * theme ever activated on a site, not just the currently active one.
+ *
+ * A separate, deliberately NOT name-based check lives in
+ * SqlExporter::exportOptions(): any option whose value is oversized or
+ * unserializes to an excessive number of elements is skipped there as
+ * presumed cache/catalog data, regardless of which theme or plugin produced
+ * it (see Replace::estimateComplexity()) — this replaced an earlier attempt
+ * at hardcoding a new getBlacklist() entry for every theme found to have
+ * this shape of problem (first seen with Astra Sites/Astra Blocks), which
+ * doesn't scale to the many themes real sites use.
  */
 class OptionsWhitelist
 {

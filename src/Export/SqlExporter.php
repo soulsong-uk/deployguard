@@ -9,6 +9,7 @@ use DeployGuard\Sql\ChunkedWriter;
 use DeployGuard\Sql\TableHelper;
 use DeployGuard\Options\OptionsWhitelist;
 use DeployGuard\Import\TableSwapper;
+use DeployGuard\Replace\Replace;
 
 /**
  * Writes the selective-mode SQL files (posts, postmeta, terms, term_taxonomy,
@@ -54,6 +55,20 @@ class SqlExporter
     // genuine hand-configured settings are essentially never anywhere near this size.
     const MAX_OPTION_VALUE_BYTES = 65536; // 64 KB
 
+    // Companion to MAX_OPTION_VALUE_BYTES, catching the other half of the same
+    // problem: cost of processing a serialized value on import (recursive
+    // unserialize/replace/reserialize in UrlReplacer::replace()) scales with its
+    // ELEMENT COUNT / nesting depth, not its raw byte size — a compact-but-deeply-
+    // nested value can pass the byte cap and still be expensive. Replace::estimateComplexity()
+    // gives a cheap, name-agnostic proxy for that element count; any option above
+    // this threshold is presumed cache/catalog data and skipped, regardless of which
+    // theme or plugin produced it. Calibrated against a real multi-plugin export:
+    // legitimate large settings (e.g. Yoast's wpseo_titles, ~14KB/477) sit well
+    // below this, while Starter Templates/Astra Blocks' cached remote demo-site
+    // catalog (the first real repro of this exact stall, one row alone reaching
+    // ~2,650) sits well above it.
+    const MAX_OPTION_COMPLEXITY = 700;
+
     private SelectiveQueryBuilder $qb;
     private ChunkedWriter         $writer;
     private TableHelper           $helper;
@@ -68,8 +83,11 @@ class SqlExporter
     /**
      * Export wp_posts for the given post types into a temp SQL file.
      * Returns [ 'row_count' => int, 'post_ids' => int[], 'done' => bool ].
+     *
+     * @param string[] $post_types
+     * @param int[]    $page_ids  Pro only: see SelectiveQueryBuilder::postsQuery().
      */
-    public function exportPosts(array $post_types, int $offset, string $tmp_path): array
+    public function exportPosts(array $post_types, int $offset, string $tmp_path, array $page_ids = []): array
     {
         global $wpdb;
 
@@ -88,7 +106,7 @@ class SqlExporter
             return ['row_count' => 0, 'post_ids' => [], 'done' => true, 'total' => 0];
         }
 
-        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE);
+        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $page_ids);
         $rows  = $wpdb->get_results($sql, ARRAY_A);
         $count = 0;
 
@@ -102,14 +120,7 @@ class SqlExporter
 
         fclose($handle);
 
-        $total = (int) $wpdb->get_var(
-            $wpdb->prepare(
-                "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
-                 WHERE `post_type` IN (" . implode(',', array_fill(0, count($post_types), '%s')) . ")
-                 AND `post_status` IN ('publish','draft','future','private','inherit')",
-                ...$post_types
-            )
-        );
+        $total = (int) $wpdb->get_var($this->qb->postsCountQuery($post_types, $page_ids));
 
         return [
             'row_count' => $count,
@@ -482,21 +493,38 @@ class SqlExporter
         $sql   = $this->qb->optionsQuery($option_names, 0, count($option_names) + 1);
         $rows  = $wpdb->get_results($sql, ARRAY_A);
         $count = 0;
-        $exported_names = [];
-        $skipped_large  = 0;
+        $exported_names  = [];
+        $skipped_large   = 0;
+        $skipped_complex = 0;
 
         foreach ($rows as $row) {
-            if (strlen((string) $row['option_value']) > self::MAX_OPTION_VALUE_BYTES) {
+            $value = (string) $row['option_value'];
+
+            if (strlen($value) > self::MAX_OPTION_VALUE_BYTES) {
                 $skipped_large++;
                 if (defined('WP_DEBUG') && WP_DEBUG) {
                     error_log(sprintf(
                         '[DEPLOYGUARD] Skipped oversized option "%s" (%d bytes) from export — treated as cache/log data, not a portable setting.',
                         $row['option_name'],
-                        strlen((string) $row['option_value'])
+                        strlen($value)
                     ));
                 }
                 continue;
             }
+
+            $complexity = Replace::estimateComplexity($value);
+            if ($complexity > self::MAX_OPTION_COMPLEXITY) {
+                $skipped_complex++;
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    error_log(sprintf(
+                        '[DEPLOYGUARD] Skipped highly-nested option "%s" (complexity %d) from export — treated as cache/catalog data, not a portable setting.',
+                        $row['option_name'],
+                        $complexity
+                    ));
+                }
+                continue;
+            }
+
             $values = $this->rowToValues($row);
             fwrite($handle, "INSERT INTO `{$wpdb->prefix}options` VALUES(" . implode(', ', $values) . ");\n");
             $exported_names[] = $row['option_name'];
@@ -535,6 +563,9 @@ class SqlExporter
         ];
         if ($skipped_large > 0) {
             $result['skipped_large_options'] = $skipped_large;
+        }
+        if ($skipped_complex > 0) {
+            $result['skipped_complex_options'] = $skipped_complex;
         }
 
         return $result;

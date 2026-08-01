@@ -46,7 +46,7 @@ class ImportAjax
 
         $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
         if ($ext !== 'zip') {
-            wp_send_json_error(['message' => 'Invalid file type. Expected a .deployguard.zip file.']);
+            wp_send_json_error(['message' => 'Invalid file type. Expected a .dg.zip (or older .deployguard.zip) file.']);
         }
 
         // Extension alone is just a filename hint — check the actual file content
@@ -55,7 +55,7 @@ class ImportAjax
         $signature = @file_get_contents($file['tmp_name'], false, null, 0, 4);
         $valid_zip_signatures = ["PK\x03\x04", "PK\x05\x06", "PK\x07\x08"];
         if ($signature === false || !in_array($signature, $valid_zip_signatures, true)) {
-            wp_send_json_error(['message' => 'Invalid file type. Expected a .deployguard.zip file.']);
+            wp_send_json_error(['message' => 'Invalid file type. Expected a .dg.zip (or older .deployguard.zip) file.']);
         }
 
         if (!function_exists('wp_handle_upload')) {
@@ -233,8 +233,15 @@ class ImportAjax
             wp_send_json_error(['message' => 'Missing job_id']);
         }
 
+        // Ambiguous-match source_ids (see ImportManager::applyAmbiguousMatchDecisions())
+        // the user chose "update in place" for on the Preview screen — absint'd since
+        // these end up in a direct SQL UPDATE; ImportManager itself independently
+        // re-validates each one against this import's own recorded ambiguous_matches
+        // before acting on it, so a crafted/incorrect ID here can't touch unrelated rows.
+        $merge_source_ids = array_values(array_filter(array_map('absint', (array) ($_POST['merge_source_ids'] ?? []))));
+
         $manager = new ImportManager();
-        $result  = $manager->swap($job_id);
+        $result  = $manager->swap($job_id, $merge_source_ids);
 
         if (!empty($result['error'])) {
             wp_send_json_error(['message' => $result['error']]);

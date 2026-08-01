@@ -339,11 +339,13 @@ class ExportAjax
  */
 
 $dir  = __DIR__;
-$zips = glob($dir . '/*.deployguard.zip') ?: [];
+// Both extensions: .dg.zip is what new exports write; .deployguard.zip is the
+// older naming a package sitting here from before this change may still use.
+$zips = array_merge(glob($dir . '/*.dg.zip') ?: [], glob($dir . '/*.deployguard.zip') ?: []);
 
 if (empty($zips)) {
     http_response_code(404);
-    exit('No *.deployguard.zip package found next to dg-installer.php. Upload your package to this same directory first.');
+    exit('No *.dg.zip (or older *.deployguard.zip) package found next to dg-installer.php. Upload your package to this same directory first.');
 }
 
 // If more than one package sits here (e.g. leftovers from earlier testing),
@@ -381,7 +383,7 @@ foreach ($zips as $zip_path) {
 
 if (!$extracted) {
     http_response_code(500);
-    exit('None of the *.deployguard.zip package(s) next to dg-installer.php contain a bundled installer. Re-download the package from DeployGuard\'s Packages screen.');
+    exit('None of the package(s) next to dg-installer.php contain a bundled installer. Re-download the package from DeployGuard\'s Packages screen.');
 }
 
 $target = $dir . '/dg-installer/bootstrap.php';
@@ -409,6 +411,9 @@ PHP;
         $raw['full_backup']         = !empty($_POST['full_backup']);
         $raw['include_core']        = !empty($_POST['include_core']);
         $raw['post_types']      = array_map('sanitize_text_field', (array) ($_POST['post_types'] ?? []));
+        // Pro only: specific page IDs (empty = no filter, every page of the checked
+        // type(s) — today's behavior, and always the case on Free/wporg, see below).
+        $raw['page_ids']        = array_values(array_filter(array_map('absint', (array) ($_POST['page_ids'] ?? []))));
         $raw['include_menus']   = !empty($_POST['include_menus']);
         $raw['include_media']   = !empty($_POST['include_media']);
         $raw['media_mode']      = sanitize_key($_POST['media_mode'] ?? 'all');
@@ -471,6 +476,10 @@ PHP;
                 $raw['theme_slugs'] = array_keys(wp_get_themes());
             }
 
+            // Selective Deploy: no individual page picker either — every page
+            // of the checked post type(s) goes in together, same as today.
+            $raw['page_ids'] = [];
+
             // Selective Deploy's Step 5 "Options & Settings" groups (WordPress
             // Settings/Widgets/Divi/etc.) are Pro-only entirely — 'theme_plugins'
             // is a separate Step 4 checkbox (Theme & Plugin Settings, bundled
@@ -478,19 +487,18 @@ PHP;
             $raw['option_groups'] = array_values(array_intersect($raw['option_groups'], ['theme_plugins']));
         }
 
-        // Remember a hand-typed package name as this type's default for next
-        // time — only when the real Export Wizard form sent the explicit
-        // save_name_default flag (never set by Safe Update's own init calls,
-        // which use their own system-generated names like 'safe-update-plugins'
-        // and must never overwrite a user's remembered default).
-        if (!empty($_POST['save_name_default']) && $raw['package_name'] !== '') {
-            if ($raw['plugin_backup'])    { $name_type = 'plugin_backup'; }
-            elseif ($raw['theme_backup']) { $name_type = 'theme_backup'; }
-            elseif ($raw['full_backup'])  { $name_type = 'full_backup'; }
-            else                           { $name_type = 'selective'; }
-
+        // Remember a hand-typed package name as the default for next time — Full
+        // Backup only. Plugin Backup/Theme Backup/Selective package names are
+        // meant to be generated fresh from what's actually selected each time
+        // (see generatePackageName()/autoUpdatePackageName() in export-wizard.js);
+        // remembering a stale name for those types previously fought with that
+        // auto-naming (a remembered Selective name forced nameManuallySet=true
+        // on load, permanently disabling the selection-driven name for the rest
+        // of the session) — Full Backup has no equivalent auto-naming to fight
+        // with, so it's the only type this applies to.
+        if (!empty($_POST['save_name_default']) && $raw['package_name'] !== '' && $raw['full_backup']) {
             $defaults = (array) get_option('deployguard_package_name_defaults', []);
-            $defaults[$name_type] = $raw['package_name'];
+            $defaults['full_backup'] = $raw['package_name'];
             update_option('deployguard_package_name_defaults', $defaults);
         }
 

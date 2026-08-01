@@ -578,7 +578,9 @@ class ImportManager
             new AuthorMapper('preserve_id')
         );
 
-        $result = $importer->importFile($sql_file, $short, $byte_offset, true);
+        // Same fix as tickSql()'s selective-import path — see SqlImporter::remapTablePrefix().
+        $source_prefix = $data['manifest']['source']['db_prefix'] ?? '';
+        $result = $importer->importFile($sql_file, $short, $byte_offset, true, false, $source_prefix);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -785,6 +787,21 @@ class ImportManager
             $has_media        = $data['has_media'] ?? false;
             $has_plugin_files = $data['has_plugin_files'] ?? false;
             $has_theme_files  = $data['has_theme_files'] ?? false;
+
+            // termmeta.sql is missing whenever there's no real term-meta content at all —
+            // the common case, since most sites have none — but nav menu items still need
+            // their _menu_item_object_id remapped whenever id_remap/term_id_remap exist.
+            // The "done" branch below only runs when this table's own file DID exist, so
+            // this early-return path must also fire it, or this fix would silently never
+            // apply on the majority of real imports.
+            if ($table === 'termmeta') {
+                $flat_term_id_remap = [];
+                foreach ($data['term_id_remap'] ?? [] as $per_taxonomy_map) {
+                    $flat_term_id_remap += $per_taxonomy_map;
+                }
+                $this->remapMenuItemObjectReferences($state->id(), $data['id_remap'] ?? [], $flat_term_id_remap);
+            }
+
             $next = $this->selectiveNextTick($tick, $has_media, $has_plugin_files, $has_theme_files);
             $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
             return ['tick' => $tick, 'skipped' => true, 'done' => false, 'next_tick' => $next, 'progress' => $this->progressFor($next)];
@@ -793,13 +810,18 @@ class ImportManager
         $offsets      = $data['offsets'] ?? [];
         $byte_offset  = (int) ($offsets[$table] ?? 0);
         $direct_upsert = ($table === 'options');
+        // The exported .sql file's INSERT statements carry the SOURCE site's own table
+        // prefix, not the destination's — see SqlImporter::remapTablePrefix()'s docblock.
+        // '' falls back to "same as destination" (a no-op remap) for a manifest missing
+        // this field, matching prior behavior.
+        $source_prefix = $data['manifest']['source']['db_prefix'] ?? '';
 
         // Snapshot current option values before the first options tick so rollback can restore them.
         if ($direct_upsert && $byte_offset === 0) {
             $this->snapshotOptions($data['manifest']['options_keys'] ?? []);
         }
 
-        $result = $importer->importFile($sql_file, $table, $byte_offset, false, $direct_upsert);
+        $result = $importer->importFile($sql_file, $table, $byte_offset, false, $direct_upsert, $source_prefix);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -818,6 +840,20 @@ class ImportManager
             $partial = $importer->getIdRemap();
             if (!empty($partial)) {
                 $state_patch['id_remap'] = ($data['id_remap'] ?? []) + $partial;
+            }
+
+            // Accumulate ambiguous ID-collision rows (a source ID occupied by unrelated-
+            // by-slug destination content — the "renamed copy" case) across every posts
+            // tick, for the Preview screen's per-row "create new / update in place"
+            // decision (see buildSelectivePreview()/applyAmbiguousMatchDecisions()). A
+            // plain list, not keyed — order doesn't matter for correctness here, only for
+            // id_remap's integer-key preservation above.
+            $ambiguous = array_values(array_filter(
+                $importer->getNewPosts(),
+                fn(array $p): bool => !empty($p['id_collision'])
+            ));
+            if (!empty($ambiguous)) {
+                $state_patch['ambiguous_matches'] = array_merge($data['ambiguous_matches'] ?? [], $ambiguous);
             }
         }
 
@@ -878,19 +914,57 @@ class ImportManager
                 $flat_term_id_remap += $per_taxonomy_map;
             }
             $this->remapTmpTermMeta($state->id(), $flat_term_id_remap);
+
+            // Nav menu item link targets (_menu_item_object_id): needs BOTH $id_remap (from
+            // posts) and this same flattened term map — the first point in the tick sequence
+            // both are guaranteed fully populated, since terms/term_taxonomy/termmeta all run
+            // after postmeta. See remapMenuItemObjectReferences()'s own docblock.
+            $this->remapMenuItemObjectReferences($state->id(), $data['id_remap'] ?? [], $flat_term_id_remap);
         }
 
         if ($result['done']) {
             $next = $this->selectiveNextTick($tick, $has_media, $has_plugin_files, $has_theme_files);
             $state->update(array_merge($state_patch, [
-                'next_tick' => $next,
-                'progress'  => $this->progressFor($next),
-                'offsets'   => array_merge($offsets, [$table => 0]),
+                'next_tick'        => $next,
+                'progress'         => $this->progressFor($next),
+                'progress_message' => '',
+                'offsets'          => array_merge($offsets, [$table => 0]),
             ]));
         } else {
+            // Some sql_* files (options.sql especially — confirmed live: a real
+            // Theme & Plugin Settings export took ~174 ticks) can take far more than
+            // one tick to finish. Without this, progress sat at a single flat value
+            // (e.g. 72 for the whole options step) with no message the entire time —
+            // indistinguishable from a genuine hang in the browser, even though the
+            // import was working correctly the whole time. Interpolate within this
+            // tick's [base, next-step's base) range using how far through the file
+            // byte-offset-wise we are, and surface a matching log message so both
+            // the progress bar and the log visibly move every tick.
+            $base_progress = $this->progressFor($tick);
+            $next_progress = $this->progressFor(
+                $this->selectiveNextTick($tick, $has_media, $has_plugin_files, $has_theme_files)
+            );
+            $file_size = @filesize($sql_file) ?: 0;
+            $fraction  = $file_size > 0 ? min(1.0, $result['new_offset'] / $file_size) : 0.0;
+            $progress  = $base_progress + (int) round(($next_progress - $base_progress) * $fraction);
+
+            // The progress BAR moves every tick regardless (below), but the LOG only
+            // gets a new line when the rounded percentage actually changes — a file
+            // needing ~174 ticks would otherwise flood the log with near-duplicate
+            // "42%... 42%... 43%..." lines instead of a handful of real updates.
+            $percent       = (int) round($fraction * 100);
+            $last_reported = $data['progress_pct_reported'] ?? [];
+            $message       = '';
+            if (($last_reported[$table] ?? -1) !== $percent) {
+                $message               = sprintf('Importing %s… %d%%', $this->tableLabel($table), $percent);
+                $last_reported[$table] = $percent;
+            }
+
             $state->update(array_merge($state_patch, [
-                'offsets'  => array_merge($offsets, [$table => $result['new_offset']]),
-                'progress' => $this->progressFor($tick),
+                'offsets'               => array_merge($offsets, [$table => $result['new_offset']]),
+                'progress'              => $progress,
+                'progress_message'      => $message,
+                'progress_pct_reported' => $last_reported,
             ]));
         }
 
@@ -928,6 +1002,21 @@ class ImportManager
             'progress'  => $current['progress'] ?? 0,
             'next_tick' => $current['next_tick'] ?? $tick,
         ];
+
+        if (!empty($current['progress_message'])) {
+            $response['message'] = $current['progress_message'];
+        }
+
+        // Surface per-row failures instead of silently dropping them — this is exactly
+        // why a prior prefix-mismatch bug went unnoticed even in the raw AJAX response:
+        // every row was being skipped, but nothing here ever forwarded that fact.
+        if (!empty($result['upsert_skipped'])) {
+            $response['upsert_skipped'] = $result['upsert_skipped'];
+        }
+        if (!empty($result['upsert_failed'])) {
+            $response['upsert_failed'] = $result['upsert_failed'];
+            $response['upsert_error']  = $result['upsert_error'] ?? '';
+        }
 
         if ($table === 'posts') {
             $response['new_posts'] = $importer->getNewPosts();
@@ -1239,19 +1328,46 @@ class ImportManager
             // per-table upsert() already no-ops safely on any table with no tmp
             // counterpart (TableSwapper::upsert()'s tableExists() guard), so calling
             // it unconditionally here is safe even though nothing will actually merge.
+            // "Nothing to review" (no tmp-table content) is NOT the same as "nothing
+            // changed" — a Theme & Plugin Settings import writes directly to wp_options
+            // via direct_upsert, bypassing tmp tables/this preview entirely, so a
+            // settings-only import always lands here despite having made real changes.
+            // snapshotOptions() (called before the first options tick, well before this
+            // point) already recorded a working rollback point for exactly this case.
+            // Must read this BEFORE calling swap() below: swap() -> TableSwapper::upsert()
+            // starts with commitBackup('superseded'), which unconditionally clears this
+            // same option as a side effect whenever ANY prior import's backup is still
+            // unresolved — even this run's own snapshot, since the option isn't scoped
+            // to a specific import. Reading it first means this flag always reflects
+            // what THIS run actually did, regardless of that unrelated cleanup.
+            $options_changed = is_array(get_option('deployguard_opts_pre_import', null));
+
             $result = $this->swap($state->id());
             if (!empty($result['error'])) {
                 return $result;
             }
-            return array_merge($result, ['tick' => 'swap', 'preview_mode' => 'selective', 'preview' => [], 'auto_applied' => true]);
+            return array_merge($result, [
+                'tick'            => 'swap',
+                'preview_mode'    => 'selective',
+                'preview'         => [],
+                'auto_applied'    => true,
+                'options_changed' => $options_changed,
+            ]);
         }
 
         return [
-            'tick'         => 'preview',
-            'preview_mode' => 'selective',
-            'preview'      => $preview,
-            'done'         => false,
-            'progress'     => 95,
+            'tick'              => 'preview',
+            'preview_mode'      => 'selective',
+            'preview'           => $preview,
+            // Rows where a source post's ID collided with unrelated-by-slug destination
+            // content (typically: an existing page was copied and reworked into a new
+            // page under a new slug, keeping the original ID) — surfaced so the user can
+            // choose, per row, whether this is really a rename (update the existing page
+            // in place) or genuinely new content (create as a separate page, the default
+            // if nothing is chosen). See applyAmbiguousMatchDecisions().
+            'ambiguous_matches' => array_values($data['ambiguous_matches'] ?? []),
+            'done'              => false,
+            'progress'          => 95,
         ];
     }
 
@@ -1275,7 +1391,173 @@ class ImportManager
         // tick()'s per-request disable() deliberately doesn't touch.
         MaintenanceMode::endRestore();
 
-        return ['tick' => 'done', 'done' => true, 'progress' => 100];
+        $response = ['tick' => 'done', 'done' => true, 'progress' => 100];
+        if (!empty($warnings)) {
+            $response['warnings'] = $warnings;
+        }
+        return $response;
+    }
+
+    /**
+     * Applies the Preview screen's per-row "update in place" decisions for ambiguous ID
+     * collisions (see ConflictResolver::overwriteBySlug()'s id_collision case and
+     * ImportManager::tickSwapPreview()'s ambiguous_matches). The tick loop's default
+     * outcome for every such row is already "treat as new" — a fresh ID was auto-assigned
+     * and captured into $data['id_remap'] (SqlImporter::captureAssignedId()), and every
+     * reference to it (postmeta, menu items, post_parent, Divi templates, term
+     * relationships) already correctly follows that fresh ID, via the exact same remap
+     * helpers this method reuses below.
+     *
+     * For each row the user chose to merge instead, this reverses that specific
+     * source_id/fresh_id pair back (fresh_id -> source_id) across every one of those same
+     * tables, then physically moves the tmp posts row itself back to source_id — so the
+     * later upsert()/REPLACE INTO merge overwrites the original destination page in place,
+     * exactly as if no collision had ever been detected.
+     *
+     * Must run BEFORE TableSwapper::upsert() reads the tmp tables (see swap()'s call site).
+     *
+     * @param string $job_id
+     * @param array  $data              Full import state — needs id_remap and
+     *                                  ambiguous_matches (both accumulated during the
+     *                                  posts tick(s), see tickSql()).
+     * @param int[]  $merge_source_ids  source_ids the user chose "update in place" for.
+     */
+    private function applyAmbiguousMatchDecisions(string $job_id, array $data, array $merge_source_ids): void
+    {
+        if (empty($merge_source_ids)) {
+            return;
+        }
+
+        // Never trust arbitrary client-submitted ID pairs for something this
+        // consequential — only ever act on a source_id THIS import's own
+        // ConflictResolver actually flagged as an ambiguous collision, never anything
+        // else a crafted request might submit.
+        $ambiguous_source_ids = array_column($data['ambiguous_matches'] ?? [], 'source_id');
+        $id_remap = $data['id_remap'] ?? [];
+
+        global $wpdb;
+        $tmp_posts = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'posts';
+
+        foreach ($merge_source_ids as $source_id) {
+            $source_id = (int) $source_id;
+            if (!in_array($source_id, $ambiguous_source_ids, true)) {
+                continue;
+            }
+            $fresh_id = (int) ($id_remap[$source_id] ?? 0);
+            if (!$fresh_id || $fresh_id === $source_id) {
+                continue;
+            }
+
+            $flip = [$fresh_id => $source_id];
+            $this->remapTmpPostmeta($job_id, $flip);
+            $this->remapTmpPostParent($job_id, $flip);
+            $this->remapDiviTemplateReferences($job_id, $flip);
+            $this->remapFeaturedImageReferences($job_id, $flip);
+            $this->remapMenuItemObjectReferences($job_id, $flip, []);
+            $this->remapTmpTermRelationships($job_id, $flip, []);
+
+            if ($wpdb->get_var("SHOW TABLES LIKE '{$tmp_posts}'")) {
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE `{$tmp_posts}` SET ID = %d WHERE ID = %d",
+                    $source_id, $fresh_id
+                ));
+            }
+        }
+    }
+
+    /**
+     * Post-import sanity check: do this import's menu items still point at real content on
+     * the destination? A nav menu item's target is stored as postmeta
+     * (_menu_item_type/_menu_item_object/_menu_item_object_id — see
+     * remapMenuItemObjectReferences()'s docblock for the full shape); this runs AFTER swap(),
+     * against live tables, to catch anything that ended up broken regardless of cause (a
+     * genuinely unresolvable ID collision, content excluded from the package, etc.) — not
+     * just the specific remap gap Part 1/2 of this fix closed.
+     *
+     * Scoped to menus THIS import actually touched via $data['term_slug_map']['nav_menu']
+     * (populated for every nav_menu term seen, matched or new — see ConflictResolver::
+     * resolveTerm(), which is the more complete source for this than $data['term_id_remap'],
+     * since that array only gets an entry when the ID actually CHANGED).
+     *
+     * @return string[] Human-readable warning messages, empty if nothing looks broken.
+     */
+    private function checkMenuItemReferences(array $data): array
+    {
+        $menu_term_ids = array_values($data['term_slug_map']['nav_menu'] ?? []);
+        if (empty($menu_term_ids)) {
+            return [];
+        }
+
+        global $wpdb;
+        $tid_placeholders = implode(',', array_fill(0, count($menu_term_ids), '%d'));
+
+        $tt_ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = 'nav_menu' AND term_id IN ({$tid_placeholders})",
+            ...$menu_term_ids
+        ));
+        if (empty($tt_ids)) {
+            return [];
+        }
+        $tt_placeholders = implode(',', array_fill(0, count($tt_ids), '%d'));
+
+        $item_ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT object_id FROM `{$wpdb->term_relationships}` WHERE term_taxonomy_id IN ({$tt_placeholders})",
+            ...array_map('intval', $tt_ids)
+        ));
+        if (empty($item_ids)) {
+            return [];
+        }
+        $item_placeholders = implode(',', array_fill(0, count($item_ids), '%d'));
+
+        $meta_rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT post_id, meta_key, meta_value FROM `{$wpdb->postmeta}`
+                 WHERE post_id IN ({$item_placeholders})
+                   AND meta_key IN ('_menu_item_type', '_menu_item_object', '_menu_item_object_id', '_menu_item_title')",
+                ...array_map('intval', $item_ids)
+            ),
+            ARRAY_A
+        );
+
+        $items = [];
+        foreach ($meta_rows as $row) {
+            $items[$row['post_id']][$row['meta_key']] = $row['meta_value'];
+        }
+
+        $warnings = [];
+        foreach ($items as $item) {
+            $type = $item['_menu_item_type'] ?? '';
+            $object = $item['_menu_item_object'] ?? '';
+            $object_id = (int) ($item['_menu_item_object_id'] ?? 0);
+            $label = $item['_menu_item_title'] ?? ('menu item referencing ' . $object . ' #' . $object_id);
+
+            if ($type === 'post_type') {
+                $exists = $object_id && (bool) $wpdb->get_var($wpdb->prepare(
+                    "SELECT ID FROM `{$wpdb->posts}` WHERE ID = %d AND post_type = %s AND post_status != 'trash'",
+                    $object_id, $object
+                ));
+                if (!$exists) {
+                    $warnings[] = sprintf(
+                        'Menu item "%s" points at a %s (ID %d) that doesn\'t exist on the destination — this menu link may be broken.',
+                        $label, $object ?: 'post', $object_id
+                    );
+                }
+            } elseif ($type === 'taxonomy') {
+                $exists = $object_id && (bool) $wpdb->get_var($wpdb->prepare(
+                    "SELECT term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE term_id = %d AND taxonomy = %s",
+                    $object_id, $object
+                ));
+                if (!$exists) {
+                    $warnings[] = sprintf(
+                        'Menu item "%s" points at a %s term (ID %d) that doesn\'t exist on the destination — this menu link may be broken.',
+                        $label, $object ?: 'taxonomy', $object_id
+                    );
+                }
+            }
+            // 'custom' (a manually-typed URL) has no ID reference to check.
+        }
+
+        return $warnings;
     }
 
     /**
@@ -1331,7 +1613,15 @@ class ImportManager
     // Swap (operator confirmation)
     // =========================================================================
 
-    public function swap(string $job_id): array
+    /**
+     * @param int[] $merge_source_ids Ambiguous-match source_ids (see
+     *              ImportManager::checkMenuItemReferences()'s sibling
+     *              applyAmbiguousMatchDecisions()) the user chose "update in place" for,
+     *              from the Preview screen — i.e. overwrite the existing destination page
+     *              rather than create the renamed copy as a separate new page (the
+     *              default for anything not listed here).
+     */
+    public function swap(string $job_id, array $merge_source_ids = []): array
     {
         $state = ImportState::load($job_id);
         $data  = $state->get();
@@ -1356,6 +1646,11 @@ class ImportManager
                 $short_tables = array_unique(array_values($data['short_tables'] ?? []));
                 $result       = $swapper->swap($short_tables);
             } else {
+                // Must run BEFORE upsert() below merges tmp tables into live — corrects
+                // any ambiguous-match rows the user chose to merge back into their
+                // original page rather than leave as the default new-page outcome.
+                $this->applyAmbiguousMatchDecisions($job_id, $data, $merge_source_ids);
+
                 // Selective deploy: merge only the exported rows into live tables.
                 // Options were already UPSERTed directly; exclude them from the row merge too.
                 $tables = array_values(array_unique(array_column(array_values(self::SQL_FILES), 1)));
@@ -1387,7 +1682,23 @@ class ImportManager
                 Fs::delete($package_path);
             }
 
-            return array_merge($result, ['done' => true, 'progress' => 100]);
+            $response = array_merge($result, ['done' => true, 'progress' => 100]);
+
+            // Post-import sanity check, run here (not tickDone()) since this is the actual
+            // single point both the interactive Preview -> Confirm & Apply flow (ajax_swap()
+            // calling this method directly) and the auto-applied "nothing to preview" flow
+            // (tickSwapPreview() calling this method internally) funnel through — neither
+            // resumes the tick-polling loop afterward, so tickDone() itself is never
+            // reliably reached and isn't a safe place for this. Live tables are fully
+            // updated by this point (menus included, via restoreMenuSettings() just above).
+            if (!$job->full_restore) {
+                $warnings = $this->checkMenuItemReferences($data);
+                if (!empty($warnings)) {
+                    $response['warnings'] = $warnings;
+                }
+            }
+
+            return $response;
         } finally {
             MaintenanceMode::disable();
             // swap() is the actual end of the restore for both the interactive
@@ -1922,6 +2233,108 @@ class ImportManager
     }
 
     /**
+     * Fix up nav menu items' link targets (_menu_item_object_id postmeta) after a remap.
+     *
+     * A menu item's target is stored as postmeta, not a foreign key: _menu_item_object_id
+     * holds the target's ID, and a SIBLING row _menu_item_type says what kind of ID it is —
+     * 'post_type' (a post/page ID, remapped via $id_remap, same map
+     * remapFeaturedImageReferences()/remapDiviTemplateReferences() already use) or 'taxonomy'
+     * (a term ID, remapped via $flat_term_id_remap instead — a DIFFERENT ID space entirely).
+     * 'custom' (a manually-typed URL menu item) has no ID reference at all and is untouched.
+     * Without this, a menu item pointing at a post that collided with existing destination
+     * content and got a fresh ID via ConflictResolver would keep pointing at the old,
+     * no-longer-correct (or now unrelated) ID — exactly the "menu doesn't match the imported
+     * pages" symptom from a renamed-page-with-unchanged-ID re-sync.
+     *
+     * Must run after BOTH $id_remap (from posts) and $flat_term_id_remap (from terms) are
+     * fully populated — the tick sequence resolves terms/term_taxonomy/termmeta AFTER
+     * postmeta, so this can't run at the same point remapTmpPostmeta()/
+     * remapFeaturedImageReferences() do; it runs alongside remapTmpTermMeta() instead, once
+     * every earlier tick this depends on has completed.
+     *
+     * @param string         $job_id
+     * @param array<int,int> $id_remap           source post_id => dest post_id pairs
+     * @param array<int,int> $flat_term_id_remap source term_id => dest term_id pairs (flattened
+     *                                            across taxonomies — see termmeta's own remap call)
+     */
+    private function remapMenuItemObjectReferences(string $job_id, array $id_remap, array $flat_term_id_remap): void
+    {
+        if (empty($id_remap) && empty($flat_term_id_remap)) {
+            return;
+        }
+        global $wpdb;
+        $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'postmeta';
+        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+            return;
+        }
+
+        // For each menu item post_id, look up its _menu_item_type so we know which remap
+        // map (if any) applies to that specific item's _menu_item_object_id value — a plain
+        // "remap every _menu_item_object_id value found in either map" would be wrong, since
+        // post_ids and term_ids are different, overlapping-by-coincidence ID spaces.
+        $type_rows = $wpdb->get_results(
+            "SELECT post_id, meta_value FROM `{$tmp_table}` WHERE meta_key = '_menu_item_type'",
+            ARRAY_A
+        );
+        if (empty($type_rows)) {
+            return;
+        }
+
+        $post_type_item_ids = [];
+        $taxonomy_item_ids  = [];
+        foreach ($type_rows as $row) {
+            if ($row['meta_value'] === 'post_type') {
+                $post_type_item_ids[] = (int) $row['post_id'];
+            } elseif ($row['meta_value'] === 'taxonomy') {
+                $taxonomy_item_ids[] = (int) $row['post_id'];
+            }
+        }
+
+        $this->remapMenuItemObjectIdsForMap($tmp_table, $post_type_item_ids, $id_remap);
+        $this->remapMenuItemObjectIdsForMap($tmp_table, $taxonomy_item_ids, $flat_term_id_remap);
+    }
+
+    /**
+     * Shared remap pass for one _menu_item_object_id subset (post_type items or taxonomy
+     * items — see remapMenuItemObjectReferences()), scoped to just those menu items' own
+     * post_ids so a coincidental value match on an unrelated menu item's target can never
+     * be touched by the wrong map.
+     *
+     * @param string         $tmp_table
+     * @param int[]          $item_post_ids The tmp-table post_ids of menu items in this subset.
+     * @param array<int,int> $id_map        source ID => dest ID pairs for this subset's ID space.
+     */
+    private function remapMenuItemObjectIdsForMap(string $tmp_table, array $item_post_ids, array $id_map): void
+    {
+        if (empty($item_post_ids) || empty($id_map)) {
+            return;
+        }
+        global $wpdb;
+        $item_placeholders = implode(',', array_fill(0, count($item_post_ids), '%d'));
+
+        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
+        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
+        $placeholder    = 0;
+        $placeholder_of = [];
+        foreach ($id_map as $source_id => $dest_id) {
+            $placeholder--;
+            $placeholder_of[$source_id] = $placeholder;
+            $wpdb->query($wpdb->prepare(
+                "UPDATE `{$tmp_table}` SET meta_value = %d
+                 WHERE meta_key = '_menu_item_object_id' AND meta_value = %s AND post_id IN ({$item_placeholders})",
+                array_merge([$placeholder, (string) $source_id], $item_post_ids)
+            ));
+        }
+        foreach ($id_map as $source_id => $dest_id) {
+            $wpdb->query($wpdb->prepare(
+                "UPDATE `{$tmp_table}` SET meta_value = %d
+                 WHERE meta_key = '_menu_item_object_id' AND meta_value = %s AND post_id IN ({$item_placeholders})",
+                array_merge([(int) $dest_id, (string) $placeholder_of[$source_id]], $item_post_ids)
+            ));
+        }
+    }
+
+    /**
      * After the term_relationships tick completes, update deployguard_tmp_term_relationships so
      * object_id/term_taxonomy_id reference destination IDs rather than source IDs for any
      * rows shifted by overwriteBySlug()/resolveTermTaxonomy().
@@ -2069,6 +2482,24 @@ class ImportManager
         $sequence[] = 'done';
         $idx = array_search($current, $sequence, true);
         return $sequence[$idx + 1] ?? 'done';
+    }
+
+    /**
+     * Human-readable label for a sql_* tick's own progress message — see tickSql()'s
+     * not-done branch. Falls back to the raw table name for anything unlisted.
+     */
+    private function tableLabel(string $table): string
+    {
+        $labels = [
+            'posts'              => 'posts',
+            'postmeta'           => 'post metadata',
+            'terms'              => 'terms',
+            'term_taxonomy'      => 'term taxonomy',
+            'term_relationships' => 'term relationships',
+            'termmeta'           => 'term metadata',
+            'options'            => 'settings',
+        ];
+        return $labels[$table] ?? $table;
     }
 
     private function progressFor(string $tick): int

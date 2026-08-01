@@ -248,6 +248,11 @@ defined('ABSPATH') || exit; ?>
                 <?php esc_html_e('Content has been staged in temporary tables. Review the changes below, then confirm to apply.', 'deployguard'); ?>
             </p>
             <div id="deployguard-preview-table"></div>
+            <!-- Ambiguous ID-collision rows (e.g. an existing page was copied and reworked
+                 into a new page, keeping the original ID under a new slug) — one per-row
+                 choice each, populated by renderAmbiguousMatches() in import-wizard.js.
+                 Hidden/empty when there's nothing ambiguous in this import. -->
+            <div id="deployguard-ambiguous-matches"></div>
             <p>
                 <strong><?php esc_html_e('This action will modify live database tables.', 'deployguard'); ?></strong>
                 <?php esc_html_e('A rollback backup of those tables has been created automatically. Files already written to disk (media, plugin, or theme files, if any) are not covered by rollback and are not affected either way.', 'deployguard'); ?>
@@ -277,6 +282,10 @@ defined('ABSPATH') || exit; ?>
             <!-- What was actually imported (files and/or table data) — populated by
                  renderImportSummary() in import-wizard.js for Selective Deploy imports. -->
             <div id="deployguard-done-summary"></div>
+            <!-- Post-import sanity-check warnings (e.g. a menu item pointing at content
+                 that isn't on the destination) — populated by renderPostImportWarnings()
+                 in import-wizard.js. Empty/hidden when nothing looks broken. -->
+            <div id="deployguard-done-warnings"></div>
             <p id="deployguard-done-decision-note" class="description">
                 <?php esc_html_e('If you leave this page without choosing, nothing is lost — this import will be automatically accepted after 24 hours. You can also come back and Accept or Rollback it any time before then from the Imports page.', 'deployguard'); ?>
             </p>

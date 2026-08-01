@@ -153,13 +153,42 @@ class AdminMenu
             true
         );
 
-        wp_localize_script('deployguard-' . $script, 'deployguard', [
+        $deployguard_localize_data = [
             'ajax_url'  => admin_url('admin-ajax.php'),
             'admin_url' => admin_url(),
             'nonce'     => wp_create_nonce('deployguard_ajax'),
             'autoBackupRetentionDays' => (int) (((array) get_option('deployguard_auto_backup', []))['retention_days'] ?? 0),
             'is_pro'    => Tier::isPro(),
             'package_name_defaults' => (array) get_option('deployguard_package_name_defaults', []),
-        ]);
+            'domain_root' => (function () {
+                $general  = (array) get_option('deployguard_general', []);
+                $override = trim((string) ($general['domain_root_override'] ?? ''));
+                return $override !== '' ? $override : \DeployGuard\Export\DomainRoot::detect();
+            })(),
+        ];
+
+        // Export Wizard only: pages any nav_menu_item on the site links to (site-wide,
+        // since Navigation Menus is all-or-nothing — no per-menu picker — matching
+        // ExportManager::scan()'s advisory-warning scope). Drives the Step 2 proactive
+        // "these pages aren't selected yet" prompt (checkMenuPageCoverage() in
+        // export-wizard.js) — cheap enough for a real site's menu count that computing
+        // it on every wizard page load (rather than only after checking Nav Menus) is
+        // fine, and simpler than adding a dedicated AJAX round trip for it.
+        if ($script === 'export-wizard') {
+            global $wpdb;
+            $rows = $wpdb->get_results(
+                "SELECT DISTINCT p.ID, p.post_title, p.post_name FROM `{$wpdb->postmeta}` pm1
+                 INNER JOIN `{$wpdb->postmeta}` pm2 ON pm1.post_id = pm2.post_id AND pm2.meta_key = '_menu_item_object' AND pm2.meta_value = 'page'
+                 INNER JOIN `{$wpdb->posts}` p ON p.ID = pm1.meta_value AND p.post_status != 'trash'
+                 WHERE pm1.meta_key = '_menu_item_object_id' AND pm1.meta_value != ''",
+                ARRAY_A
+            );
+            $deployguard_localize_data['menu_referenced_pages'] = array_map(
+                static fn(array $r): array => ['id' => (int) $r['ID'], 'title' => $r['post_title'], 'slug' => $r['post_name']],
+                $rows
+            );
+        }
+
+        wp_localize_script('deployguard-' . $script, 'deployguard', $deployguard_localize_data);
     }
 }

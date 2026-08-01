@@ -112,6 +112,8 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                             <input type="checkbox" class="deployguard-post-type" value="<?php echo esc_attr($type->name); ?>" />
                             <?php echo esc_html($type->label); ?>
                         </label><br>
+                        <?php if ($type->name === 'page') : ?>
+                        <?php endif; ?>
                     <?php endforeach;
                     if (!empty($builder_types)) : ?>
                         <p class="description" style="margin:10px 0 4px"><?php esc_html_e('Page builder &amp; system content (not publicly visible on the front end):', 'deployguard'); ?></p>
@@ -141,6 +143,11 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                         <?php esc_html_e('Navigation Menus', 'deployguard'); ?>
                     </label>
                     <p class="description" style="margin:4px 0 0 24px"><?php esc_html_e('Includes classic menus, block-based navigation and menu location assignments.', 'deployguard'); ?></p>
+                    <!-- Proactive "your menu(s) link to pages not currently selected" prompt —
+                         populated by checkMenuPageCoverage() in export-wizard.js, live as the
+                         user checks Navigation Menus / changes their page selection. Empty/
+                         hidden whenever nothing needs flagging. -->
+                    <div id="deployguard-menu-pages-warning" style="margin:8px 0 0 24px"></div>
                 </div>
 
                 <!-- ── Step 3: Media ──────────────────────────────── -->

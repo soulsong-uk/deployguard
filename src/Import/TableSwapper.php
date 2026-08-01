@@ -149,6 +149,15 @@ class TableSwapper
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
+        // Navigation Menus export/import as one complete, all-or-nothing set (no
+        // per-menu picker) — so unlike ordinary post/page content, the destination's
+        // ENTIRE existing menu structure should end up replaced by whatever this
+        // import contains, not merged alongside it. The per-table loop below only
+        // ever touches rows actually present in the incoming package; without this,
+        // a menu renamed or removed on the source site is never removed here, and
+        // lingers as an orphaned duplicate forever. Must run before that loop.
+        $this->clearStaleMenus($timestamp);
+
         foreach ($tables as $table) {
             $live = $prefix . $table;
             $tmp  = $prefix . self::TMP_PREFIX . $table;
@@ -289,6 +298,8 @@ class TableSwapper
             $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
         }
 
+        $this->dropStaleMenuBackups($timestamp);
+
         $this->clearBackupOptions();
 
         // These are only ever cleared by rollback()/rollbackCustomCss() today —
@@ -345,6 +356,141 @@ class TableSwapper
     // =========================================================================
     // Private — upsert helpers
     // =========================================================================
+
+    /**
+     * Wholesale-replace the destination's existing Navigation Menu content with
+     * whatever this import contains, rather than merely merging new/changed rows in
+     * alongside it (see upsert()'s call site for why menus specifically need this
+     * and other content doesn't). Backs up the COMPLETE current live nav_menu_item
+     * posts/postmeta/term_relationships/terms/term_taxonomy — not just rows
+     * overlapping the incoming package, unlike the regular per-table backup below —
+     * into dedicated `deployguard_bak_{timestamp}_stalemenu_*` tables (a distinct
+     * naming suffix so these never collide with the regular per-run backup tables
+     * for the same tables), then deletes them from live. The existing per-table
+     * merge loop in upsert() then runs unchanged and populates the fresh tmp
+     * content into what's now empty space, with nothing old left behind.
+     *
+     * A no-op whenever this import doesn't touch menus at all (no
+     * deployguard_tmp_term_taxonomy table, or it has no nav_menu row) — every other
+     * selective import is completely unaffected.
+     *
+     * @param string $timestamp Same run timestamp upsert() uses for its own
+     *                          regular backup tables, so the two stay associated.
+     */
+    private function clearStaleMenus(string $timestamp): void
+    {
+        global $wpdb;
+        $prefix        = $wpdb->prefix;
+        $tmp_tt        = $prefix . self::TMP_PREFIX . 'term_taxonomy';
+
+        if (!$this->helper->tableExists($tmp_tt)) {
+            return;
+        }
+        $has_menu_content = (bool) $wpdb->get_var(
+            "SELECT 1 FROM {$this->helper->backquote($tmp_tt)} WHERE `taxonomy` = 'nav_menu' LIMIT 1"
+        );
+        if (!$has_menu_content) {
+            return;
+        }
+
+        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
+
+        // Resolved to literal ID lists UP FRONT, not live subqueries against wp_posts/
+        // wp_term_taxonomy — backupAndDeleteRows() below deletes rows as it goes, so a
+        // subquery re-evaluated on a later call (e.g. postmeta's, run after posts'
+        // nav_menu_item rows are already gone) would silently match nothing.
+        $menu_item_ids = $wpdb->get_col("SELECT `ID` FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'");
+        $menu_term_ids = $wpdb->get_col("SELECT `term_id` FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'");
+
+        $item_ids_sql = implode(',', array_map('intval', $menu_item_ids ?: [0]));
+        $term_ids_sql = implode(',', array_map('intval', $menu_term_ids ?: [0]));
+
+        $this->backupAndDeleteRows(
+            $prefix . 'postmeta',
+            $prefix . $bak_prefix . 'postmeta',
+            "`post_id` IN ({$item_ids_sql})"
+        );
+        $this->backupAndDeleteRows(
+            $prefix . 'term_relationships',
+            $prefix . $bak_prefix . 'term_relationships',
+            "`object_id` IN ({$item_ids_sql})"
+        );
+        $this->backupAndDeleteRows(
+            $prefix . 'posts',
+            $prefix . $bak_prefix . 'posts',
+            "`post_type` = 'nav_menu_item'"
+        );
+        $this->backupAndDeleteRows(
+            $prefix . 'terms',
+            $prefix . $bak_prefix . 'terms',
+            "`term_id` IN ({$term_ids_sql})"
+        );
+        $this->backupAndDeleteRows(
+            $prefix . 'term_taxonomy',
+            $prefix . $bak_prefix . 'term_taxonomy',
+            "`taxonomy` = 'nav_menu'"
+        );
+
+        update_option('deployguard_last_backup_has_stale_menus', true, false);
+    }
+
+    /**
+     * Drop the five `_stalemenu_` backup tables (if present) for the given timestamp
+     * and clear the tracking option, without restoring anything. Used by
+     * commitBackup() when a pending backup is accepted/expired/superseded rather
+     * than rolled back — restoreStaleMenus() (called only from doRollbackUpsert())
+     * handles the rollback case itself, since it needs each table's contents
+     * before dropping it.
+     */
+    private function dropStaleMenuBackups(string $timestamp): void
+    {
+        if (!get_option('deployguard_last_backup_has_stale_menus', false)) {
+            return;
+        }
+
+        global $wpdb;
+        $prefix     = $wpdb->prefix;
+        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
+
+        foreach (['postmeta', 'term_relationships', 'posts', 'terms', 'term_taxonomy'] as $short) {
+            $bak = $prefix . $bak_prefix . $short;
+            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
+        }
+
+        delete_option('deployguard_last_backup_has_stale_menus');
+    }
+
+    /**
+     * Copy every live row matching $where into a fresh backup table (same shape as
+     * $live, via CREATE TABLE LIKE), then delete those same rows from $live. Shared
+     * by clearStaleMenus() for each of the five tables it needs to wholesale-replace.
+     * Deliberately separate from backupAffectedRows() below, which only ever backs
+     * up (never deletes) and derives its WHERE clause from a tmp table's own rows
+     * rather than an arbitrary caller-supplied condition.
+     */
+    private function backupAndDeleteRows(string $live, string $bak, string $where): void
+    {
+        global $wpdb;
+
+        if (!$this->helper->tableExists($live)) {
+            return;
+        }
+        $create = $this->helper->getCreateStatement($live);
+        if (!$create) {
+            return;
+        }
+
+        $create_bak = str_replace(
+            $this->helper->backquote($live),
+            $this->helper->backquote($bak),
+            $create
+        );
+        $wpdb->query($create_bak);
+        $wpdb->query(
+            "INSERT INTO {$this->helper->backquote($bak)} SELECT * FROM {$this->helper->backquote($live)} WHERE {$where}"
+        );
+        $wpdb->query("DELETE FROM {$this->helper->backquote($live)} WHERE {$where}");
+    }
 
     /**
      * Copy the live rows that will be overwritten into a backup table.
@@ -516,6 +662,14 @@ class TableSwapper
             }
         }
 
+        // Nav menu content is a fully separate, non-overlapping ID space from the
+        // per-table loop above (which only ever restores rows whose ID also exists
+        // in $bak/$tmp — it can never remove a brand-new menu clearStaleMenus()
+        // never touched, since menus aren't in $tables' per-table backup at all).
+        // Runs independently, after that loop, still inside the same FK-checks-off
+        // window.
+        $this->restoreStaleMenus($timestamp);
+
         $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
 
         if (!empty($wpdb->last_error)) {
@@ -524,6 +678,52 @@ class TableSwapper
 
         $this->clearBackupOptions();
         return ['ok' => true];
+    }
+
+    /**
+     * Undo clearStaleMenus(): remove whatever nav_menu_item posts/postmeta/
+     * term_relationships/nav_menu terms/term_taxonomy exist on live RIGHT NOW
+     * (re-queried fresh, not from any tmp/bak reference — this is what actually
+     * removes the NEW menu content the import added, not just whatever happens
+     * to overlap an ID also present in a backup table), then restores everything
+     * from the five `_stalemenu_` tables clearStaleMenus() created and drops them.
+     *
+     * No-op if this import's backup never touched menus (option not set).
+     */
+    private function restoreStaleMenus(string $timestamp): void
+    {
+        if (!get_option('deployguard_last_backup_has_stale_menus', false)) {
+            return;
+        }
+
+        global $wpdb;
+        $prefix     = $wpdb->prefix;
+        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
+
+        $menu_item_ids = $wpdb->get_col("SELECT `ID` FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'");
+        $menu_term_ids = $wpdb->get_col("SELECT `term_id` FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'");
+
+        $item_ids_sql = implode(',', array_map('intval', $menu_item_ids ?: [0]));
+        $term_ids_sql = implode(',', array_map('intval', $menu_term_ids ?: [0]));
+
+        $wpdb->query("DELETE FROM `{$prefix}postmeta` WHERE `post_id` IN ({$item_ids_sql})");
+        $wpdb->query("DELETE FROM `{$prefix}term_relationships` WHERE `object_id` IN ({$item_ids_sql})");
+        $wpdb->query("DELETE FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'");
+        $wpdb->query("DELETE FROM `{$prefix}terms` WHERE `term_id` IN ({$term_ids_sql})");
+        $wpdb->query("DELETE FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'");
+
+        foreach (['postmeta', 'term_relationships', 'posts', 'terms', 'term_taxonomy'] as $short) {
+            $bak = $prefix . $bak_prefix . $short;
+            if (!$this->helper->tableExists($bak)) {
+                continue;
+            }
+            $wpdb->query(
+                "INSERT INTO {$this->helper->backquote($prefix . $short)} SELECT * FROM {$this->helper->backquote($bak)}"
+            );
+            $wpdb->query("DROP TABLE {$this->helper->backquote($bak)}");
+        }
+
+        delete_option('deployguard_last_backup_has_stale_menus');
     }
 
     private function clearBackupOptions(): void

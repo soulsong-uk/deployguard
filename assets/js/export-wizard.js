@@ -199,8 +199,38 @@
         var typeEls = Array.from(document.querySelectorAll('.deployguard-post-type:checked'));
         if (typeEls.length) {
             var typeNames = typeEls.map(function (el) {
-                var lbl = el.closest('label');
-                return lbl ? lbl.textContent.trim() : el.value;
+                var lbl  = el.closest('label');
+                var name = lbl ? lbl.textContent.trim() : el.value;
+                // Pages narrowed via the Pro page picker: show which ones, same
+                // approach the Theme Files summary uses (DOM presence, not the
+                // is_pro flag, since Free also has the picker — pre-checked and
+                // disabled — and wporg has none at all, see wizard.php's DG_UPSELL).
+                if (el.value === 'page') {
+                    var pagePicker = document.getElementById('deployguard-page-picker');
+                    if (pagePicker) {
+                        // De-duplicated by value — a page can appear as two separate DOM
+                        // elements (once in the Recent tab, once in All Pages), which would
+                        // otherwise double-count both the total and the selected names.
+                        var seenAllPages = {};
+                        var totalPageCount = 0;
+                        document.querySelectorAll('.deployguard-page-id').forEach(function (p) {
+                            if (!seenAllPages[p.value]) { seenAllPages[p.value] = true; totalPageCount++; }
+                        });
+                        var seenCheckedPages = {};
+                        var pageNames = [];
+                        document.querySelectorAll('.deployguard-page-id:checked').forEach(function (p) {
+                            if (seenCheckedPages[p.value]) { return; }
+                            seenCheckedPages[p.value] = true;
+                            var tr     = p.closest('tr');
+                            var strong = tr ? tr.querySelector('.deployguard-page-title') : null;
+                            pageNames.push(strong ? strong.textContent.trim() : p.value);
+                        });
+                        if (pageNames.length && pageNames.length < totalPageCount) {
+                            name = 'Pages (' + pageNames.join(', ') + ')';
+                        }
+                    }
+                }
+                return name;
             });
             html += row('Content', yes(typeNames.join(', ')));
         } else {
@@ -332,6 +362,181 @@
         if (picker) { picker.style.display = this.checked ? '' : 'none'; }
     });
 
+    // ── Page picker show/hide ─────────────────────────────────────────
+
+    var deployguardPageTypeCheckbox = document.querySelector('.deployguard-post-type[value="page"]');
+    if (deployguardPageTypeCheckbox) {
+        deployguardPageTypeCheckbox.addEventListener('change', function () {
+            // Null-checked: #deployguard-page-picker doesn't exist at all in the
+            // wporg build (its whole DG_UPSELL block is stripped), so this must
+            // stay a no-op there rather than throw on a missing element.
+            var picker = document.getElementById('deployguard-page-picker');
+            if (picker) { picker.style.display = this.checked ? '' : 'none'; }
+        });
+    }
+
+
+    // ── Page picker: Recent / All Pages tabs (real ARIA tablist) ───────
+
+    function activatePageTab(tab) {
+        document.querySelectorAll('.deployguard-page-tab-btn').forEach(function (b) {
+            var selected = b.getAttribute('data-tab') === tab;
+            b.classList.toggle('nav-tab-active', selected);
+            b.setAttribute('aria-selected', selected ? 'true' : 'false');
+            b.setAttribute('tabindex', selected ? '0' : '-1');
+        });
+        var recent = document.getElementById('deployguard-page-tab-recent');
+        var all    = document.getElementById('deployguard-page-tab-all');
+        if (recent) { recent.style.display = (tab === 'recent') ? '' : 'none'; }
+        if (all)    { all.style.display    = (tab === 'all')    ? '' : 'none'; }
+    }
+
+    document.querySelectorAll('.deployguard-page-tab-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () { activatePageTab(this.getAttribute('data-tab')); });
+    });
+
+    // WAI-ARIA tabs pattern: arrow/Home/End keys move focus AND activate
+    // immediately ("automatic activation") — only 2 tabs today, so Left/Right/
+    // Home/End all just toggle between them, but this stays correct if a third
+    // view is ever added.
+    var deployguardPageTablist = document.querySelector('.deployguard-page-tabs[role="tablist"]');
+    if (deployguardPageTablist) {
+        deployguardPageTablist.addEventListener('keydown', function (e) {
+            var tabs = Array.from(deployguardPageTablist.querySelectorAll('.deployguard-page-tab-btn'));
+            var currentIndex = tabs.indexOf(document.activeElement);
+            if (currentIndex === -1) { return; }
+            var nextIndex = null;
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+            } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                nextIndex = (currentIndex + 1) % tabs.length;
+            } else if (e.key === 'Home') {
+                nextIndex = 0;
+            } else if (e.key === 'End') {
+                nextIndex = tabs.length - 1;
+            } else {
+                return;
+            }
+            e.preventDefault();
+            tabs[nextIndex].focus();
+            activatePageTab(tabs[nextIndex].getAttribute('data-tab'));
+        });
+    }
+
+    // The same page can appear as two separate checkbox elements (once in Recent,
+    // once in All Pages, whenever it's among the 10 most recently modified) — keep
+    // them in sync so switching tabs never shows contradictory state for the same
+    // page. Select all/none above already touch every matching element directly,
+    // so only individual row clicks need this.
+    document.querySelectorAll('.deployguard-page-id').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+            var checked = this.checked;
+            document.querySelectorAll('.deployguard-page-id[value="' + this.value + '"]').forEach(function (other) {
+                other.checked = checked;
+            });
+            checkMenuPageCoverage();
+        });
+    });
+
+    // ── Proactive "pages used in menus" prompt ─────────────────────────
+    //
+    // Menus are all-or-nothing (no per-menu picker — see ExportManager::scan()'s
+    // advisory-warning scope, which this is a proactive Pages-specific companion
+    // to, not a replacement for): whenever Navigation Menus is checked, does the
+    // current Post Types/page selection cover every page any menu on this site
+    // links to? If not, warn with exactly which pages and a one-click fix, rather
+    // than only finding out at Scan time (or not at all, on Free/wporg, where the
+    // Scan-time warning is the only signal since there's no per-page picker there).
+    function checkMenuPageCoverage() {
+        var target = document.getElementById('deployguard-menu-pages-warning');
+        if (!target) { return; }
+
+        var referenced = (window.deployguard && deployguard.menu_referenced_pages) || [];
+        var includeMenus = document.getElementById('deployguard-include-menus').checked;
+        if (!includeMenus || !referenced.length) { target.innerHTML = ''; return; }
+
+        var pageTypeChecked = !!document.querySelector('.deployguard-post-type[value="page"]:checked');
+        var picker = document.getElementById('deployguard-page-picker');
+
+        var missing;
+        if (!pageTypeChecked) {
+            // Pages not selected at all — every referenced page is missing.
+            missing = referenced;
+        } else if (picker) {
+            // Pro, with the individual page picker rendered — check exactly which
+            // referenced pages aren't ticked (one checked element is enough even
+            // though a page can appear in both the Recent and All Pages tabs).
+            missing = referenced.filter(function (p) {
+                return !document.querySelector('.deployguard-page-id[value="' + p.id + '"]:checked');
+            });
+        } else {
+            // Free/wporg (or Pro with no pages at all) — ticking Pages already
+            // includes every page, so there's nothing granular to be missing.
+            missing = [];
+        }
+
+        if (!missing.length) { target.innerHTML = ''; return; }
+
+        var shown = missing.slice(0, 10).map(function (p) { return escHtml(p.title || '(no title)'); });
+        var names = shown.join(', ') + (missing.length > 10 ? ', +' + (missing.length - 10) + ' more' : '');
+
+        var html = '<div class="notice notice-warning inline"><p>'
+            + '<strong>Your navigation menu(s) link to ' + missing.length + ' page' + (missing.length === 1 ? '' : 's')
+            + ' not currently selected for export:</strong> ' + names + '. '
+            + 'If they\'re not included, these menu links may not resolve after import.'
+            + ' <button type="button" id="deployguard-include-menu-pages" class="button button-small">Include these pages</button>'
+            + '</p></div>';
+        target.innerHTML = html;
+
+        document.getElementById('deployguard-include-menu-pages').addEventListener('click', function () {
+            var pageType = document.querySelector('.deployguard-post-type[value="page"]');
+            var wasUnchecked = pageType && !pageType.checked;
+            if (pageType && wasUnchecked) {
+                pageType.checked = true;
+                pageType.dispatchEvent(new Event('change'));
+                // The page picker's checkboxes default to all-checked (users normally
+                // narrow DOWN from "all" — see its own select-all/none convention), but
+                // Pages wasn't selected at all until this click, so revealing that
+                // all-checked default here would silently export every page on the site
+                // instead of just what the menu(s) actually need. Start from nothing and
+                // add only the referenced pages below.
+                document.querySelectorAll('.deployguard-page-id').forEach(function (cb) { cb.checked = false; });
+            }
+            missing.forEach(function (p) {
+                document.querySelectorAll('.deployguard-page-id[value="' + p.id + '"]').forEach(function (cb) {
+                    cb.checked = true;
+                });
+            });
+            checkMenuPageCoverage();
+            autoUpdatePackageName();
+        });
+    }
+
+    document.getElementById('deployguard-include-menus').addEventListener('change', checkMenuPageCoverage);
+    document.querySelectorAll('.deployguard-post-type').forEach(function (el) {
+        el.addEventListener('change', checkMenuPageCoverage);
+    });
+    // Re-queried directly (not via the deployguardSelectAllPages/deployguardSelectNonePages
+    // vars declared above) since those are inside a DG_PRO_ONLY block the build script
+    // strips entirely on Free/wporg — referencing them here would throw on those tiers.
+    var deployguardSelectAllPagesBtn  = document.getElementById('deployguard-select-all-pages');
+    var deployguardSelectNonePagesBtn = document.getElementById('deployguard-select-none-pages');
+    if (deployguardSelectAllPagesBtn)  { deployguardSelectAllPagesBtn.addEventListener('click', checkMenuPageCoverage); }
+    if (deployguardSelectNonePagesBtn) { deployguardSelectNonePagesBtn.addEventListener('click', checkMenuPageCoverage); }
+
+    var deployguardPageFilter = document.getElementById('deployguard-page-filter');
+    if (deployguardPageFilter) {
+        deployguardPageFilter.addEventListener('input', function () {
+            var q = this.value.trim().toLowerCase();
+            // Scoped to the All Pages tab only — Recent's 10 rows don't need filtering.
+            document.querySelectorAll('#deployguard-page-tab-all tbody tr').forEach(function (tr) {
+                var title = tr.querySelector('.deployguard-page-title');
+                var text  = title ? title.textContent.toLowerCase() : '';
+                tr.style.display = (!q || text.indexOf(q) !== -1) ? '' : 'none';
+            });
+        });
+    }
+
 
 
     // ── Mode toggle (selective / full / plugin) ───────────────────────
@@ -401,10 +606,13 @@
 
         if (!parts.length) { return ''; }
         var base = parts.length === 2 ? parts[0] + '-and-' + parts[1] : parts.join('-');
-        // Short 'dg-' prefix, not 'deployguard-' — the .deployguard.zip extension
-        // already identifies these as DeployGuard packages, so the filename doesn't
-        // need to say it twice.
-        return 'dg-' + base;
+        var domainRoot = (window.deployguard && deployguard.domain_root) || 'site';
+        // Short 'dg-' prefix, not 'deployguard-' — the file extension already
+        // identifies these as DeployGuard packages, so the filename doesn't need
+        // to say it twice. Domain root right after 'dg-' matches Full Backup's
+        // own auto-generated naming (dg-{domain}-full-backup-...), so Selective
+        // Deploy packages from different sites stay distinguishable the same way.
+        return 'dg-' + domainRoot + '-' + base;
     }
 
     function autoUpdatePackageName() {
@@ -434,21 +642,17 @@
         el.addEventListener('change', autoUpdatePackageName);
     });
 
-    // ── Remembered package names ────────────────────────────────────────
-    // Pre-fill each package-name field with whatever was last saved for that
-    // export type (see ExportAjax::jobFromPost()'s save_name_default handling).
-    // For Selective, a remembered value counts as "manually set" so the
-    // auto-generator (above) doesn't immediately overwrite it on the next
-    // selection change.
+    // ── Remembered package name (Full Backup only) ─────────────────────
+    // Pre-fill Full Backup's package-name field with whatever was last saved
+    // (see ExportAjax::jobFromPost()'s save_name_default handling). Plugin
+    // Backup/Theme Backup/Selective package names are always generated fresh
+    // from the current selection instead — a remembered Selective value used
+    // to also force nameManuallySet=true on load, which permanently disabled
+    // the selection-driven auto-name (generatePackageName()) for the rest of
+    // the session on any site that had ever completed one Selective export.
     (function () {
         var defaults = (window.deployguard && deployguard.package_name_defaults) || {};
-        if (defaults.plugin_backup) { document.getElementById('deployguard-package-name-plugin').value = defaults.plugin_backup; }
-        if (defaults.theme_backup)  { document.getElementById('deployguard-package-name-theme').value = defaults.theme_backup; }
-        if (defaults.full_backup)   { document.getElementById('deployguard-package-name-full').value = defaults.full_backup; }
-        if (defaults.selective) {
-            document.getElementById('deployguard-package-name').value = defaults.selective;
-            nameManuallySet = true;
-        }
+        if (defaults.full_backup) { document.getElementById('deployguard-package-name-full').value = defaults.full_backup; }
     }());
 
     // ── Ext-filter helpers ────────────────────────────────────────────
@@ -487,6 +691,18 @@
     function gatherThemeSlugs() {
         return Array.from(document.querySelectorAll('.deployguard-theme-slug:checked'))
             .map(function (el) { return el.value; });
+    }
+
+    function gatherPageIds() {
+        // De-duplicated: a page checked in both the Recent and All Pages tabs is
+        // two separate DOM elements sharing the same value (see the cross-tab
+        // checkbox sync wiring above) — must count as one selection, not two.
+        var seen = {};
+        var ids  = [];
+        Array.from(document.querySelectorAll('.deployguard-page-id:checked')).forEach(function (el) {
+            if (!seen[el.value]) { seen[el.value] = true; ids.push(el.value); }
+        });
+        return ids;
     }
 
     // ── Exclude folders: grid picker + manual entries ─────────────────
@@ -720,7 +936,6 @@
                 plugin_backup:       '1',
                 plugin_backup_slugs: gatherPluginSlugs(),
                 package_name:        document.getElementById('deployguard-package-name-plugin').value.trim(),
-                save_name_default:   '1',
                 exclude_extensions:  exts
             };
         }
@@ -730,7 +945,6 @@
                 theme_backup:       '1',
                 theme_backup_slugs: gatherThemeBackupSlugs(),
                 package_name:       document.getElementById('deployguard-package-name-theme').value.trim(),
-                save_name_default:  '1',
                 exclude_extensions: exts
             };
         }
@@ -752,6 +966,7 @@
 
         return {
             post_types:         types,
+            page_ids:           gatherPageIds(),
             include_menus:      document.getElementById('deployguard-include-menus').checked   ? '1' : '',
             include_media:      mediaChecked ? '1' : '',
             media_mode:         mediaMode,
@@ -759,7 +974,6 @@
             include_themes:     document.getElementById('deployguard-include-themes').checked  ? '1' : '',
             theme_slugs:        gatherThemeSlugs(),
             package_name:       document.getElementById('deployguard-package-name').value.trim(),
-            save_name_default:  nameManuallySet ? '1' : '',
             option_groups:      gatherOptionGroups(),
             exclude_extensions: exts
         };
@@ -793,6 +1007,11 @@
 
         if (deployguardIsPro && mode === 'selective' && job.include_themes && !job.theme_slugs.length) {
             showError('Please select at least one theme, or uncheck Theme Files.');
+            return;
+        }
+
+        if (deployguardIsPro && mode === 'selective' && job.post_types.indexOf('page') !== -1 && !job.page_ids.length) {
+            showError('Please select at least one page, or uncheck Pages.');
             return;
         }
 

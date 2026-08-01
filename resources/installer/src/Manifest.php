@@ -46,7 +46,13 @@ class Manifest
     public static function findZips(): array
     {
         $dir  = DEPLOYGUARD_INSTALLER_ROOT;
-        $zips = glob($dir . DIRECTORY_SEPARATOR . '*.deployguard.zip') ?: [];
+        // Both extensions: .dg.zip is what new exports write; .deployguard.zip
+        // is the older naming a package sitting here from before this change
+        // may still use.
+        $zips = array_merge(
+            glob($dir . DIRECTORY_SEPARATOR . '*.dg.zip') ?: [],
+            glob($dir . DIRECTORY_SEPARATOR . '*.deployguard.zip') ?: []
+        );
         $out  = [];
         foreach ($zips as $z) {
             $out[] = [

@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.8.2
+Stable tag: 1.8.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,41 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.11 =
+* Fix: selective import of Navigation Menus now clears the destination's old menu content before merging in the new set (previously old menus were only merged alongside, never removed, causing duplicate/orphaned menus), with full rollback support to restore the old menus and remove the new ones
+
+= 1.8.10 =
+* Fix: The "Include these pages" button (shown when a navigation menu links to pages not yet selected for export) was selecting every page on the site instead of just the ones the menu actually links to.
+
+= 1.8.9 =
+* Add: When Navigation Menus is checked, a warning now appears if the menus link to pages that aren't currently selected for export, with a one-click button to include exactly those pages.
+* Change: The Recent/All Pages selection is now a proper set of tabs (keyboard navigable) instead of two separate buttons.
+
+= 1.8.8 =
+* Fix: A page copied and reworked into new content (same ID, new slug) could leave navigation menu links pointing at the wrong page after import - the destination page ID a menu item referenced was never updated when a slug conflict assigned it a new ID.
+* Add: When an import finds a page's ID already used by different existing content, you're now asked whether to update that existing page in place or create the new content as a separate page, instead of the choice being made silently.
+* Add: After import, a check now flags any navigation menu items that no longer point at real content on the destination.
+* Add: Exporting Navigation Menus without the content types those menus link to now shows a warning (export is not blocked).
+
+= 1.8.7 =
+* Fix: Selective Deploy's package name stopped auto-updating from your selection after the first export, because the "remember the last name" feature (meant only for Full Backup) was also applying to Selective and permanently locking the name field. Remembering a package name is now Full Backup-only.
+* Add: The page picker in Selective Deploy now has two tabs - "Recent" (10 most recently modified pages) and "All Pages" (alphabetical, scrollable, with a filter).
+
+= 1.8.6 =
+* Fix: Long-running import steps (e.g. hundreds of settings rows) showed a flat, unmoving progress percentage with no log activity for minutes at a time - indistinguishable from a hang even though the import was working correctly. Progress now advances smoothly within each step and the log shows periodic status updates.
+* Change: The import wizard now retries a failed tick a few times with backoff instead of freezing permanently on a single transient error.
+* Fix: An option row with a null value no longer fails to import (imports as empty instead of being rejected).
+
+= 1.8.5 =
+* Fix: Import silently wrote zero rows for every table when the source and destination sites used different table prefixes (e.g. wpsoul_ -> wp_) - the row-matching logic assumed both prefixes always matched. Now remaps the source's prefix before matching, and per-row skip/failure counts are surfaced instead of being silently dropped.
+
+= 1.8.4 =
+* Fix: Theme & Plugin Settings import could stall partway through (options step) when a theme/plugin's cache autoloaded as a huge, deeply-nested option value - now detected and bounded generically by value shape, not by hardcoding specific theme/plugin names.
+
+= 1.8.3 =
+* Add: Selective Deploy's auto-generated package name now includes the site's domain root, matching Full Backup's naming pattern.
+* Change: new exports and auto-backups now use the .dg.zip extension instead of .deployguard.zip. Older .deployguard.zip packages still import/restore normally — nothing needs renaming.
 
 = 1.8.2 =
 * Add: Automatic maintenance mode during restores — visible to front-end visitors for the whole restore duration, without blocking the Import Wizard's own progress polling.
