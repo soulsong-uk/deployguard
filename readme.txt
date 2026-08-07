@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 1.8.16
+Stable tag: 1.8.17
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,10 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.17 =
+* Add: opt-in 'Remove All Data' setting (Misc tab) permanently deletes all DeployGuard packages and leftover database tables when the plugin is uninstalled; off by default
+* Fix: uninstall cleanup previously looked for package directories under the uploads folder instead of their real location under wp-content, so it silently never removed them; also now covers deployguard-tmp and recurses into subdirectories
 
 = 1.8.16 =
 * Change: minimum required PHP version raised from 7.4 to 8.2 (Requires PHP header + readme.txt)

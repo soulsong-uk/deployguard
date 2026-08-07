@@ -2,17 +2,14 @@
 
 /**
  * Uninstall cleanup — runs once when the plugin is deleted from wp-admin
- * (never on plain deactivation). Removes DeployGuard's own options, any
- * leftover backup/staging DB tables, and its private upload directories.
- *
- * Known gap: the directory cleanup below uses wp_upload_dir(), but
- * Plugin::activate() actually creates deployguard-packages/-imports/-tmp
- * directly under WP_CONTENT_DIR, not under the uploads directory — so on a
- * default WP install (wp-content/uploads) this cleanup silently does nothing
- * to those real directories. Not yet fixed; noted here so it isn't mistaken
- * for working cleanup. See CLAUDE.md's forward-compatibility notes for
- * background on why the packages/tmp dirs live outside uploads/ in the
- * first place (kept out of the media library).
+ * (never on plain deactivation). Always removes DeployGuard's own options,
+ * any leftover backup/staging DB tables, and the maintenance-bypass
+ * mu-plugin — none of that is ever meaningful content a user would want to
+ * keep. Optionally (opt-in via the Misc settings tab's "On Uninstall"
+ * checkbox, SettingsAdmin::saveUninstall(), the deployguard_uninstall
+ * option) also deletes the deployguard-packages/-imports/-tmp directories —
+ * real backup ZIP files a user may still want, so that part is never
+ * unconditional. Off by default.
  */
 defined('WP_UNINSTALL_PLUGIN') || exit;
 
@@ -51,17 +48,53 @@ foreach (['deployguard_bak_', 'deployguard_tmp_'] as $table_prefix) {
     }
 }
 
-// Remove packages and imports directories. uninstall.php runs standalone before
-// WordPress loads the plugin's own bootstrap/autoloader (unlike every other file
-// here), so it can't safely depend on the plugin's own Filesystem\Fs helper class
-// being available; kept deliberately dependency-free.
+// uninstall.php runs standalone before WordPress loads the plugin's own
+// bootstrap/autoloader (unlike every other file here), so nothing below can
+// safely depend on the plugin's own Filesystem\Fs helper class being
+// available; kept deliberately dependency-free.
 // phpcs:disable WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
-$upload_dir = wp_upload_dir();
-foreach (['deployguard-packages', 'deployguard-imports'] as $dir) {
-    $path = $upload_dir['basedir'] . '/' . $dir;
-    if (is_dir($path)) {
-        array_map('unlink', glob($path . '/*'));
-        rmdir($path);
+
+/**
+ * Recursively deletes a directory, refusing to follow a symlink into its
+ * target — mirrors src/Filesystem/Fs.php's rrmdir() symlink-safety fix (a
+ * real past incident: see CLAUDE.md's "Critical incident" note). This file
+ * can't depend on that class, so the same safeguard is reimplemented here.
+ */
+function deployguard_uninstall_rrmdir(string $dir): void
+{
+    if (is_link($dir)) {
+        unlink($dir); // remove the link only, never descend into its target
+        return;
+    }
+    if (!is_dir($dir)) {
+        return;
+    }
+    foreach (scandir($dir) as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $path = $dir . '/' . $item;
+        if (is_link($path)) {
+            unlink($path);
+        } elseif (is_dir($path)) {
+            deployguard_uninstall_rrmdir($path);
+        } else {
+            unlink($path);
+        }
+    }
+    rmdir($dir);
+}
+
+// Opt-in only (Misc settings tab's "On Uninstall" checkbox, deployguard_uninstall
+// option, default off) — these directories can hold real backup ZIP packages a
+// user may still want even after removing the plugin, so deleting them is never
+// automatic. Plugin::activate() creates all three directly under WP_CONTENT_DIR
+// (not wp_upload_dir() — kept out of the media library on purpose, see
+// CLAUDE.md), which is what this uses.
+$deployguard_uninstall_settings = get_option('deployguard_uninstall', []);
+if (!empty($deployguard_uninstall_settings['remove_all_data'])) {
+    foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp'] as $dir) {
+        deployguard_uninstall_rrmdir(WP_CONTENT_DIR . '/' . $dir);
     }
 }
 

@@ -43,6 +43,9 @@ $reinstall_skip      = !empty($reinstall_settings['skip_backup']);
 $export_settings = (array) get_option('deployguard_export', []);
 $export_verbose  = !empty($export_settings['verbose']);
 
+$uninstall_settings   = (array) get_option('deployguard_uninstall', []);
+$uninstall_remove_all = !empty($uninstall_settings['remove_all_data']);
+
 $auto_update_defaults = ['core' => 'default', 'plugins' => 'default', 'themes' => 'default'];
 $auto_update_settings = array_merge($auto_update_defaults, (array) get_option('deployguard_auto_update', []));
 
@@ -411,9 +414,39 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
 
     <hr>
 
+    <h2><?php esc_html_e('On Uninstall', 'deployguard'); ?></h2>
+    <p class="description">
+        <?php esc_html_e('Controls what happens when DeployGuard is deleted from the Plugins screen — not on plain deactivation, only a full removal.', 'deployguard'); ?>
+    </p>
+
+    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+        <?php wp_nonce_field('deployguard_uninstall_nonce'); ?>
+        <input type="hidden" name="action" value="deployguard_save_uninstall" />
+        <input type="hidden" name="tab" value="misc" />
+
+        <table class="form-table" role="presentation">
+            <tr>
+                <th scope="row"><?php esc_html_e('Remove All Data', 'deployguard'); ?></th>
+                <td>
+                    <label>
+                        <input type="checkbox" name="deployguard_uninstall_remove_all_data" value="1" <?php checked($uninstall_remove_all); ?> />
+                        <?php esc_html_e('Delete all DeployGuard packages and database tables when the plugin is deleted', 'deployguard'); ?>
+                    </label>
+                    <p class="description">
+                        <?php esc_html_e('When checked, deleting DeployGuard also permanently removes every package under wp-content/deployguard-packages, -imports, and -tmp — including real backup ZIP files you may still want — plus any leftover internal database tables. Unchecked (default), those are left in place so backups survive removing the plugin; nothing is deleted until you delete the files yourself.', 'deployguard'); ?>
+                    </p>
+                </td>
+            </tr>
+        </table>
+
+        <?php submit_button(__('Save Uninstall Settings', 'deployguard')); ?>
+    </form>
+
+    <hr>
+
     <h2><?php esc_html_e('Reset Settings', 'deployguard'); ?></h2>
     <p class="description">
-        <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, or remembered export package names.', 'deployguard'); ?>
+        <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, or remembered export package names.', 'deployguard'); ?>
     </p>
     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Reset all DeployGuard settings to their defaults? This cannot be undone.', 'deployguard')); ?>');">
         <?php wp_nonce_field('deployguard_reset_settings_nonce'); ?>

@@ -25,6 +25,7 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_export_settings', [$this, 'saveExportSettings']);
         add_action('admin_post_deployguard_save_auto_update', [$this, 'saveAutoUpdate']);
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
+        add_action('admin_post_deployguard_save_uninstall', [$this, 'saveUninstall']);
         add_action('admin_post_deployguard_reset_settings', [$this, 'resetSettings']);
         add_action('admin_post_deployguard_enable_native_auto_update', [$this, 'enableNativeAutoUpdate']);
     }
@@ -52,6 +53,7 @@ class SettingsAdmin
             'deployguard_export',
             'deployguard_auto_update',
             'deployguard_update_notify',
+            'deployguard_uninstall',
         ] as $option) {
             delete_option($option);
         }
@@ -212,6 +214,31 @@ class SettingsAdmin
 
         wp_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => 'auto_update', 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * "Remove all data on uninstall" toggle — read by the standalone
+     * uninstall.php (which can't depend on this class; it runs before the
+     * plugin's own autoloader is available) via a plain get_option() call.
+     * Off by default: deployguard-packages/-imports/-tmp under WP_CONTENT_DIR
+     * can hold real backup packages a user may still want even after removing
+     * the plugin, so deleting them on uninstall is never automatic.
+     */
+    public function saveUninstall(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_uninstall_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        update_option('deployguard_uninstall', [
+            'remove_all_data' => !empty($_POST['deployguard_uninstall_remove_all_data']),
+        ]);
+
+        wp_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
             admin_url('admin.php')
         ));
         exit;
