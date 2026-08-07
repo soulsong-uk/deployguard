@@ -3,9 +3,9 @@
  * Plugin Name: DeployGuard
  * Plugin URI:  https://github.com/deployguard/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Every update backs up automatically and can be restored even if wp-admin won't load.
- * Version:     1.8.11
+ * Version:     1.8.16
  * Requires at least: 6.2
- * Requires PHP: 7.4
+ * Requires PHP: 8.2
  * Author:      James Harvey
  * License:     GPLv2 or later
  * Text Domain: deployguard
@@ -23,30 +23,99 @@ defined('ABSPATH') || exit;
  * from Plugin::boot(), not from this file.
  */
 
-define('DEPLOYGUARD_VERSION',   '1.8.11');
+define('DEPLOYGUARD_VERSION',   '1.8.16');
 // Bump after manually verifying Safe Update / Reinstall / Auto-backup against
 // a new WordPress major release (see CLAUDE.md "Forward-compatibility watch list").
 define('DEPLOYGUARD_TESTED_UP_TO', '7.0');
+// Single source of truth for the minimum PHP version — keep in sync by hand
+// with the "Requires PHP" header above and readme.txt's "Requires PHP" line
+// (same manual-sync convention already used for DEPLOYGUARD_VERSION against
+// the "Version" header / readme's "Stable tag").
+define('DEPLOYGUARD_MIN_PHP_VERSION', '8.2');
 define('DEPLOYGUARD_PLUGIN_FILE', __FILE__);
 define('DEPLOYGUARD_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('DEPLOYGUARD_PLUGIN_URL', plugin_dir_url(__FILE__));
 
-// PSR-4 autoloader
-spl_autoload_register(function (string $class): void {
-    $prefix = 'DeployGuard\\';
-    if (strncmp($prefix, $class, strlen($prefix)) !== 0) {
+/**
+ * True when the running PHP satisfies DEPLOYGUARD_MIN_PHP_VERSION. Deliberately
+ * plain, untyped-nowhere-near-8.x procedural code (no DeployGuard\* class is
+ * ever touched to answer this) so it can safely run and report the problem
+ * even on PHP old enough that autoloading any class file under src/ — which
+ * may use newer syntax — would otherwise fatal outright.
+ */
+function deployguard_php_version_ok() {
+    return version_compare(PHP_VERSION, DEPLOYGUARD_MIN_PHP_VERSION, '>=');
+}
+
+/**
+ * WordPress (5.1+) already refuses to ACTIVATE a plugin whose "Requires PHP"
+ * header isn't met, reading the header via get_file_data() rather than
+ * executing this file — so that path is already safe regardless of anything
+ * below. This is the defensive fallback for the cases that check doesn't
+ * cover: a plugin already active before a host downgrades PHP, or hosts old
+ * enough to predate that WP-level enforcement. Runs on every request the
+ * plugin is loaded for, not just activation.
+ */
+if (!deployguard_php_version_ok()) {
+    add_action('admin_notices', function (): void {
+        if (!current_user_can('activate_plugins')) {
+            return;
+        }
+        printf(
+            '<div class="notice notice-error"><p>%s</p></div>',
+            sprintf(
+                // translators: %1$s is the minimum PHP version required, %2$s is the PHP version this site is currently running.
+                esc_html__('DeployGuard requires PHP %1$s or higher and has not been loaded. This site is running PHP %2$s — ask your host to upgrade PHP, then reactivate DeployGuard.', 'deployguard'),
+                esc_html(DEPLOYGUARD_MIN_PHP_VERSION),
+                esc_html(PHP_VERSION)
+            )
+        );
+    });
+} else {
+    // PSR-4 autoloader — safe to register unconditionally (a lazy callback,
+    // nothing under src/ is actually parsed until a DeployGuard\* class is
+    // referenced), but only the plugins_loaded boot below is what triggers
+    // that, and that's gated on the PHP check above.
+    spl_autoload_register(function (string $class): void {
+        $prefix = 'DeployGuard\\';
+        if (strncmp($prefix, $class, strlen($prefix)) !== 0) {
+            return;
+        }
+        $relative = str_replace('\\', DIRECTORY_SEPARATOR, substr($class, strlen($prefix)));
+        $file     = DEPLOYGUARD_PLUGIN_DIR . 'src' . DIRECTORY_SEPARATOR . $relative . '.php';
+        if (file_exists($file)) {
+            require $file;
+        }
+    });
+
+    add_action('plugins_loaded', function (): void {
+        \DeployGuard\Plugin::instance()->boot();
+    });
+}
+
+/**
+ * Registered FIRST so it runs before the Plugin::activate callback below —
+ * WordPress fires every hooked activation callback in registration order,
+ * and wp_die() halts execution outright, so on an incompatible PHP version
+ * Plugin::activate() (which would touch newer-syntax class files) never runs.
+ */
+function deployguard_activation_php_check() {
+    if (deployguard_php_version_ok()) {
         return;
     }
-    $relative = str_replace('\\', DIRECTORY_SEPARATOR, substr($class, strlen($prefix)));
-    $file     = DEPLOYGUARD_PLUGIN_DIR . 'src' . DIRECTORY_SEPARATOR . $relative . '.php';
-    if (file_exists($file)) {
-        require $file;
-    }
-});
+    deactivate_plugins(plugin_basename(__FILE__));
+    wp_die(
+        sprintf(
+            // translators: %1$s is the minimum PHP version required, %2$s is the PHP version this site is currently running.
+            esc_html__('DeployGuard requires PHP %1$s or higher — this site is running PHP %2$s. The plugin has been deactivated; ask your host to upgrade PHP, then activate DeployGuard again.', 'deployguard'),
+            esc_html(DEPLOYGUARD_MIN_PHP_VERSION),
+            esc_html(PHP_VERSION)
+        ),
+        esc_html__('Plugin Activation Error', 'deployguard'),
+        ['back_link' => true]
+    );
+}
 
-add_action('plugins_loaded', function (): void {
-    \DeployGuard\Plugin::instance()->boot();
-});
-
+register_activation_hook(__FILE__, 'deployguard_activation_php_check');
 register_activation_hook(__FILE__, [\DeployGuard\Plugin::class, 'activate']);
 register_deactivation_hook(__FILE__, [\DeployGuard\Plugin::class, 'deactivate']);

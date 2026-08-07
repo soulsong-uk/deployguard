@@ -251,20 +251,25 @@ class ImportManager
         // .maintenance before any plugin (DeployGuard included) has loaded.
         MaintenanceMode::enable();
 
+        $started = microtime(true);
         try {
             $job         = ImportJob::fromArray($data['job']);
             $tick        = $data['next_tick'];
             $import_mode = ($data['manifest']['mode'] ?? 'selective');
 
             if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup'], true)) {
-                return $this->tickBackupRestore($state, $data, $job, $tick, $import_mode);
+                $result = $this->tickBackupRestore($state, $data, $job, $tick, $import_mode);
+            } elseif ($job->full_restore) {
+                $result = $this->tickFullRestore($state, $data, $job, $tick);
+            } else {
+                $result = $this->tickSelective($state, $data, $job, $tick);
             }
 
-            if ($job->full_restore) {
-                return $this->tickFullRestore($state, $data, $job, $tick);
-            }
-
-            return $this->tickSelective($state, $data, $job, $tick);
+            // Surfaced in the wizard's own log panel (import-wizard.js) so slow steps are
+            // visible from the browser alone — no server access/WP_DEBUG needed to see
+            // where an import's time is actually going.
+            $result['elapsed_ms'] = (int) round((microtime(true) - $started) * 1000);
+            return $result;
         } finally {
             MaintenanceMode::disable();
         }
@@ -733,7 +738,54 @@ class ImportManager
         ];
 
         if (isset($sql_map[$tick])) {
-            return $this->tickSql($state, $data, $importer, $tick, $sql_map[$tick]);
+            // Coalesce consecutive small/empty sql_* tables into this same request
+            // instead of one dedicated AJAX round-trip per table — a real small
+            // selective package (e.g. Pages + Settings, no menus) otherwise pays for
+            // a full round-trip (client-side poll delay + WordPress bootstrap) for
+            // terms/term_taxonomy/term_relationships/termmeta even when those files
+            // total a few KB or are entirely empty. Bounded by the same per-tick byte
+            // budget SqlImporter already uses for a single large file, so this can
+            // never do meaningfully more work per request than one big file already
+            // could; options.sql's own row/complexity caps (see SqlImporter) still
+            // apply unchanged once coalescing reaches it.
+            $bytes_budget = SqlImporter::CHUNK_BYTES;
+            $bytes_used   = 0;
+            $current_tick = $tick;
+
+            while (true) {
+                $result = $this->tickSql($state, $data, $importer, $current_tick, $sql_map[$current_tick]);
+
+                if (!empty($result['error'])) {
+                    return $result;
+                }
+
+                // 'done_tick' means this table's own file finished this call; 'skipped'
+                // means the file was missing/empty and already advanced — either way
+                // this table is fully handled and it's safe to consider the next one.
+                // Anything else means this table still needs another tick of its own.
+                $table_finished = !empty($result['done_tick']) || !empty($result['skipped']);
+                if (!$table_finished) {
+                    return $result;
+                }
+
+                $next = $result['next_tick'] ?? null;
+                if ($next === null || !isset($sql_map[$next])) {
+                    return $result;
+                }
+
+                // tickSql() persisted its accumulated remaps/offsets via $state->update()
+                // — refresh $data so the next table's tickSql() call sees this request's
+                // own updates rather than the stale snapshot this request started with.
+                $data = $state->get();
+
+                $next_file   = $this->tmpDir($state->id()) . '/' . $sql_map[$next] . '.sql';
+                $bytes_used += file_exists($next_file) ? (int) @filesize($next_file) : 0;
+                if ($bytes_used > $bytes_budget) {
+                    return $result;
+                }
+
+                $current_tick = $next;
+            }
         }
 
         if ($tick === 'plugin_files_scan_import') {

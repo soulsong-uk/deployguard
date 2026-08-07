@@ -256,6 +256,52 @@ class OptionsWhitelist
     }
 
     /**
+     * Option names/prefixes known to be legitimate, portable settings despite
+     * possibly failing MAX_OPTION_COMPLEXITY (see SqlExporter::exportOptions()).
+     * That heuristic assumes deep nesting means cache/catalog data, but some
+     * genuine features are legitimately deep by design. Divi 5's global
+     * presets store (et_divi_builder_global_presets_d5) is the confirmed case:
+     * each saved preset carries a full per-module attrs/styleAttrs object, so
+     * a handful of presets alone can exceed the 700-element threshold that
+     * was calibrated against cache blobs like Astra Blocks' remote demo-site
+     * catalog — verified live: a real site's presets option (19.8KB, well
+     * under MAX_OPTION_VALUE_BYTES) scored complexity 1495 and was silently
+     * dropped from every export, taking every saved preset with it, not just
+     * the one the user noticed missing. Exempting these specific, curated
+     * names still leaves the byte cap as a hard safety net, and leaves the
+     * complexity check itself in place for everything else, including any
+     * *other* et_-prefixed option Divi might introduce later.
+     *
+     * @return string[]
+     */
+    public static function getComplexityExemptPrefixes(): array
+    {
+        return [
+            'et_divi_builder_global_presets_d5',
+            'et_divi_builder_global_presets_ng',
+            'et_divi_builder_global_presets_history_ng',
+            'et_divi_builder_presets_history_item_', // numbered: _item_0, _item_1, ...
+            'et_divi_builder_presets_history_meta',
+            'et_divi_builder_workspaces',
+        ];
+    }
+
+    /**
+     * Whether $name should skip the complexity check entirely (see
+     * getComplexityExemptPrefixes()). Exact match or prefix match, mirroring
+     * the blacklist's own matching style.
+     */
+    public static function isComplexityExempt(string $name): bool
+    {
+        foreach (self::getComplexityExemptPrefixes() as $prefix) {
+            if ($name === $prefix || strncmp($name, $prefix, strlen($prefix)) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Which theme_mods_{slug} option names are in scope for a given set of theme
      * slugs (e.g. $job->theme_slugs from the Export Wizard's Theme Files picker),
      * or the currently active theme if none were given.

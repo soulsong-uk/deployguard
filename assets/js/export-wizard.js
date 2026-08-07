@@ -559,8 +559,30 @@
             document.getElementById('deployguard-plugin-opts').style.display      = plugin ? '' : 'none';
             document.getElementById('deployguard-theme-backup-opts').style.display = theme  ? '' : 'none';
 
-            if (full) { loadFolderGrid(); }
+            if (full) { loadFolderGrid(); applyDatabaseOnlyVisibility(); }
         });
+    });
+
+    /**
+     * Database Only hides every Full Backup option that only applies to file
+     * export (Include Core / Exclude Folders / Exclude Extensions — see the
+     * .deployguard-full-file-row rows in templates/export/wizard.php) and swaps
+     * the warning notice to one that doesn't mention files. Purely a client-side
+     * reflection — the actual file-export skip is server-side (ExportManager's
+     * tickFullSqlTable(), gated on ExportJob::$database_only).
+     */
+    function applyDatabaseOnlyVisibility() {
+        var dbOnly = document.getElementById('deployguard-database-only').checked;
+        document.querySelectorAll('.deployguard-full-file-row').forEach(function (row) {
+            row.style.display = dbOnly ? 'none' : '';
+        });
+        document.getElementById('deployguard-full-warning-files').style.display  = dbOnly ? 'none' : '';
+        document.getElementById('deployguard-full-warning-db-only').style.display = dbOnly ? '' : 'none';
+    }
+
+    document.getElementById('deployguard-database-only').addEventListener('change', function () {
+        applyDatabaseOnlyVisibility();
+        saveFullBackupSettings();
     });
 
     // ── Auto package name ─────────────────────────────────────────────
@@ -832,6 +854,19 @@
      * page's own checkboxes already show all of this live.
      */
     function renderFullBackupSummary() {
+        if (document.getElementById('deployguard-database-only').checked) {
+            return '<table style="width:100%;border-collapse:collapse;border-top:1px solid #e8e8e8">'
+                + '<tr>'
+                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml('Database') + '</td>'
+                + '<td style="padding:6px 0"><span style="color:#1d2327">&#10003; All tables</span></td>'
+                + '</tr>'
+                + '<tr>'
+                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml('Files') + '</td>'
+                + '<td style="padding:6px 0"><span style="color:#a7aaad"><em>Not included (Database Only)</em></span></td>'
+                + '</tr>'
+                + '</table>';
+        }
+
         var includeCore = document.getElementById('deployguard-include-core').checked;
         var excluded     = gatherExcludeFolders();
 
@@ -896,6 +931,7 @@
             exclude_folders: gatherExcludeFolders(),
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
+            database_only:   document.getElementById('deployguard-database-only').checked,
             package_name:    document.getElementById('deployguard-package-name-full').value.trim()
         };
         try { localStorage.setItem(LS_KEY_FULL, JSON.stringify(s)); } catch (e) {}
@@ -911,9 +947,13 @@
         if (s.include_core) {
             document.getElementById('deployguard-include-core').checked = true;
         }
+        if (s.database_only) {
+            document.getElementById('deployguard-database-only').checked = true;
+        }
         if (s.package_name) {
             document.getElementById('deployguard-package-name-full').value = s.package_name;
         }
+        applyDatabaseOnlyVisibility();
     }
 
     // Note: no longer re-triggers loadFolderGrid() — the folder picker's contents
@@ -953,6 +993,7 @@
             return {
                 full_backup:        '1',
                 include_core:       document.getElementById('deployguard-include-core').checked ? '1' : '',
+                database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
                 save_name_default:  '1',
                 exclude_extensions: exts,

@@ -67,6 +67,12 @@ class UrlReplacer
         if (!is_string($value) || empty($value)) {
             return $value;
         }
+        // A no-op engine (source URL blank or already matching the destination) has
+        // nothing to replace — skip the full unserialize/recurse/reserialize walk
+        // entirely rather than paying that cost only to change nothing.
+        if ($this->engine->isNoop()) {
+            return $value;
+        }
         return $this->engine->recursive_unserialize_replace($value);
     }
 

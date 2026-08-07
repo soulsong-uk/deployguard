@@ -336,6 +336,15 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                         <td><input type="text" id="deployguard-package-name-full" class="regular-text" placeholder="full-backup" /></td>
                     </tr>
                     <tr>
+                        <th><?php esc_html_e('Database Only', 'deployguard'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" id="deployguard-database-only" />
+                                <?php esc_html_e('Export the database only — no wp-content or WordPress core files. The options below do not apply and are hidden while this is checked.', 'deployguard'); ?>
+                            </label>
+                        </td>
+                    </tr>
+                    <tr class="deployguard-full-file-row">
                         <th><?php esc_html_e('Include WordPress Core Files', 'deployguard'); ?></th>
                         <td>
                             <label>
@@ -344,7 +353,7 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                             </label>
                         </td>
                     </tr>
-                    <tr>
+                    <tr class="deployguard-full-file-row">
                         <th><?php esc_html_e('Exclude Folders', 'deployguard'); ?></th>
                         <td>
                             <p id="deployguard-folder-loading" class="description" style="display:none">
@@ -367,7 +376,7 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                             <div id="deployguard-folder-grid-root" style="display:none;margin-top:14px"></div>
                         </td>
                     </tr>
-                    <tr>
+                    <tr class="deployguard-full-file-row">
                         <th><?php esc_html_e('Exclude File Extensions', 'deployguard'); ?></th>
                         <td>
                             <fieldset>
@@ -387,8 +396,11 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                     </tr>
                 </table>
 
-                <div class="notice notice-warning inline">
+                <div class="notice notice-warning inline" id="deployguard-full-warning-files">
                     <p><?php esc_html_e('Full backup includes ALL database tables (including users, orders, and memberships) and all wp-content files. Do not use this for routine content deploys.', 'deployguard'); ?></p>
+                </div>
+                <div class="notice notice-warning inline" id="deployguard-full-warning-db-only" style="display:none">
+                    <p><?php esc_html_e('Full backup (Database Only) includes ALL database tables, including users, orders, and memberships. No files are included. Do not use this for routine content deploys.', 'deployguard'); ?></p>
                 </div>
                 <p>
                     <button id="deployguard-btn-scan-full" class="button button-primary deployguard-scan-btn">

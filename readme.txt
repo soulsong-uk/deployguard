@@ -3,8 +3,8 @@ Contributors: JaiNanda
 Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
-Requires PHP: 7.4
-Stable tag: 1.8.11
+Requires PHP: 8.2
+Stable tag: 1.8.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,24 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.16 =
+* Change: minimum required PHP version raised from 7.4 to 8.2 (Requires PHP header + readme.txt)
+* Add: activation now hard-blocks (deactivates + shows an error) on PHP below the new minimum, and an ongoing admin notice covers a host later downgrading PHP on an already-active install
+
+= 1.8.15 =
+* Fix: term/category ID-collision resolution during selective import could itself collide with another unmodified term still to be inserted from the same package, silently dropping that term (e.g. a category); replacement IDs are now allocated deterministically up front instead of relying on the destination's auto-increment counter
+
+= 1.8.14 =
+* Fix: selective import could silently lose a term (e.g. a category) whenever its term_id or term_taxonomy_id collided with an unrelated, already-existing term on the destination site; the newly-assigned ID is now tracked and propagated to the term's taxonomy row and post relationships instead of being discarded
+
+= 1.8.13 =
+* Fix: Divi 5 global presets option (et_divi_builder_global_presets_d5) was silently dropped from exports once it held more than a couple of presets, tripping the options-export complexity heuristic meant for cache/catalog blobs; that option and its related preset-history/workspace options are now exempted from that check
+
+= 1.8.12 =
+* Fix: small selective imports (Pages/Settings without menus/media) no longer pay for one AJAX round-trip per near-empty table — consecutive small/empty sql_* steps are now coalesced into a single request
+* Fix: UrlReplacer skipped its expensive unserialize/walk/reserialize pass even when there was nothing to replace (same-domain imports)
+* Add: per-tick timing now shown in the Import Wizard's log so slow steps are visible without server access
 
 = 1.8.11 =
 * Fix: selective import of Navigation Menus now clears the destination's old menu content before merging in the new set (previously old menus were only merged alongside, never removed, causing duplicate/orphaned menus), with full rollback support to restore the old menus and remove the new ones

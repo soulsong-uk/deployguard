@@ -36,6 +36,17 @@ class Replace
     }
 
     /**
+     * True when this instance has no search/replace pairs at all — e.g. a same-domain
+     * import where source and destination URLs match. Lets a caller skip the full
+     * unserialize/recurse/reserialize walk in recursive_unserialize_replace() entirely
+     * rather than paying that cost only to have apply_replaces() no-op on every string.
+     */
+    public function isNoop(): bool
+    {
+        return empty($this->pairs);
+    }
+
+    /**
      * Apply all search/replace pairs to a plain string.
      */
     public function apply_replaces(string $subject): string

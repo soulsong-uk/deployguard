@@ -66,6 +66,12 @@ class SqlImporter
     // (a sibling of whatever terms.sql is being processed) — see buildTermIdTaxonomyMap().
     private ?array $term_id_taxonomy_map = null;
 
+    // Every term_taxonomy_id seen during that same pre-scan — fed to ConflictResolver via
+    // setPackageTermTaxonomyIds() so it can allocate collision replacement ids that can't
+    // clash with anything else the package still intends to insert. See ConflictResolver's
+    // property docblock for why this matters.
+    private array $package_term_taxonomy_ids = [];
+
     public function __construct(
         UrlReplacer $url_replacer,
         ConflictResolver $conflict_resolver,
@@ -171,6 +177,8 @@ class SqlImporter
                 dirname($sql_file_path) . '/term_taxonomy.sql',
                 $source_prefix
             );
+            $this->conflict_resolver->setPackageTermIds(array_keys($this->term_id_taxonomy_map));
+            $this->conflict_resolver->setPackageTermTaxonomyIds($this->package_term_taxonomy_ids);
         }
 
         $buffer                   = '';
@@ -253,7 +261,10 @@ class SqlImporter
                             // into $id_remap — a no-op whenever nothing is actually pending
                             // (every ordinary row), so safe to call unconditionally here.
                             // Scoped to 'posts' since that's the only table whose rows can
-                            // have had their ID nulled by ConflictResolver this way.
+                            // have had their ID nulled by ConflictResolver this way — terms/
+                            // term_taxonomy collisions are resolved synchronously instead
+                            // (see ConflictResolver::allocateFreeTermId()/
+                            // allocateFreeTermTaxonomyId()), no capture needed.
                             if ($target_table === 'posts') {
                                 $this->conflict_resolver->captureAssignedId((int) $wpdb->insert_id);
                             }
@@ -326,6 +337,12 @@ class SqlImporter
                     $row = $this->parseValues($m[1], $table);
                     if ($row !== null && isset($row['term_id'], $row['taxonomy'])) {
                         $map[(int) $row['term_id']] = (string) $row['taxonomy'];
+                    }
+                    // Same scan also gives us every term_taxonomy_id the package will try
+                    // to insert — ConflictResolver needs this to allocate genuinely free
+                    // replacement ids for collisions (see setPackageTermTaxonomyIds()).
+                    if ($row !== null && isset($row['term_taxonomy_id'])) {
+                        $this->package_term_taxonomy_ids[] = (int) $row['term_taxonomy_id'];
                     }
                 }
                 $buffer = '';

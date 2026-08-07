@@ -16,6 +16,8 @@ use DeployGuard\Options\OptionsWhitelist;
  *
  * FULL BACKUP tick sequence:
  *   sql_table (repeats per table) → files_scan → files_batch (repeats) → manifest → done
+ *   (Database Only mode skips straight from sql_table to manifest — see
+ *   tickFullSqlTable()'s $job->database_only branch.)
  *
  * Assumption: every tick method is idempotent-safe to re-run with the same
  * ExportState (a client retry must not duplicate rows/progress) and always
@@ -185,8 +187,15 @@ class ExportManager
             // pass, which scans wp-content and the root as two separate
             // dirs_to_scan entries), which would make this single-walk estimate
             // undercount by excluding wp-content from the only walk it does.
-            $fe           = $this->makeFileExporter($job, [], $this->coreFolderTopLevelExcludes($job), !$job->include_core);
-            $content_size = $fe->estimateSize(ABSPATH);
+            // Database Only never scans/zips any files — skip the (potentially slow,
+            // whole-root) size walk entirely rather than estimating a number the
+            // export itself will never actually use.
+            if ($job->database_only) {
+                $content_size = 0;
+            } else {
+                $fe           = $this->makeFileExporter($job, [], $this->coreFolderTopLevelExcludes($job), !$job->include_core);
+                $content_size = $fe->estimateSize(ABSPATH);
+            }
 
             return [
                 'mode'         => 'full_backup',
@@ -503,10 +512,15 @@ class ExportManager
         $total_tables = count($all_tables);
 
         if ($table_index >= $total_tables) {
-            $state->update(['next_tick' => 'files_scan', 'progress' => 60]);
+            // Database Only skips files_scan/files_batch/files_zip_exec entirely —
+            // tickManifest() already falls straight through to 'done' on its own
+            // whenever system_zip_pending was never set (only files_scan/files_batch
+            // set it), so no other tick needs to know about this flag.
+            $next = $job->database_only ? 'manifest' : 'files_scan';
+            $state->update(['next_tick' => $next, 'progress' => 60]);
             // Unconditional, regardless of the verbose setting below — this is the one
             // line non-verbose users get for the whole database phase, not silence.
-            return ['tick' => 'sql_table', 'done' => false, 'progress' => 60, 'next_tick' => 'files_scan', 'message' => "Exported {$total_tables} database tables"];
+            return ['tick' => 'sql_table', 'done' => false, 'progress' => 60, 'next_tick' => $next, 'message' => "Exported {$total_tables} database tables"];
         }
 
         $table   = $all_tables[$table_index];
@@ -531,12 +545,17 @@ class ExportManager
         $progress = (int) (($table_index / max($total_tables, 1)) * 60);
 
         if ($result['done']) {
+            $is_last_table = ($table_index + 1 >= $total_tables);
             $state->update([
                 'table_index'  => $table_index + 1,
                 'table_offset' => 0,
                 'progress'     => $progress,
-                // Stay on sql_table tick — next call will process the next table
-                'next_tick'    => ($table_index + 1 >= $total_tables) ? 'files_scan' : 'sql_table',
+                // Stay on sql_table tick — next call will process the next table.
+                // Same database_only gate as the entry-point branch above (this is
+                // the path actually taken when the LAST table finishes within this
+                // same call, which is the common case — the other branch only fires
+                // on a follow-up call after table_index was already at the end).
+                'next_tick'    => $is_last_table ? ($job->database_only ? 'manifest' : 'files_scan') : 'sql_table',
             ]);
         } else {
             $state->update([

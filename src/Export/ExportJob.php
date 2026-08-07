@@ -16,6 +16,7 @@ class ExportJob
     // Mode: full backup vs selective deploy
     public bool   $full_backup       = false;
     public bool   $include_core      = false; // include WordPress core files in full backup
+    public bool   $database_only     = false; // full backup: skip all file export, database tables only
 
     // Selective deploy options
     public array  $post_types       = [];

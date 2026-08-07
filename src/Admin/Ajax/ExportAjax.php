@@ -410,6 +410,7 @@ PHP;
         $raw['core_backup']         = !empty($_POST['core_backup']);
         $raw['full_backup']         = !empty($_POST['full_backup']);
         $raw['include_core']        = !empty($_POST['include_core']);
+        $raw['database_only']       = !empty($_POST['database_only']);
         $raw['post_types']      = array_map('sanitize_text_field', (array) ($_POST['post_types'] ?? []));
         // Pro only: specific page IDs (empty = no filter, every page of the checked
         // type(s) — today's behavior, and always the case on Free/wporg, see below).

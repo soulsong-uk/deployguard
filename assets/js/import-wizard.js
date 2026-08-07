@@ -645,8 +645,13 @@
             var isBackupRestore = isPluginBackup || isThemeBackup || isCoreBackup;
 
             // For backup restores: only move the bar, no intermediate log lines.
-            // For everything else: log every message as before.
-            updateProgress(data.progress || 0, isBackupRestore ? '' : (data.message || ''));
+            // For everything else: log every message as before, with the server-side
+            // elapsed time appended so a slow step is visible without server access.
+            var tickLabel = data.message || '';
+            if (tickLabel && typeof data.elapsed_ms === 'number') {
+                tickLabel += ' (' + data.elapsed_ms + 'ms)';
+            }
+            updateProgress(data.progress || 0, isBackupRestore ? '' : tickLabel);
 
             if (data.tick === 'preview') {
                 stopPolling();

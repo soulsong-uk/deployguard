@@ -55,6 +55,36 @@ class ConflictResolver
     // capture. See captureAssignedId().
     private ?int $pending_insert_id_source = null;
 
+    // Term-id/term_taxonomy_id collisions (see resolveTerm()/resolveTermTaxonomy()) pick a
+    // deliberately-computed free ID up front — max(all live ids, all ids anywhere in the
+    // package) + 1, incrementing for each subsequent allocation — rather than nulling the
+    // column and letting the tmp table's own AUTO_INCREMENT assign one. Confirmed live why
+    // that mattered: term 42 ("Dance") collided with an unrelated live term ("Divi-child")
+    // and auto-assigned to term_id 43 via the tmp table's counter — but "Fiction" (term_id
+    // 43) elsewhere in the very same package was about to use that exact id unchanged, so
+    // Fiction's own insert then collided with Dance's row inside the tmp table and silently
+    // failed. Only checking against LIVE data (the previous approach) can't catch a
+    // collision against another row in the SAME package; only checking against the DB
+    // AUTO_INCREMENT counter can't either, since that counter has no idea which ids this
+    // package still intends to insert literally. Populated via setPackageTermIds()/
+    // setPackageTermTaxonomyIds(), called once by SqlImporter from its existing
+    // term_taxonomy.sql pre-scan (see buildTermIdTaxonomyMap()).
+    //
+    // Known scope limit: a fresh ConflictResolver/SqlImporter pair is created per AJAX
+    // tick, so $next_free_term_id/$next_free_tt_id are recomputed from scratch each
+    // tick rather than persisted across them (unlike $term_id_remap/$tt_id_remap, which
+    // ARE accumulated into job state between ticks). Two collisions landing in
+    // DIFFERENT ticks of the same import could theoretically compute the same "next
+    // free" id and collide with each other. In practice terms.sql/term_taxonomy.sql are
+    // small enough to fit in a single tick for virtually every real export (confirmed:
+    // the reported case was 17 rows, well under one chunk), so this isn't reachable
+    // today — flagged here rather than silently assumed safe for a future large-package
+    // case.
+    private array $package_term_ids = [];
+    private array $package_term_taxonomy_ids = [];
+    private ?int $next_free_term_id = null;
+    private ?int $next_free_tt_id = null;
+
     // Diagnostic: rows seen as "new" (no slug match in live).
     private array $new_posts = [];
 
@@ -145,6 +175,52 @@ class ConflictResolver
         }
         $this->id_remap[$this->pending_insert_id_source] = $insert_id;
         $this->pending_insert_id_source = null;
+    }
+
+    /**
+     * Full set of term_id values present anywhere in the package's term_taxonomy.sql
+     * (i.e. every term the package will try to insert, whether or not it ends up
+     * colliding) — must be known before any collision can be safely resolved. See the
+     * property docblock above for why.
+     */
+    public function setPackageTermIds(array $term_ids): void
+    {
+        $this->package_term_ids = array_map('intval', $term_ids);
+    }
+
+    /** Same as setPackageTermIds(), for term_taxonomy_id values. */
+    public function setPackageTermTaxonomyIds(array $tt_ids): void
+    {
+        $this->package_term_taxonomy_ids = array_map('intval', $tt_ids);
+    }
+
+    /**
+     * Picks a term_id guaranteed free of every live term_id AND every term_id anywhere
+     * in this package, for a wp_terms row whose own id collided with an unrelated live
+     * term (resolveTerm()'s $id_in_live branch). Known synchronously — no DB round trip
+     * needed — so the resulting term_taxonomy row can be pointed at it immediately.
+     */
+    private function allocateFreeTermId(): int
+    {
+        if ($this->next_free_term_id === null) {
+            $this->termIdExistsInLive(0); // force $live_term_ids to populate
+            $live_max = empty($this->live_term_ids) ? 0 : max(array_keys($this->live_term_ids));
+            $pkg_max  = empty($this->package_term_ids) ? 0 : max($this->package_term_ids);
+            $this->next_free_term_id = max($live_max, $pkg_max) + 1;
+        }
+        return $this->next_free_term_id++;
+    }
+
+    /** Same as allocateFreeTermId(), for term_taxonomy_id. */
+    private function allocateFreeTermTaxonomyId(): int
+    {
+        if ($this->next_free_tt_id === null) {
+            $this->termTaxonomyIdExistsInLive(0); // force $live_term_taxonomy_ids to populate
+            $live_max = empty($this->live_term_taxonomy_ids) ? 0 : max(array_keys($this->live_term_taxonomy_ids));
+            $pkg_max  = empty($this->package_term_taxonomy_ids) ? 0 : max($this->package_term_taxonomy_ids);
+            $this->next_free_tt_id = max($live_max, $pkg_max) + 1;
+        }
+        return $this->next_free_tt_id++;
     }
 
     public function getNewPosts(): array
@@ -312,11 +388,14 @@ class ConflictResolver
 
         $id_in_live = $source_id && $this->termIdExistsInLive($source_id);
         if ($id_in_live) {
-            // Source ID collides with an unrelated live term. As with the equivalent posts
-            // case in overwriteBySlug(), the auto-assigned replacement ID isn't knowable here,
-            // so this specific term can't be resolved for FK fixups in this exact collision
-            // case — an accepted limitation matching existing precedent, not a new gap.
-            $row['term_id'] = null;
+            // Source ID collides with an unrelated live term — allocate a genuinely
+            // free one (see allocateFreeTermId()'s docblock for why this can't just be
+            // nulled and left to the tmp table's AUTO_INCREMENT).
+            $new_id = $this->allocateFreeTermId();
+            $row['term_id'] = $new_id;
+            if ($source_id) {
+                $this->term_id_remap[$taxonomy][$source_id] = $new_id;
+            }
         } elseif ($slug !== '') {
             // Free ID kept as-is — final ID already known, record it now.
             $this->term_slug_map[$taxonomy][$slug] = $source_id;
@@ -374,9 +453,13 @@ class ConflictResolver
 
         $tt_id_in_live = $source_tt_id && $this->termTaxonomyIdExistsInLive($source_tt_id);
         if ($tt_id_in_live) {
-            // Source term_taxonomy_id collides with an unrelated live row — null it so MySQL
-            // auto-assigns a fresh one, same reasoning/limitation as resolveTerm() above.
-            $row['term_taxonomy_id'] = null;
+            // Source term_taxonomy_id collides with an unrelated live row — allocate a
+            // genuinely free one, same reasoning as resolveTerm() above.
+            $new_tt_id = $this->allocateFreeTermTaxonomyId();
+            $row['term_taxonomy_id'] = $new_tt_id;
+            if ($source_tt_id) {
+                $this->tt_id_remap[$source_tt_id] = $new_tt_id;
+            }
         }
         return $row;
     }

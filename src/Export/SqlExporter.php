@@ -513,7 +513,7 @@ class SqlExporter
             }
 
             $complexity = Replace::estimateComplexity($value);
-            if ($complexity > self::MAX_OPTION_COMPLEXITY) {
+            if ($complexity > self::MAX_OPTION_COMPLEXITY && !OptionsWhitelist::isComplexityExempt($row['option_name'])) {
                 $skipped_complex++;
                 if (defined('WP_DEBUG') && WP_DEBUG) {
                     error_log(sprintf(
