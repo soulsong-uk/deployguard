@@ -213,19 +213,23 @@ class ExportManager
         }
 
         // Selective scan
+        $narrowed_post_ids = $this->resolveNarrowedPostIds($job);
         $post_counts = [];
         foreach ($job->post_types as $type) {
-            // Pages narrowed via the Pro page picker (job->page_ids) should be counted
-            // against that specific selection, not every page of the type — otherwise
-            // this summary would misleadingly show "50" when only 3 were actually picked.
-            if ($type === 'page' && !empty($job->page_ids)) {
-                $placeholders = implode(',', array_fill(0, count($job->page_ids), '%d'));
+            // A type narrowed to specific IDs (Pro's page picker, or the Export
+            // Wizard's "Select these" changed-tracking auto-fill — see
+            // DeployTracker) should be counted against that specific selection,
+            // not every row of the type — otherwise this summary would
+            // misleadingly show "50" when only 3 were actually picked.
+            if (!empty($narrowed_post_ids[$type])) {
+                $ids = $narrowed_post_ids[$type];
+                $placeholders = implode(',', array_fill(0, count($ids), '%d'));
                 $post_counts[$type] = (int) $wpdb->get_var(
                     $wpdb->prepare(
                         "SELECT COUNT(*) FROM `{$wpdb->prefix}posts`
-                         WHERE post_type = 'page' AND ID IN ({$placeholders})
+                         WHERE post_type = %s AND ID IN ({$placeholders})
                          AND post_status IN ('publish','draft','future','private','inherit')",
-                        ...$job->page_ids
+                        array_merge([$type], $ids)
                     )
                 );
                 continue;
@@ -269,9 +273,9 @@ class ExportManager
             $this->resolveOptionThemeSlugs($job)
         );
 
-        // Media dependency warning: if 'theme_plugins' group is included and customizer references
-        // media attachments, warn the operator if media files aren't being exported.
-        if (!$job->include_media && isset($grouped_options['theme_plugins'])) {
+        // Media dependency warning: if 'theme_settings' group is included and customizer
+        // references media attachments, warn the operator if media files aren't being exported.
+        if (!$job->include_media && isset($grouped_options['theme_settings'])) {
             $active_theme = get_option('stylesheet', '');
             if ($active_theme) {
                 $theme_mods = get_option('theme_mods_' . $active_theme, []);
@@ -379,6 +383,13 @@ class ExportManager
                 'theme_info'  => $theme_info,
             ];
         } elseif ($job->full_backup) {
+            // getAllTables() already excludes deployguard_tmp_*/deployguard_bak_*
+            // from the table LIST regardless, but this also actually DROPS any
+            // lingering ones (from a crashed/abandoned import) right before that
+            // list is built, rather than leaving that to the next hourly cron —
+            // only when no accept/rollback decision is still outstanding.
+            (new \DeployGuard\Import\ImportCleanupHooks())->sweepIfNoPendingRollback();
+
             $all_tables = $this->exporter->getAllTables();
             $state_data += [
                 'next_tick'    => 'sql_table',
@@ -814,7 +825,7 @@ class ExportManager
         $all_ids = $data['post_ids'] ?? [];
 
         $divi_types  = in_array('divi', $job->option_groups, true) ? $this->resolveDiviTemplatePostTypes() : [];
-        $style_types = in_array('theme_plugins', $job->option_groups, true) ? $this->resolveGlobalStylesPostType() : [];
+        $style_types = in_array('theme_settings', $job->option_groups, true) ? $this->resolveGlobalStylesPostType() : [];
         $acf_types   = $this->resolveAcfConfigPostTypes($job);
 
         $types = array_unique(array_filter(array_merge(
@@ -826,7 +837,7 @@ class ExportManager
             $acf_types
         )));
 
-        $result = $this->exporter->exportPosts($types, $offset, $tmp_dir . '/posts.sql', $job->page_ids);
+        $result = $this->exporter->exportPosts($types, $offset, $tmp_dir . '/posts.sql', $this->resolveNarrowedPostIds($job));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1110,11 +1121,11 @@ class ExportManager
     // =========================================================================
 
     /**
-     * Theme slug(s) to scope the 'theme_plugins' option group's theme_mods_
+     * Theme slug(s) to scope the 'theme_settings' option group's theme_mods_
      * matching to. Mirrors resolveSelectiveFileDirs()'s theme resolution, but
-     * for the "Theme & Plugin Settings" checkbox rather than "Theme Files" —
-     * separate wizard concerns that happen to share the same $job->theme_slugs
-     * picker data.
+     * for the "Theme Settings" checkbox rather than "Theme Files" — separate
+     * wizard concerns that happen to share the same $job->theme_slugs picker
+     * data.
      *
      * Only trusts $job->theme_slugs when Theme Files was actually enabled: the
      * picker checkboxes keep their checked state (including the active theme
@@ -1392,7 +1403,15 @@ class ExportManager
 
         $state->update(['pt_files_offset' => $result['new_offset'], 'progress' => 69]);
         return ['tick' => 'plugin_theme_files_batch', 'added' => $result['added'], 'done' => false,
-                'progress' => 69, 'next_tick' => 'plugin_theme_files_batch', 'message' => 'Archiving theme/plugin files…'];
+                'progress' => 69, 'next_tick' => 'plugin_theme_files_batch',
+                // Unconditional before this: a continuation tick repeats the exact same
+                // "Archiving theme/plugin files…" line every tick with nothing new to
+                // say, regardless of the Verbose Logging setting — the one thing that
+                // actually made this phase look permanently verbose. Only the phase-entry
+                // message above (fired once, when this phase starts) is unconditional;
+                // this one now matches the same verbose-gated pattern already used for
+                // media/SQL-table batches.
+                'message' => $this->verboseExportLogging() ? 'Archiving theme/plugin files…' : ''];
     }
 
     // =========================================================================
@@ -1544,7 +1563,13 @@ class ExportManager
         $state->update(['media_offset' => $result['new_offset'], 'progress' => $progress]);
         return ['tick' => 'media_batch', 'added' => $result['added'], 'done' => false,
                 'progress' => $progress, 'next_tick' => 'media_batch',
-                'message' => "Archiving media files ({$result['new_offset']}/{$result['total']})…"];
+                // Per-tick progress detail — was unconditional (repeated every tick
+                // regardless of the Verbose Logging setting); now matches the same
+                // verbose-gated pattern already used for SQL-table batches and the
+                // equivalent import-side media/plugin/theme extraction ticks.
+                'message' => $this->verboseExportLogging()
+                    ? "Archiving media files ({$result['new_offset']}/{$result['total']})…"
+                    : ''];
     }
 
     /**
@@ -1858,13 +1883,29 @@ class ExportManager
         if ($job->full_backup) {
             // SQL files are already in the ZIP from tickFilesBatch.
             // Add per-table SQL files that were written to tmp dir.
-            $tmp_dir    = $this->tmpDirForJob($job_id);
-            $all_tables = $data['all_tables'] ?? [];
+            $tmp_dir        = $this->tmpDirForJob($job_id);
+            $all_tables     = $data['all_tables'] ?? [];
+            $missing_tables = [];
             foreach ($all_tables as $table) {
                 $file = $tmp_dir . '/' . $table . '.sql';
                 if (file_exists($file)) {
                     $archive->addFile($file, 'sql/tables/' . $table . '.sql');
+                } else {
+                    $missing_tables[] = $table;
                 }
+            }
+            // manifest.full_backup.tables (below) is this same $all_tables list — if any
+            // table's tmp SQL file never got written (interrupted tick, disk issue), the
+            // manifest would otherwise list a table the package doesn't actually contain.
+            // Both the standalone installer and the in-admin import path silently skip a
+            // missing zip entry, so this previously surfaced as a late, confusing failure
+            // (e.g. "wp_options did not exist") instead of a clear export-time error.
+            if (!empty($missing_tables)) {
+                $archive->close();
+                return [
+                    'error' => 'Export failed: table(s) missing from package: ' . implode(', ', $missing_tables),
+                    'done'  => true,
+                ];
             }
         } else {
             // Add selective SQL temp files. Plugin/Theme/Core Backup packages
@@ -2023,6 +2064,20 @@ class ExportManager
         $size = filesize($dest_path);
 
         Fs::putContents($dest_path . '.meta', json_encode($this->buildMeta($job)));
+
+        // Only a genuine Selective Deploy export advances the change-tracker —
+        // Plugin/Theme/Core Backup are same-site pre-update safety snapshots,
+        // not a deploy to another site, and Full Backup was never in scope
+        // either. See DeployTracker's class docblock. The Settings → Misc
+        // on/off toggle only gates this automatic path — resetAll() (seed on
+        // activation, toggle turned on, the manual "Reset baseline" button)
+        // always runs regardless, since those are explicit actions.
+        if (!$job->plugin_backup && !$job->theme_backup && !$job->core_backup && !$job->full_backup) {
+            $tracker = new DeployTracker();
+            if ($tracker->isEnabled()) {
+                $tracker->updateAfterExport($job);
+            }
+        }
 
         $state->update(['next_tick' => 'done', 'progress' => 100, 'package_path' => $dest_path,
                         'package_name' => $package_name, 'package_size' => $size]);
@@ -2243,6 +2298,24 @@ class ExportManager
         $general  = (array) get_option('deployguard_general', []);
         $override = trim((string) ($general['domain_root_override'] ?? ''));
         return $override !== '' ? $override : DomainRoot::detect();
+    }
+
+    /**
+     * Merge the Pro page-picker's page_ids (Pages only) with narrow_post_ids
+     * (any post type, populated by the Export Wizard's "Select these"
+     * changed-tracking auto-fill — see DeployTracker) into one per-type ID
+     * map for SelectiveQueryBuilder. Both are empty on Free/wporg, and empty
+     * for a manually-ticked (not auto-filled) selection either way.
+     *
+     * @return array<string,int[]>
+     */
+    private function resolveNarrowedPostIds(ExportJob $job): array
+    {
+        $map = $job->narrow_post_ids;
+        if (!empty($job->page_ids)) {
+            $map['page'] = $job->page_ids;
+        }
+        return $map;
     }
 
     private function buildMeta(ExportJob $job): array

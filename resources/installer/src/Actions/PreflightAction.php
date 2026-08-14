@@ -156,6 +156,13 @@ class PreflightAction
         // instead of silently omitting the checklist section.
         $plugin_checklist_locked = $manifest !== null && $mode === 'full_backup' && empty($manifest['is_pro']);
 
+        // Drives Step 2's destructive-import advisory sentence ("wp-content
+        // already exists...") — purely informational, not a blocking check,
+        // so it's a plain response field rather than another $checks row.
+        $wp_content_exists = $mode === 'full_backup'
+            && Environment::wpCoreExists()
+            && is_dir(DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . 'wp-content');
+
         return [
             'checks'                  => $checks,
             'all_ok'                  => $all_ok,
@@ -163,6 +170,7 @@ class PreflightAction
             'mode'                    => $mode,
             'active_plugins'          => $active_plugins,
             'plugin_checklist_locked' => $plugin_checklist_locked,
+            'wp_content_exists'       => $wp_content_exists,
         ];
     }
 }

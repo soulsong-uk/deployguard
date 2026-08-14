@@ -3,6 +3,7 @@
 namespace DeployGuard\Installer\Actions;
 
 use DeployGuard\Installer\Environment;
+use DeployGuard\Installer\Filesystem;
 use DeployGuard\Installer\Maintenance;
 use DeployGuard\Installer\State;
 
@@ -57,7 +58,7 @@ class CleanupAction
         //   dg-installer/bootstrap.php is missing), but there's no reason to
         //   leave a zip-extraction utility sitting on a live production site.
         register_shutdown_function(static function () {
-            self::rrmdir(DEPLOYGUARD_INSTALLER_SELF_DIR);
+            Filesystem::rrmdir(DEPLOYGUARD_INSTALLER_SELF_DIR);
             if (is_dir(DEPLOYGUARD_INSTALLER_SELF_DIR)) {
                 error_log('[DeployGuard Installer] ' . DEPLOYGUARD_INSTALLER_SELF_DIR . ' still exists after cleanup — some files inside it (permissions?) could not be removed.');
             }
@@ -68,34 +69,6 @@ class CleanupAction
         });
 
         return ['redirect' => rtrim($dest_url, '/') . '/wp-admin/'];
-    }
-
-    /**
-     * Recursive delete that never follows a symlink into its target — mirrors
-     * the fix applied to the main plugin's Fs::delete() after a real incident
-     * where a naive recursive delete followed a symlink and destroyed a
-     * plugin's real source files. Nothing in dg-installer/ is expected to
-     * contain symlinks, but self-deleting code is exactly the place to not
-     * assume that.
-     */
-    private static function rrmdir(string $dir): void
-    {
-        if ($dir === '' || !is_dir($dir) || is_link($dir)) {
-            return;
-        }
-        $items = scandir($dir) ?: [];
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') { continue; }
-            $path = $dir . DIRECTORY_SEPARATOR . $item;
-            if (is_link($path)) {
-                @unlink($path);
-            } elseif (is_dir($path)) {
-                self::rrmdir($path);
-            } else {
-                @unlink($path);
-            }
-        }
-        @rmdir($dir);
     }
 }
 // phpcs:enable WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir

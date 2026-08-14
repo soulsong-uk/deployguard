@@ -8,6 +8,7 @@
  */
 defined('ABSPATH') || exit; ?>
 
+<?php $deployguard_verbose_checked = !empty(((array) get_option('deployguard_export', []))['verbose']); ?>
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Import', 'deployguard'); ?></h1>
 
@@ -233,11 +234,17 @@ defined('ABSPATH') || exit; ?>
             <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
             <p id="deployguard-progress-label">0%</p>
         </div>
+        <p id="deployguard-verbose-toggle-wrap" style="margin:6px 0">
+            <label>
+                <input type="checkbox" id="deployguard-verbose-toggle" <?php checked($deployguard_verbose_checked); ?> />
+                <?php esc_html_e('Show detailed log', 'deployguard'); ?>
+            </label>
+        </p>
         <div id="deployguard-import-log" class="deployguard-log"></div>
 
         <!-- Selective preview diff shown before swap -->
-        <div id="deployguard-preview-wrap" style="display:none">
-            <h3><?php esc_html_e('Preview Changes', 'deployguard'); ?></h3>
+        <div id="deployguard-preview-wrap" class="deployguard-section" style="display:none">
+            <p class="deployguard-option-section"><?php esc_html_e('Preview Changes', 'deployguard'); ?></p>
             <!-- Files (plugin/theme/media) extract immediately during their own ticks,
                  before this preview step — unlike posts/menus, they're not staged pending
                  confirm, so they need their own note here rather than appearing in the
@@ -253,6 +260,11 @@ defined('ABSPATH') || exit; ?>
                  choice each, populated by renderAmbiguousMatches() in import-wizard.js.
                  Hidden/empty when there's nothing ambiguous in this import. -->
             <div id="deployguard-ambiguous-matches"></div>
+            <!-- Term-side sibling (categories, tags, nav_menu, any taxonomy) whose id
+                 collided with an unrelated live term — populated by
+                 renderAmbiguousTermMatches() in import-wizard.js. Hidden/empty when
+                 there's nothing ambiguous in this import. -->
+            <div id="deployguard-ambiguous-term-matches"></div>
             <p>
                 <strong><?php esc_html_e('This action will modify live database tables.', 'deployguard'); ?></strong>
                 <?php esc_html_e('A rollback backup of those tables has been created automatically. Files already written to disk (media, plugin, or theme files, if any) are not covered by rollback and are not affected either way.', 'deployguard'); ?>
@@ -260,24 +272,42 @@ defined('ABSPATH') || exit; ?>
             <button id="deployguard-btn-confirm-swap" class="button button-primary">
                 <?php esc_html_e('Confirm &amp; Apply to Live', 'deployguard'); ?>
             </button>
+            <button type="button" class="button deployguard-btn-cancel-import">
+                <?php esc_html_e('Cancel Import', 'deployguard'); ?>
+            </button>
         </div>
 
         <!-- Full restore confirmation shown before swap -->
-        <div id="deployguard-full-preview-wrap" style="display:none">
-            <h3><?php esc_html_e('Ready to Apply Full Restore', 'deployguard'); ?></h3>
+        <div id="deployguard-full-preview-wrap" class="deployguard-section" style="display:none">
+            <p class="deployguard-option-section"><?php esc_html_e('Ready to Apply Full Restore', 'deployguard'); ?></p>
             <p class="deployguard-notice deployguard-notice-error">
                 <strong><?php esc_html_e('All data has been staged. Confirming will replace ALL live database tables.', 'deployguard'); ?></strong>
                 <?php esc_html_e('A rollback backup of those tables has been created automatically. Files already restored to disk (uploads, plugins, themes, core) are not covered by rollback — they stay as restored regardless of whether you later roll back the database.', 'deployguard'); ?>
             </p>
             <div id="deployguard-full-preview-info"></div>
+
+            <!-- Plugins-to-disable checklist — populated from data.active_plugins by
+                 renderFullRestorePreview() in import-wizard.js (Pro-only; see
+                 ImportManager::activePluginsForFullRestoreChecklist()). Mirrors the
+                 identical "disable after restore" checklist the standalone installer
+                 already offers on its own Preflight step for a Full Backup package. -->
+            <div id="deployguard-full-restore-plugins-wrap" style="display:none;margin:16px 0">
+                <p><strong><?php esc_html_e('Plugins', 'deployguard'); ?></strong></p>
+                <p class="description"><?php esc_html_e('This backup had these plugins active. Tick any you want disabled immediately after the restore completes (e.g. a firewall or caching plugin that could interfere with a first look at the site).', 'deployguard'); ?></p>
+                <div id="deployguard-full-restore-plugins-list"></div>
+            </div>
+
             <button id="deployguard-btn-confirm-restore" class="button button-primary">
                 <?php esc_html_e('Confirm Full Restore', 'deployguard'); ?>
+            </button>
+            <button type="button" class="button deployguard-btn-cancel-import">
+                <?php esc_html_e('Cancel Import', 'deployguard'); ?>
             </button>
         </div>
 
         <!-- Post-swap / post-restore success -->
-        <div id="deployguard-done-wrap" style="display:none">
-            <h3 id="deployguard-done-title"><?php esc_html_e('Import Complete!', 'deployguard'); ?></h3>
+        <div id="deployguard-done-wrap" class="deployguard-section" style="display:none">
+            <p id="deployguard-done-title" class="deployguard-option-section"><?php esc_html_e('Import Complete!', 'deployguard'); ?></p>
             <p id="deployguard-done-text"><?php esc_html_e('The database changes have been applied to live. Accept to finalize now, or Rollback to undo just those database changes — files already written to disk, if any, are not affected either way.', 'deployguard'); ?></p>
             <!-- What was actually imported (files and/or table data) — populated by
                  renderImportSummary() in import-wizard.js for Selective Deploy imports. -->

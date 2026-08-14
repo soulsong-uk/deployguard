@@ -4,6 +4,7 @@ namespace DeployGuard\Admin\Ajax;
 
 defined('ABSPATH') || exit;
 
+use DeployGuard\Export\DeployTracker;
 use DeployGuard\Export\ExportJob;
 use DeployGuard\Export\ExportManager;
 use DeployGuard\Export\ExportState;
@@ -25,6 +26,9 @@ class ExportAjax
         add_action('wp_ajax_deployguard_export_init',          [$this, 'ajax_init']);
         add_action('wp_ajax_deployguard_export_tick',          [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_list_wp_dirs',         [$this, 'ajax_list_wp_dirs']);
+        add_action('wp_ajax_deployguard_undo_deploy_tracking', [$this, 'ajax_undo_deploy_tracking']);
+        add_action('wp_ajax_deployguard_reset_deploy_baseline', [$this, 'ajax_reset_deploy_baseline']);
+        add_action('wp_ajax_deployguard_reset_deploy_baseline_selected', [$this, 'ajax_reset_deploy_baseline_selected']);
         add_action('admin_post_deployguard_download_package',   [$this, 'download_package']);
         add_action('admin_post_deployguard_download_installer', [$this, 'download_installer']);
     }
@@ -70,6 +74,45 @@ class ExportAjax
         }
 
         wp_send_json_success(['job_id' => $job_id]);
+    }
+
+    public function ajax_undo_deploy_tracking(): void
+    {
+        $this->verifyNonce();
+        $ok = (new DeployTracker())->undoLastUpdate();
+        if (!$ok) {
+            wp_send_json_error(['message' => 'Nothing to undo.']);
+        }
+        wp_send_json_success(['changes' => (new DeployTracker())->computeChanges()]);
+    }
+
+    /**
+     * Tracking Deploy's "Reset Current Export Baseline" — global, same action
+     * Settings → Features exposes, but as AJAX here so it doesn't navigate away
+     * from the Export page mid-workflow. Returns the fresh computeChanges()
+     * payload so the panel can re-render in place.
+     */
+    public function ajax_reset_deploy_baseline(): void
+    {
+        $this->verifyNonce();
+        (new DeployTracker())->resetAll();
+        wp_send_json_success(['changes' => (new DeployTracker())->computeChanges()]);
+    }
+
+    /**
+     * Tracking Deploy's "Reset Selected" — marks only whatever's currently
+     * checked on the screen as up to date, without exporting anything. Builds
+     * an ExportJob from the same POST shape Scan/Build already send (see
+     * jobFromPost()) and feeds it straight to updateAfterExport(), which
+     * already only marks what the job actually contains — no new
+     * DeployTracker logic needed for this to work correctly.
+     */
+    public function ajax_reset_deploy_baseline_selected(): void
+    {
+        $this->verifyNonce();
+        $job = $this->jobFromPost();
+        (new DeployTracker())->updateAfterExport($job);
+        wp_send_json_success(['changes' => (new DeployTracker())->computeChanges()]);
     }
 
     public function ajax_tick(): void
@@ -415,6 +458,12 @@ PHP;
         // Pro only: specific page IDs (empty = no filter, every page of the checked
         // type(s) — today's behavior, and always the case on Free/wporg, see below).
         $raw['page_ids']        = array_values(array_filter(array_map('absint', (array) ($_POST['page_ids'] ?? []))));
+        // Pro only: same idea as page_ids but for any post type, sent as a single
+        // JSON-encoded {post_type: [id, ...]} map (the simple FormData helper the
+        // wizard's ajax() uses has no nested-array support) — populated only by
+        // the Export Wizard's "Select these" changed-tracking auto-fill, never by
+        // manual selection. Zeroed for Free/wporg below, same as page_ids.
+        $raw['narrow_post_ids'] = $this->parseNarrowPostIds((string) ($_POST['narrow_post_ids_json'] ?? ''));
         $raw['include_menus']   = !empty($_POST['include_menus']);
         $raw['include_media']   = !empty($_POST['include_media']);
         $raw['media_mode']      = sanitize_key($_POST['media_mode'] ?? 'all');
@@ -481,11 +530,25 @@ PHP;
             // of the checked post type(s) goes in together, same as today.
             $raw['page_ids'] = [];
 
+            // The "only export what's changed" narrowing (DeployTracker's
+            // "Select these" auto-fill, populating narrow_post_ids/options_keys)
+            // is Pro-only too, same reasoning as page_ids above — Free always
+            // exports every row of a checked post type / every option in a
+            // checked settings group, even when the wizard's changed-tracking
+            // banner is what led to it being ticked.
+            $raw['narrow_post_ids'] = [];
+            $raw['options_keys']    = [];
+
             // Selective Deploy's Step 5 "Options & Settings" groups (WordPress
-            // Settings/Widgets/Divi/etc.) are Pro-only entirely — 'theme_plugins'
-            // is a separate Step 4 checkbox (Theme & Plugin Settings, bundled
-            // with Theme/Plugin Files) and stays free regardless.
-            $raw['option_groups'] = array_values(array_intersect($raw['option_groups'], ['theme_plugins']));
+            // Settings/Widgets/Divi/etc.) are Pro-only entirely — Theme/Plugin
+            // Settings (formerly the single 'theme_plugins' checkbox, then split
+            // three ways, now folded back to two — see OptionsWhitelist) are a
+            // separate Step 4 checkbox group (bundled with Theme/Plugin Files)
+            // and stay free regardless.
+            $raw['option_groups'] = array_values(array_intersect(
+                $raw['option_groups'],
+                ['theme_settings', 'plugin_settings']
+            ));
         }
 
         // Remember a hand-typed package name as the default for next time — Full
@@ -504,6 +567,36 @@ PHP;
         }
 
         return ExportJob::fromArray($raw);
+    }
+
+    /**
+     * Decode+sanitize the JSON-encoded {post_type: [id, ...]} map sent as
+     * narrow_post_ids_json — see jobFromPost(). Malformed/non-array JSON, or
+     * anything that isn't a string key with an array-of-scalars value, is
+     * silently dropped rather than erroring the whole export.
+     *
+     * @return array<string,int[]>
+     */
+    private function parseNarrowPostIds(string $json): array
+    {
+        if ($json === '') {
+            return [];
+        }
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $result = [];
+        foreach ($decoded as $type => $ids) {
+            if (!is_string($type) || !is_array($ids)) {
+                continue;
+            }
+            $clean = array_values(array_filter(array_map('absint', $ids)));
+            if (!empty($clean)) {
+                $result[sanitize_key($type)] = $clean;
+            }
+        }
+        return $result;
     }
 
     private function verifyNonce(): void

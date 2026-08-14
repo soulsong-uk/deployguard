@@ -178,6 +178,13 @@ document.getElementById('btn-preflight').addEventListener('click', function () {
             document.getElementById('plugins-box').style.display = 'none';
         }
 
+        if (currentMode === 'full_backup') {
+            document.getElementById('destructive-box').style.display = '';
+            document.getElementById('destructive-import-advisory').style.display = d.wp_content_exists ? '' : 'none';
+        } else {
+            document.getElementById('destructive-box').style.display = 'none';
+        }
+
         showStep(2);
         if (d.all_ok) {
             document.getElementById('btn-begin').disabled = false;
@@ -207,11 +214,13 @@ document.getElementById('btn-begin').addEventListener('click', function () {
     var self = this; self.disabled = true;
     destUrl = document.getElementById('s2-dest-url').value.trim() || destUrl;
     var pluginsToDisable = Array.from(document.querySelectorAll('.plugin-disable-cb:checked')).map(function (cb) { return cb.value; });
+    var destructiveImport = document.getElementById('destructive-import-cb').checked;
     ajax('start', {
         zip_path: zipPath, dest_url: destUrl,
         db_host: db.host, db_user: db.user, db_pass: db.pass,
         db_name: db.name, db_prefix: db.prefix,
-        plugins_to_disable: JSON.stringify(pluginsToDisable)
+        plugins_to_disable: JSON.stringify(pluginsToDisable),
+        destructive_import: destructiveImport ? '1' : ''
     }, function (d) {
         token = d.token;
         showStep(3);

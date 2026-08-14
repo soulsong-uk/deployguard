@@ -8,27 +8,46 @@ defined('ABSPATH') || exit;
  * Defines which wp_options rows are safe to migrate, grouped into the
  * curated categories shown as checkboxes in the Export Wizard
  * (WordPress Settings, Widgets, Divi, User Roles & Capabilities, SCF/ACF,
- * Theme & Plugin Settings). filter() is the actual entry point
- * (SqlExporter::getSafeOptionNames() calls it) — getGroups()/getBlacklist()
- * are its data, not independently useful.
+ * Theme Settings, Plugin Settings). filter() is the actual
+ * entry point (SqlExporter::getSafeOptionNames() calls it) —
+ * getGroups()/getBlacklist() are its data, not independently useful.
  *
- * Two different discovery strategies coexist here:
+ * Three different discovery strategies coexist here:
  *   - Most groups (WordPress Settings, Widgets, Divi's 'et_' prefix, User
  *     Roles) are exact-name or prefix-wildcard lists in getGroups().
- *   - 'theme_plugins' (Theme & Plugin Settings) is autoload-driven instead:
- *     its '__theme_plugins_catchall__' sentinel matches any option whose
- *     wp_options.autoload is 'yes'/true (both legacy and WP 6.6+ granular
- *     values) that isn't already claimed by another group
- *     (isClaimedByCoreWidgetsOrDivi()) — this was chosen after two more
- *     naive approaches both failed in practice (guessing a plugin's option
- *     prefix from its slug; a name-based "anything unclaimed" catch-all);
- *     see CLAUDE.md for the full history.
- * getBlacklist() is defense-in-depth under both strategies, excluding
+ *   - 'theme_settings'/'plugin_settings' are ownership-driven: PluginOptionScanner
+ *     scans each active theme's/plugin's own PHP source for literal
+ *     get_option()/update_option()/add_option() calls, so an option is
+ *     attributed to whichever theme or plugin's own code actually references
+ *     it (Tier 1 exact match) or shares a derived common-prefix namespace with
+ *     one it references (Tier 2) — see PluginOptionScanner's class docblock.
+ *     This works regardless of autoload, unlike the two prior approaches this
+ *     project already tried and abandoned for this exact problem: guessing a
+ *     plugin's option prefix from its folder slug (missed real plugins like
+ *     Contact Form 7, whose option is `wpcf7`, unrelated to its
+ *     `contact-form-7` folder), and a purely autoload-driven catch-all (missed
+ *     any option a plugin author deliberately marked non-autoloaded —
+ *     confirmed live: Booster Plus for WooCommerce stores the bulk of its
+ *     ~3,800 settings this way). See CLAUDE.md for the full history.
+ *   - 'plugin_settings' also carries an autoload-driven catch-all for whatever
+ *     PluginOptionScanner couldn't attribute to a specific owner (leftover
+ *     data from a deactivated plugin, or something the scan simply couldn't
+ *     match with confidence): any option whose wp_options.autoload is
+ *     'yes'/true (both legacy and WP 6.6+ granular values) that isn't already
+ *     claimed by another group (isClaimedByCoreWidgetsOrDivi()) or by
+ *     PluginOptionScanner. This used to be a separate 'other_settings' group
+ *     with its own checkbox — folded into 'plugin_settings' because splitting
+ *     "a plugin's own settings" from "settings we couldn't attribute to a
+ *     plugin" was a distinction users found confusing, not useful; Theme
+ *     Settings stays separate since that split serves a real purpose (large,
+ *     slow-to-process theme/demo-content options can be left out of a routine
+ *     content deploy without also dropping plugin settings).
+ * getBlacklist() is defense-in-depth under all three strategies, excluding
  * known-non-portable rows (site-specific secrets, license/account tokens,
  * one-time migration markers) that would otherwise leak in as "settings" —
  * this is a name-based list because these are non-portable for reasons a
  * size/shape check can never detect (e.g. a secret key is small).
- * theme_mods_{slug} is handled as a third, separate case
+ * theme_mods_{slug} is handled as a further separate case
  * (resolveActiveThemeModsKeys()) since those rows stay autoloaded for every
  * theme ever activated on a site, not just the currently active one.
  *
@@ -38,8 +57,10 @@ defined('ABSPATH') || exit;
  * presumed cache/catalog data, regardless of which theme or plugin produced
  * it (see Replace::estimateComplexity()) — this replaced an earlier attempt
  * at hardcoding a new getBlacklist() entry for every theme found to have
- * this shape of problem (first seen with Astra Sites/Astra Blocks), which
- * doesn't scale to the many themes real sites use.
+ * this shape of problem (first seen with Astra Sites/Astra Blocks, which is
+ * in fact the separate Astra Sites plugin's own demo-content cache, not the
+ * Astra theme's own settings — confirmed live and exactly the kind of
+ * mix-up PluginOptionScanner's per-owner attribution now correctly resolves).
  */
 class OptionsWhitelist
 {
@@ -60,7 +81,8 @@ class OptionsWhitelist
 
         $groups = [
             'wordpress_settings' => [
-                'label'       => 'WordPress Settings',
+                'label'             => 'WordPress Settings',
+                'short_description' => 'General, Writing, Reading, Discussion, Media, Permalinks and Privacy settings.',
                 'description' => 'General, Writing, Reading, Discussion, Media, Permalinks, Connectors and Privacy — everything under the WordPress Settings menu.',
                 'keys'        => [
                     // General
@@ -103,16 +125,24 @@ class OptionsWhitelist
                     'wp_page_for_privacy_policy',
                 ],
             ],
-            'theme_plugins' => [
-                'label'       => 'Theme & Plugin Settings',
-                'description' => 'Every autoloaded option belonging to your theme(s) or installed plugins, discovered directly from the database rather than guessed by name — reliably covers any theme or plugin regardless of its own naming convention.'
+            'theme_settings' => [
+                'label'             => 'Theme Settings',
+                'short_description' => 'Your active theme\'s own settings, auto-discovered from its code.',
+                'description' => 'This covers your active theme\'s settings. If you\'re using a block theme (Full Site Editing), this also includes your color/typography/spacing customizations from the Site Editor. It does not include custom fonts you uploaded through the Site Editor\'s Font Library — those need to be handled separately.'
                     . ($is_divi_active
-                        ? ' Divi\'s theme, Customiser and Custom CSS settings are excluded from this group — tick the separate Divi group below to export those.'
+                        ? ' Divi\'s own settings (theme options, Customiser, Custom CSS) aren\'t included here — tick the separate Divi group for those.'
                         : ''),
                 'keys'        => [],
             ],
+            'plugin_settings' => [
+                'label'             => 'Plugin Settings',
+                'short_description' => 'Your active plugins\' own settings, auto-discovered from their code.',
+                'description' => 'This covers the settings for all your active plugins. It also picks up any other leftover settings that don\'t clearly belong to a theme or plugin you currently have active — for example, data left behind by a plugin you\'ve since deactivated, or anything the scan just couldn\'t confidently match to something.',
+                'keys'        => [],
+            ],
             'widgets_menus' => [
-                'label'       => 'Widgets',
+                'label'             => 'Widgets',
+                'short_description' => 'Widget area content (menu assignments travel with Navigation Menus instead).',
                 'description' => 'Widget area content. Menu location assignments (which menu is assigned to "Primary", "Footer" etc.) now travel with the Navigation Menus export instead — see the Content step above.',
                 'keys'        => [
                     'sidebars_widgets',
@@ -120,22 +150,25 @@ class OptionsWhitelist
                 ],
             ],
             'user_roles' => [
-                'label'       => 'User Roles & Capabilities',
-                'description' => 'The definitions of what each role (Administrator, Editor, Author, Contributor, Subscriber, and any custom roles added by a role-editor plugin) is allowed to do. Importing this OVERWRITES the destination site\'s entire role list with the source\'s version — any custom roles or capability changes unique to the destination will be permanently lost, with no merge. This does not affect which users are assigned to which role (stored separately per-user) — only the role/capability definitions themselves.',
+                'label'             => 'User Roles & Capabilities',
+                'short_description' => 'Role/capability definitions — overwrites the destination\'s roles entirely.',
+                'description' => 'This covers what each user role is allowed to do — Administrator, Editor, Author, Contributor, Subscriber, and any custom roles a plugin added. IMPORTANT: importing this replaces the destination site\'s entire set of roles with the source site\'s version. Any custom roles or permission tweaks unique to the destination site get wiped out — there\'s no merging. This does not change which users have which role (that\'s stored separately) — only what each role is permitted to do.',
                 'keys'        => [
                     $wpdb->prefix . 'user_roles',
                 ],
             ],
             'divi' => [
-                'label'       => 'Divi (Theme, Builder & Settings)',
-                'description' => 'Divi theme options, Customiser/theme settings, Custom CSS, module presets, global colours/fonts, Connectors, and Theme Builder template assignments (header/body/footer layouts and which pages, posts, categories or the homepage they apply to) — any option Divi stores under its own et_ prefix, plus the Customiser\'s Additional CSS field. This is the only group that exports these — they are deliberately excluded from Theme & Plugin Settings above to avoid double-counting. Theme Builder\'s template posts themselves travel automatically with this group too — see the Post Types step for details.',
+                'label'             => 'Divi (Theme, Builder & Settings)',
+                'short_description' => 'Divi theme, builder, Customiser and Theme Builder settings.',
+                'description' => 'This covers all of Divi\'s own design and layout settings — things like your global colours and fonts, custom CSS code, saved module styles (presets), any Divi "Connectors" settings, and your Theme Builder layouts (the header/footer/body templates and which pages or posts they\'re assigned to). Your Theme Builder template designs also come along automatically with this group.',
                 'keys'        => [
                     'et_', // wildcard: any option Divi stores under its own prefix (theme options,
                            // module presets, global colours/fonts, Theme Builder assignments, Connectors, etc.)
                 ],
             ],
             'acf_config' => [
-                'label'       => 'SCF/ACF (Field Groups, Post Types & Taxonomies)',
+                'label'             => 'SCF/ACF (Field Groups, Post Types & Taxonomies)',
+                'short_description' => 'ACF/SCF field group, post type and taxonomy definitions.',
                 'description' => 'Field group definitions (which custom fields exist and their settings), plus any post types or taxonomies you\'ve registered through the field-builder UI. Covers both Advanced Custom Fields (ACF/ACF PRO) and its WordPress.org fork.',
                 'keys'        => [], // no wp_options rows — this group's real effect is bundling ACF's
                                      // own post types in ExportManager::tickSqlPosts(), same mechanism
@@ -200,6 +233,19 @@ class OptionsWhitelist
             'nonce_salt',
             'active_plugins',
             'cron',
+            // DeployGuard's own tool-internal state (rollback snapshots, the deploy
+            // change-tracker, last-backup markers, its own Settings, etc.) — never
+            // portable site content, and self-referential if left out: without this,
+            // PluginOptionScanner discovers option-name literals in DeployGuard's own
+            // source (it doesn't exclude itself from the plugins it scans) and
+            // attributes them to 'plugin_settings', which for the tracker specifically
+            // creates a self-perpetuating "always changed" loop — its own write
+            // invalidates the hash snapshot just taken of its pre-write value. Confirmed
+            // live on mytest. Same principle already applied elsewhere (DeployGuard
+            // excludes itself from WordPress's native auto-update system, never exports
+            // its own tmp tables) — DeployGuard's configuration is per-site tooling
+            // state, not something a dev→live deploy should ever carry across.
+            'deployguard_',
             'wpmdb_',
             'updraftplus_',
             'wpforms_crypto_secret_key', // WPForms: site-specific encryption secret, never portable
@@ -208,13 +254,29 @@ class OptionsWhitelist
             'et_support_center_',     // Divi: support tool data
             'et_automatic_updates_',  // Divi: license/update credentials
             'et_core_portability_',   // Divi: portability temp data
+            // Elementor: same leading-underscore "private/internal state" convention
+            // WordPress core itself uses (_transient_, _site_transient_) — Elementor's
+            // own real user-facing settings use the elementor_ prefix (no leading
+            // underscore) and are unaffected by this. Confirmed live: editing a page
+            // updates _elementor_design_system_sync_css_meta's embedded timestamp on
+            // every CSS re-sync, which made the "Plugin Settings changed" banner fire
+            // on every page edit — a cache-touch side effect, not a real setting
+            // change. _elementor_element_cache_unique_id (cache ID, regenerated
+            // automatically) and _elementor_installed_time (one-time install marker,
+            // same class as fresh_site/theme_switched below) are the same non-portable
+            // shape, blacklisted together rather than one at a time.
+            '_elementor_',
             'astra_partials_config_cache', // Astra: Customizer partial-refresh cache — regenerated automatically
             'astra_usage_',           // Astra: local telemetry opt-in flag, install timestamp, pending analytics queue
             'evo_dyn_css',            // EventON: dynamically generated CSS cache — regenerated automatically
+            'evo_data_log',           // EventON: internal changelog, keyed by ever-changing timestamps — confirmed
+                                      // live to false-flag "Plugin Settings changed" on every version-triggered log write
+            'members_notifications',  // Members plugin: internal update/notification-check cache, embeds a
+                                      // last-checked timestamp — confirmed live to keep re-triggering as "changed"
             // WordPress core housekeeping — regenerated automatically or not portable settings.
-            // Necessary because the 'theme_plugins' catch-all (see isClaimedByCoreWidgetsOrDivi())
+            // Necessary because the 'plugin_settings' catch-all (see isClaimedByCoreWidgetsOrDivi())
             // matches anything autoloaded that isn't explicitly claimed elsewhere: many of these
-            // are autoloaded too, and would otherwise leak in as "theme/plugin settings".
+            // are autoloaded too, and would otherwise leak in as "plugin settings".
             '_site_transient_',      // update-check caches (plugins/themes/core) — large, regenerated automatically
             'db_version',
             'initial_db_version',
@@ -307,9 +369,9 @@ class OptionsWhitelist
      * or the currently active theme if none were given.
      *
      * theme_mods_{slug} rows persist in the DB for every theme a site has ever
-     * activated, not just the current one — this keeps the 'theme_plugins'
-     * catch-all (see filter()) from resurrecting abandoned themes' Customiser
-     * settings just because they're still autoloaded.
+     * activated, not just the current one — this keeps 'theme_settings'/
+     * 'plugin_settings' (see filter()) from resurrecting abandoned themes'
+     * Customiser settings just because they're still autoloaded.
      *
      * Includes each theme's parent (WP_Theme::get_template()) too, so a child
      * theme's export still picks up the parent's Customiser data.
@@ -344,7 +406,7 @@ class OptionsWhitelist
 
     /**
      * Whether $name is already accounted for by WordPress core Settings, Widgets,
-     * or Divi (when active) — used by the 'theme_plugins' catch-all match so
+     * or Divi (when active) — used by the 'plugin_settings' catch-all match so
      * those options are never double-counted regardless of which groups the
      * caller actually selected.
      */
@@ -376,15 +438,20 @@ class OptionsWhitelist
      *
      * @param string[]  $all_names    All option_name values from wp_options.
      * @param string[]  $groups       Limit to these group slugs; empty = all groups.
-     * @param string[]  $theme_slugs  Theme slug(s) to scope 'theme_plugins'' theme_mods_
-     *                                to; empty = currently active theme. Ignored unless
-     *                                'theme_plugins' is among $groups.
+     * @param string[]  $theme_slugs  Theme slug(s) to scope theme_mods_ to; empty =
+     *                                currently active theme.
      * @param array<string,string> $autoload_map  option_name => autoload value (from
-     *                                wp_options.autoload), used by 'theme_plugins' to
-     *                                discover settings without guessing option names.
+     *                                wp_options.autoload), used by 'plugin_settings' group's
+     *                                catch-all to discover unattributed settings without
+     *                                guessing names.
+     * @param array<string,array{type:string,label:string,literals:string[],prefixes:string[]}> $owner_map
+     *                                PluginOptionScanner::discover()'s result — used by
+     *                                'theme_settings'/'plugin_settings' to attribute an
+     *                                option to whichever theme/plugin's own source
+     *                                actually references it, regardless of autoload.
      * @return string[]
      */
-    public static function filter(array $all_names, array $groups = [], array $theme_slugs = [], array $autoload_map = []): array
+    public static function filter(array $all_names, array $groups = [], array $theme_slugs = [], array $autoload_map = [], array $owner_map = []): array
     {
         // Empty groups = user selected nothing → export nothing.
         // Callers that genuinely want all groups must pass array_keys(getGroups()) explicitly.
@@ -401,20 +468,17 @@ class OptionsWhitelist
             }
         }
 
-        // 'theme_plugins' has no reliable way to guess every theme/plugin's own
-        // option prefix from its slug — many real plugins (Contact Form 7's
-        // `wpcf7`, for instance) use an abbreviation with no lexical relation to
-        // their folder slug, so a guess-the-prefix approach silently misses real
-        // plugins. A sentinel pattern instead matches anything WordPress itself
-        // autoloads (a signal the plugin/theme author chose, not one we guess)
-        // that isn't already claimed by WordPress core / Widgets / Divi, plus
-        // theme_mods_ scoped to the selected/active theme(s) specifically (since
-        // theme_mods_ for abandoned themes stays autoloaded indefinitely).
-        $active_theme_mods = [];
-        if (in_array('theme_plugins', $groups, true)) {
-            $active_theme_mods = self::resolveActiveThemeModsKeys($theme_slugs);
-            $patterns[] = '__theme_plugins_catchall__';
-        }
+        $want_theme  = in_array('theme_settings', $groups, true);
+        $want_plugin = in_array('plugin_settings', $groups, true);
+
+        // Computed unconditionally (not just when $want_theme) — theme_mods_ and
+        // PluginOptionScanner-owned options must never leak into the 'plugin_settings'
+        // catch-all just because this particular filter() call didn't ask for
+        // 'theme_settings'/'plugin_settings' too. getGroupedOptionNames() calls
+        // filter() once per group in isolation, so each call needs the full picture
+        // of what's already claimed, independent of which single group it's
+        // currently resolving.
+        $active_theme_mods = self::resolveActiveThemeModsKeys($theme_slugs);
 
         $safe = [];
 
@@ -440,29 +504,72 @@ class OptionsWhitelist
                 continue;
             }
 
-            // Accept if matches a pattern (exact or prefix wildcard).
+            // Ordinary exact/prefix-wildcard groups (WordPress Settings, Widgets,
+            // Divi, User Roles, ...).
+            $matched = false;
             foreach ($patterns as $pattern) {
-                if ($pattern === '__theme_plugins_catchall__') {
-                    if (in_array($name, $active_theme_mods, true)) {
-                        $safe[] = $name;
-                        break;
-                    }
-                    $autoload = $autoload_map[$name] ?? '';
-                    // 'yes'/'no' is the value WordPress has used since forever (still what
-                    // most plugins write via add_option()); 'on'/'off'/'auto'/'auto-on'/
-                    // 'auto-off' are the more granular values WordPress 6.6+ introduced.
-                    // Both families must be checked to work regardless of the site's WP
-                    // version or whether a given plugin has adopted the newer API.
-                    if (in_array($autoload, ['yes', 'on', 'auto', 'auto-on'], true)
-                        && !self::isClaimedByCoreWidgetsOrDivi($name)) {
-                        $safe[] = $name;
-                        break;
-                    }
-                    continue;
-                }
                 if ($name === $pattern || strncmp($name, $pattern, strlen($pattern)) === 0) {
                     $safe[] = $name;
+                    $matched = true;
                     break;
+                }
+            }
+            if ($matched) {
+                continue;
+            }
+
+            // Claimed by wordpress_settings/widgets_menus/user_roles/divi's own
+            // pattern list even when THAT group isn't part of $groups for this call
+            // — getGroupedOptionNames() calls filter() once per group in isolation,
+            // so $patterns above only ever covers the group(s) actually requested.
+            // Without this check, a plugin whose source code merely *reads* a core/
+            // widgets/Divi option via get_option() (never actually owning it) would
+            // have it wrongly claimed by ownership-attribution below. Confirmed
+            // live: EventON reads blog_charset/permalink_structure/start_of_week for
+            // its own logic, and all three were wrongly attributed to plugin_settings.
+            if (self::isClaimedByCoreWidgetsOrDivi($name)) {
+                continue;
+            }
+
+            // theme_mods_{slug} — always "claimed" by the theme, whether or not
+            // 'theme_settings' was actually passed to THIS filter() call, so it
+            // never leaks into the 'plugin_settings' catch-all as an unrecognized
+            // autoloaded option.
+            if (in_array($name, $active_theme_mods, true)) {
+                if ($want_theme) {
+                    $safe[] = $name;
+                }
+                continue;
+            }
+
+            // Ownership-based attribution (PluginOptionScanner) — likewise always
+            // checked so a plugin- or theme-owned option is never miscounted as
+            // 'other', regardless of which single group this call is resolving.
+            $owner = PluginOptionScanner::findOwner($name, $owner_map);
+            if ($owner !== null) {
+                if ($owner['type'] === 'theme' && $want_theme) {
+                    $safe[] = $name;
+                } elseif ($owner['type'] === 'plugin' && $want_plugin) {
+                    $safe[] = $name;
+                }
+                continue;
+            }
+
+            // Nothing claimed this option — the autoload-driven fallback, only
+            // relevant when 'plugin_settings' was actually selected (this catch-all
+            // used to be the separate 'other_settings' group; see class docblock).
+            if ($want_plugin) {
+                $autoload = $autoload_map[$name] ?? '';
+                // 'yes'/'no' is the value WordPress has used since forever (still what
+                // most plugins write via add_option()); 'on'/'off'/'auto'/'auto-on'/
+                // 'auto-off' are the more granular values WordPress 6.6+ introduced.
+                // Both families must be checked to work regardless of the site's WP
+                // version or whether a given plugin has adopted the newer API.
+                // isClaimedByCoreWidgetsOrDivi() no longer needs checking here —
+                // the unconditional check earlier in this loop already excludes
+                // anything it would catch before execution ever reaches this block.
+                if (in_array($autoload, ['yes', 'on', 'auto', 'auto-on'], true)) {
+                    $safe[] = $name;
                 }
             }
         }

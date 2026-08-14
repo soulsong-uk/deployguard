@@ -44,6 +44,34 @@ class ImportCleanupHooks
     }
 
     /**
+     * Immediate (no age gate, unlike sweepOrphanedTables()'s 24h-old cron sweep)
+     * cleanup of deployguard_tmp_* / deployguard_bak_* tables — called by
+     * ExportManager right before a Full Backup builds its table list, so a
+     * lingering staging table from a crashed/abandoned import never sits around
+     * until the next hourly cron. Only acts when there is definitively no
+     * accept/rollback decision outstanding (deployguard_last_backup_timestamp
+     * empty) — if one exists, these tables may still be needed for that
+     * decision and must never be touched here, cron sweep or not.
+     */
+    public function sweepIfNoPendingRollback(): void
+    {
+        if (get_option('deployguard_last_backup_timestamp', '')) {
+            return;
+        }
+
+        global $wpdb;
+        $prefix = $wpdb->prefix;
+
+        foreach ([TableSwapper::TMP_PREFIX, TableSwapper::BACKUP_PREFIX] as $table_prefix) {
+            $like   = $wpdb->esc_like($prefix . $table_prefix) . '%';
+            $tables = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $like));
+            foreach ($tables as $table) {
+                $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
+            }
+        }
+    }
+
+    /**
      * If the currently-tracked pending backup is >24h old, auto-accept it
      * (per the decided behaviour: expiry commits, it does not revert).
      */

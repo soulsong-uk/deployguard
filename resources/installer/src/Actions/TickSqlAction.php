@@ -84,6 +84,31 @@ class TickSqlAction
             : $full_table;
         $dest_table  = $dest_prefix . $short_table;
 
+        // Rewrite table-prefix-embedded meta_key/option_name values — WordPress core
+        // stores a user's role/capability meta (and the site's own role definitions,
+        // in wp_options) under a key literally equal to {table_prefix}{suffix}, not a
+        // fixed literal string (see SqlImporter::PREFIXED_USERMETA_SUFFIXES/
+        // PREFIXED_OPTION_SUFFIXES in the main plugin for the full rationale and the
+        // WordPress core source references). Reuses the same value-token search/
+        // replace mechanism already used for URL rewriting below, since these are
+        // just string values within the row like any other — applied to the whole
+        // row rather than a specific column, safe here since these are specific
+        // compound literals (e.g. "wpsoul_capabilities") very unlikely to
+        // coincidentally appear elsewhere in the same usermeta/options row.
+        $prefixed_key_suffixes = [];
+        if ($src_prefix !== $dest_prefix && $src_prefix !== '') {
+            if ($short_table === 'usermeta') {
+                $prefixed_key_suffixes = ['capabilities', 'user_level', 'user-settings', 'user-settings-time'];
+            } elseif ($short_table === 'options') {
+                $prefixed_key_suffixes = ['user_roles'];
+            }
+        }
+        foreach ($prefixed_key_suffixes as $suffix) {
+            $search[]  = $src_prefix . $suffix;
+            $replace[] = $dest_prefix . $suffix;
+        }
+        $do_replace = !empty($search);
+
         // Extract SQL file from ZIP to tmp on first access
         $tmp_sql = $tmp_dir . DIRECTORY_SEPARATOR . rawurlencode($full_table) . '.sql';
         if (!file_exists($tmp_sql)) {
@@ -93,7 +118,11 @@ class TickSqlAction
             $stream = $zip->getStream($entry_name);
             if ($stream === false) {
                 $zip->close();
-                // Skip tables not found in ZIP
+                // Skip tables not found in ZIP — StartAction's own preflight should already
+                // have caught this before the restore even began; logged here too as
+                // defense in depth in case that check is ever bypassed (e.g. a hand-edited
+                // state file resuming a run).
+                error_log('[DeployGuard] Table SQL not found in package, skipping: ' . $entry_name);
                 $state['sql_index']  = $idx + 1;
                 $state['sql_offset'] = 0;
                 State::write($state);
@@ -143,7 +172,19 @@ class TickSqlAction
                 $stmt = SqlEscaping::remapPrefix($stmt, $src_prefix, $dest_prefix);
             }
 
-            if (stripos($stmt, 'CREATE TABLE') !== false) {
+            // Anchored to the START of the statement, not stripos()'s previous
+            // unanchored "anywhere in the string" match — an ordinary row's data
+            // (e.g. a cached RSS feed option) can innocuously contain the literal
+            // phrase "create table" (confirmed live: an Elegant Themes blog feed
+            // cached in wp_options mentioning "...post templates to create tables
+            // of contents..."). An unanchored match misidentified that INSERT row
+            // as a CREATE TABLE statement, dropped the just-populated live table,
+            // then tried to execute the INSERT's own text as CREATE TABLE SQL —
+            // leaving the table gone for every subsequent legitimate INSERT,
+            // surfacing as "Table '...' doesn't exist" partway through that
+            // table's import. Matches this file's own INSERT branch below, which
+            // was already correctly anchored the same way.
+            if (stripos($stmt, 'CREATE TABLE') === 0) {
                 $safe = '`' . mysqli_real_escape_string($conn, $dest_table) . '`';
                 mysqli_query($conn, "DROP TABLE IF EXISTS {$safe}");
                 mysqli_query($conn, $stmt);
@@ -195,6 +236,16 @@ class TickSqlAction
             $pfx       = $state['db_prefix'];
             $dest_esc  = mysqli_real_escape_string($conn_done, $state['dest_url'] ?? '');
 
+            // Guard against a package that silently skipped wp_options above (e.g. missing
+            // from the ZIP, see the getStream()===false branch) — without this check the
+            // UPDATE below throws an uncaught mysqli_sql_exception (PHP 8.1+ mysqli default
+            // error mode) that surfaces to the user as a bare "table doesn't exist" message
+            // with no indication the package itself was incomplete.
+            if (!$this->tableExists($conn_done, $pfx . 'options')) {
+                $conn_done->close();
+                throw new \Exception('The restored database is missing the wp_options table — this backup package is incomplete. Re-export from the source site and try again.');
+            }
+
             // Force siteurl and home to the destination URL
             $conn_done->query("UPDATE `{$pfx}options` SET option_value = '{$dest_esc}' WHERE option_name IN ('siteurl', 'home')");
             $conn_done->query("DELETE FROM `{$pfx}options` WHERE option_name = 'rewrite_rules'");
@@ -203,20 +254,24 @@ class TickSqlAction
             // GUIDs should reflect the permanent new home of the content for staging→live
             // and server-move migrations.  We run one REPLACE per search term so MySQL
             // can use the column index efficiently.
-            $guid_searches = [];
-            foreach (array_unique(array_filter([$state['source_url'] ?? '', $state['aux_source_url'] ?? ''])) as $src) {
-                $guid_searches[] = preg_replace('#^https?://#i', 'https://', $src);
-                $guid_searches[] = preg_replace('#^https?://#i', 'http://',  $src);
-            }
-            // Also normalise any http:// references to the dest domain when dest is https
-            $dst_http = preg_replace('#^https?://#i', 'http://', $state['dest_url'] ?? '');
-            if ($dst_http !== ($state['dest_url'] ?? '')) {
-                $guid_searches[] = $dst_http;
-            }
-            foreach (array_unique($guid_searches) as $search) {
-                if ($search === '' || $search === ($state['dest_url'] ?? '')) { continue; }
-                $s_esc = mysqli_real_escape_string($conn_done, $search);
-                $conn_done->query("UPDATE `{$pfx}posts` SET guid = REPLACE(guid, '{$s_esc}', '{$dest_esc}')");
+            // Not fatal if wp_posts is missing (unlike wp_options above) — skip quietly,
+            // same reasoning as the getStream()===false skip during table import itself.
+            if ($this->tableExists($conn_done, $pfx . 'posts')) {
+                $guid_searches = [];
+                foreach (array_unique(array_filter([$state['source_url'] ?? '', $state['aux_source_url'] ?? ''])) as $src) {
+                    $guid_searches[] = preg_replace('#^https?://#i', 'https://', $src);
+                    $guid_searches[] = preg_replace('#^https?://#i', 'http://',  $src);
+                }
+                // Also normalise any http:// references to the dest domain when dest is https
+                $dst_http = preg_replace('#^https?://#i', 'http://', $state['dest_url'] ?? '');
+                if ($dst_http !== ($state['dest_url'] ?? '')) {
+                    $guid_searches[] = $dst_http;
+                }
+                foreach (array_unique($guid_searches) as $search) {
+                    if ($search === '' || $search === ($state['dest_url'] ?? '')) { continue; }
+                    $s_esc = mysqli_real_escape_string($conn_done, $search);
+                    $conn_done->query("UPDATE `{$pfx}posts` SET guid = REPLACE(guid, '{$s_esc}', '{$dest_esc}')");
+                }
             }
 
 
@@ -289,6 +344,17 @@ class TickSqlAction
             );
 
             $state['phase'] = 'done';
+
+            // Lift maintenance mode now that the restore has actually finished —
+            // previously this only happened when the admin manually clicked "Delete
+            // Installer" on the wizard's final step (CleanupAction), which could be
+            // skipped or delayed indefinitely, leaving the site stuck showing
+            // WordPress's maintenance page with no code path ever fixing it.
+            // Maintenance::enable() is never called again after this tick stops
+            // polling, so this won't get silently re-enabled afterward.
+            if (!empty($state['maintenance_enabled'])) {
+                Maintenance::disable();
+            }
         }
         State::write($state);
 
@@ -299,6 +365,13 @@ class TickSqlAction
             'site_url'     => $done ? ($state['dest_url'] ?? '') : '',
             'nginx_config' => $done ? $this->nginxConfig($state['dest_url'] ?? '') : '',
         ];
+    }
+
+    private function tableExists(\mysqli $conn, string $table): bool
+    {
+        $safe   = mysqli_real_escape_string($conn, $table);
+        $result = $conn->query("SHOW TABLES LIKE '{$safe}'");
+        return $result instanceof \mysqli_result && $result->num_rows > 0;
     }
 
     /**

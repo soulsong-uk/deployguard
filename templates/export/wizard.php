@@ -15,8 +15,13 @@
  * resolveDiviTemplatePostTypes()/resolveAcfConfigPostTypes() whenever
  * "Divi Page Builder" / "SCF/ACF" is ticked, with no picker entry of their
  * own — same pattern Navigation Menus already uses.
+ *
+ * User-facing strings in this file are sourced from \DeployGuard\Strings —
+ * see that class for the single editable list of PHP-rendered copy.
  */
 defined('ABSPATH') || exit;
+
+use DeployGuard\Strings;
 
 $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
 
@@ -45,78 +50,108 @@ foreach ($types as $type) {
 }
 
 $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
+$deployguard_verbose_checked = !empty(((array) get_option('deployguard_export', []))['verbose']);
+
+// Short one-line description + a "?" tooltip carrying the fuller explanation —
+// used everywhere a settings group's description is shown (Step 4, Step 5, and
+// the Tracking Deploy panel) so the wizard doesn't read as a wall of paragraphs.
+// Pure CSS hover/focus reveal (see admin.css's .deployguard-tooltip-* rules).
+$deployguard_tooltip = function (string $full): string {
+    return '<span class="deployguard-tooltip-wrap">'
+        . '<span class="dashicons dashicons-editor-help deployguard-tooltip-icon" tabindex="0" aria-label="' . esc_attr(Strings::get('more_info')) . '"></span>'
+        . '<span class="deployguard-tooltip-text">' . esc_html($full) . '</span>'
+        . '</span>';
+};
 ?>
 
 <div class="wrap deployguard-wrap" id="deployguard-app">
 
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-        <h1><?php esc_html_e('DeployGuard — Export', 'deployguard'); ?></h1>
+        <h1><?php echo esc_html(Strings::get('export_heading')); ?></h1>
         <button id="deployguard-btn-toggle-wizard" class="button">
-            <?php esc_html_e('Step-by-step wizard', 'deployguard'); ?>
+            <?php echo esc_html(Strings::get('export_step_wizard_toggle')); ?>
         </button>
     </div>
 
     <div class="deployguard-export-layout">
 
-        <!-- ── Config panel ─────────────────────────────────────────── -->
-        <div class="deployguard-config-panel">
-
-            <!-- Mode selector -->
+        <!-- ── Mode selector card ───────────────────────────────────── -->
+        <div class="deployguard-card">
             <div class="deployguard-mode-toggle">
                 <label>
-                    <input type="radio" name="deployguard_mode" id="deployguard-mode-selective" value="selective" checked />
-                    <strong><?php esc_html_e('Selective Deploy', 'deployguard'); ?></strong>
-                    &mdash; <?php esc_html_e('Export specific content only. Users, orders and transients are left untouched.', 'deployguard'); ?>
+                    <input type="radio" name="deployguard_mode" id="deployguard-mode-selective" value="selective"<?php echo $deployguard_is_pro ? '' : ' checked'; ?> />
+                    <strong><?php echo esc_html(Strings::get('mode_selective_label')); ?></strong>
+                    &mdash; <?php echo esc_html(Strings::get('mode_selective_desc')); ?>
                 </label><br>
 
-                <p class="description" style="margin:10px 0 4px"><strong><?php esc_html_e('Restorable via the standalone installer:', 'deployguard'); ?></strong></p>
+                <p class="description" style="margin:10px 0 4px"><strong><?php echo esc_html(Strings::get('restorable_via_installer')); ?></strong></p>
                 <label>
                     <input type="radio" name="deployguard_mode" id="deployguard-mode-full" value="full_backup" />
-                    <strong><?php esc_html_e('Full Backup', 'deployguard'); ?></strong>
-                    &mdash; <?php esc_html_e('Export all database tables and wp-content files. Use as a safety net before a selective deploy.', 'deployguard'); ?>
+                    <strong><?php echo esc_html(Strings::get('mode_full_label')); ?></strong>
+                    &mdash; <?php echo esc_html(Strings::get('mode_full_desc')); ?>
                 </label><br>
                 <label>
                     <input type="radio" name="deployguard_mode" id="deployguard-mode-plugin" value="plugin_backup" />
-                    <strong><?php esc_html_e('Plugin Backup', 'deployguard'); ?></strong>
-                    &mdash; <?php esc_html_e('Back up specific Plugins before updating them.', 'deployguard'); ?>
+                    <strong><?php echo esc_html(Strings::get('mode_plugin_label')); ?></strong>
+                    &mdash; <?php echo esc_html(Strings::get('mode_plugin_desc')); ?>
                 </label><br>
                 <label>
                     <input type="radio" name="deployguard_mode" id="deployguard-mode-theme" value="theme_backup" />
-                    <strong><?php esc_html_e('Theme Backup', 'deployguard'); ?></strong>
-                    &mdash; <?php esc_html_e('Back up specific Themes before updating them.', 'deployguard'); ?>
+                    <strong><?php echo esc_html(Strings::get('mode_theme_label')); ?></strong>
+                    &mdash; <?php echo esc_html(Strings::get('mode_theme_desc')); ?>
                 </label>
             </div>
+        </div>
 
-            <hr>
+        <!-- ── Config panel ─────────────────────────────────────────── -->
+        <div class="deployguard-config-panel" style="margin-top:20px">
+
+            <!-- Updated by syncModePanels() in export-wizard.js to name whichever
+                 mode is currently selected above, so it's always clear which
+                 panel is being looked at — text is copied straight from the
+                 matching radio's own <strong> label, not a separate string. -->
+            <h2 id="deployguard-mode-heading"></h2>
 
             <!-- ══════════════════════════════════════════════════════
                  SELECTIVE OPTIONS — split into wizard step sections
                  In default mode all sections are visible (scrollable form).
                  In wizard mode only the active section is shown.
             ═══════════════════════════════════════════════════════════ -->
+
+
             <div id="deployguard-selective-opts">
 
+                <!-- Populated by export-wizard.js's renderChangesBanner() from
+                     window.deployguard.deploy_changes (DeployTracker) — what's
+                     changed since this content/settings was last exported, with
+                     a one-click "Select these" auto-fill. Stays visible across
+                     every step, not just Step 1. -->
+                <div id="deployguard-changes-banner"></div>
+
                 <!-- ── Step 1: Post Types ─────────────────────────── -->
-                <div class="deployguard-step-section" data-step="1">
+                <div class="deployguard-step-section deployguard-section" data-step="1">
                     <div class="deployguard-step-intro">
-                        <p class="deployguard-step-label"><?php esc_html_e('Step 1 of 6 — Content', 'deployguard'); ?></p>
-                        <h3 class="deployguard-step-question"><?php esc_html_e('What content would you like to export?', 'deployguard'); ?></h3>
-                        <p class="description"><?php esc_html_e('Select the types of content you want to move to your target site. Only published, draft, private and scheduled items are included — user accounts, orders and transients are never exported.', 'deployguard'); ?></p>
+                        <p class="deployguard-step-label"><?php echo esc_html(Strings::get('step1_label')); ?></p>
+                        <h3 class="deployguard-step-question"><?php echo esc_html(Strings::get('step1_question')); ?></h3>
+                        <p class="description"><?php echo esc_html(Strings::get('step1_desc')); ?></p>
                     </div>
 
-                    <p class="deployguard-option-section"><?php esc_html_e('Post Types', 'deployguard'); ?></p>
-                    <p class="description" style="margin-bottom:10px"><?php esc_html_e('Choose which content types to export.', 'deployguard'); ?></p>
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('post_types_heading')); ?></p>
+                    <p class="description" style="margin-bottom:10px"><?php echo esc_html(Strings::get('post_types_desc')); ?></p>
 
                     <?php foreach ($public_types as $type) : ?>
                         <label>
                             <input type="checkbox" class="deployguard-post-type" value="<?php echo esc_attr($type->name); ?>" />
                             <?php echo esc_html($type->label); ?>
-                        </label><br>
+                        </label>
+                        <?php if ($type->name === 'page') : ?>
+                        <?php endif; ?>
+                        <br>
                         <?php if ($type->name === 'page') : ?>
                         <?php endif; ?>
                     <?php endforeach;
                     if (!empty($builder_types)) : ?>
-                        <p class="description" style="margin:10px 0 4px"><?php esc_html_e('Page builder &amp; system content (not publicly visible on the front end):', 'deployguard'); ?></p>
+                        <p class="description" style="margin:10px 0 4px"><?php echo esc_html(Strings::get('builder_types_heading')); ?></p>
                         <?php foreach ($builder_types as $type) : ?>
                         <label>
                             <input type="checkbox" class="deployguard-post-type" value="<?php echo esc_attr($type->name); ?>" />
@@ -125,24 +160,24 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                     <?php endforeach; endif; ?>
 
                     <p class="deployguard-notice deployguard-notice-info" id="deployguard-selective-notice" style="margin-top:12px">
-                        <?php esc_html_e('Users, orders, memberships, and transients are never exported in selective mode.', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('selective_notice')); ?>
                     </p>
                 </div>
 
                 <!-- ── Step 2: Navigation ─────────────────────────── -->
-                <div class="deployguard-step-section" data-step="2">
+                <div class="deployguard-step-section deployguard-section" data-step="2">
                     <div class="deployguard-step-intro">
-                        <p class="deployguard-step-label"><?php esc_html_e('Step 2 of 6 — Navigation', 'deployguard'); ?></p>
-                        <h3 class="deployguard-step-question"><?php esc_html_e('Do you want to include navigation menus?', 'deployguard'); ?></h3>
-                        <p class="description"><?php esc_html_e('Navigation menus control your site\'s header, footer and sidebar links. Enable this if you\'ve added, removed or re-arranged any menus since the last deploy. This covers classic WordPress menus, block-based navigation, and menu location assignments.', 'deployguard'); ?></p>
+                        <p class="deployguard-step-label"><?php echo esc_html(Strings::get('step2_label')); ?></p>
+                        <h3 class="deployguard-step-question"><?php echo esc_html(Strings::get('step2_question')); ?></h3>
+                        <p class="description"><?php echo esc_html(Strings::get('step2_desc')); ?></p>
                     </div>
 
-                    <p class="deployguard-option-section"><?php esc_html_e('Navigation', 'deployguard'); ?></p>
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('navigation_heading')); ?></p>
                     <label>
                         <input type="checkbox" id="deployguard-include-menus" />
-                        <?php esc_html_e('Navigation Menus', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('navigation_menus_label')); ?>
                     </label>
-                    <p class="description" style="margin:4px 0 0 24px"><?php esc_html_e('Includes classic menus, block-based navigation and menu location assignments.', 'deployguard'); ?></p>
+                    <p class="description" style="margin:4px 0 0 24px"><?php echo esc_html(Strings::get('navigation_menus_desc')); ?></p>
                     <!-- Proactive "your menu(s) link to pages not currently selected" prompt —
                          populated by checkMenuPageCoverage() in export-wizard.js, live as the
                          user checks Navigation Menus / changes their page selection. Empty/
@@ -151,59 +186,59 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                 </div>
 
                 <!-- ── Step 3: Media ──────────────────────────────── -->
-                <div class="deployguard-step-section" data-step="3">
+                <div class="deployguard-step-section deployguard-section" data-step="3">
                     <div class="deployguard-step-intro">
-                        <p class="deployguard-step-label"><?php esc_html_e('Step 3 of 6 — Media', 'deployguard'); ?></p>
-                        <h3 class="deployguard-step-question"><?php esc_html_e('Do you want to include media files?', 'deployguard'); ?></h3>
-                        <p class="description"><?php esc_html_e('This covers images, PDFs and documents from your uploads folder, plus the database records for each file. If your posts use featured images or embedded photos that don\'t yet exist on the target site, enable this. You can export all uploads or only the files attached to the content you\'re exporting.', 'deployguard'); ?></p>
+                        <p class="deployguard-step-label"><?php echo esc_html(Strings::get('step3_label')); ?></p>
+                        <h3 class="deployguard-step-question"><?php echo esc_html(Strings::get('step3_question')); ?></h3>
+                        <p class="description"><?php echo esc_html(Strings::get('step3_desc')); ?></p>
                     </div>
 
-                    <p class="deployguard-option-section"><?php esc_html_e('Files — Media', 'deployguard'); ?></p>
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('media_heading')); ?></p>
                     <label>
                         <input type="checkbox" id="deployguard-include-media" />
-                        <strong><?php esc_html_e('Media Files', 'deployguard'); ?></strong>
+                        <strong><?php echo esc_html(Strings::get('media_files_label')); ?></strong>
                     </label>
-                    <p class="description" style="margin:2px 0 0 24px"><?php esc_html_e('Exports image and document files from your uploads folder and attachment database records.', 'deployguard'); ?></p>
+                    <p class="description" style="margin:2px 0 0 24px"><?php echo esc_html(Strings::get('media_files_desc')); ?></p>
                     <div id="deployguard-media-mode-wrap" style="display:none;margin:8px 0 4px 24px">
                         <label>
                             <input type="radio" name="deployguard_media_mode" value="all" checked />
-                            <?php esc_html_e('All uploads', 'deployguard'); ?>
+                            <?php echo esc_html(Strings::get('media_mode_all')); ?>
                         </label>
-                        <span class="description"> &mdash; <?php esc_html_e('Export everything in wp-content/uploads (can be large)', 'deployguard'); ?></span><br>
+                        <span class="description"> &mdash; <?php echo esc_html(Strings::get('media_mode_all_desc')); ?></span><br>
                         <label>
                             <input type="radio" name="deployguard_media_mode" value="related" />
-                            <?php esc_html_e('Files used by selected posts only', 'deployguard'); ?>
+                            <?php echo esc_html(Strings::get('media_mode_related')); ?>
                         </label>
-                        <span class="description"> &mdash; <?php esc_html_e('Only images and files attached to the posts you\'re exporting', 'deployguard'); ?></span>
+                        <span class="description"> &mdash; <?php echo esc_html(Strings::get('media_mode_related_desc')); ?></span>
                     </div>
                 </div>
 
                 <!-- ── Step 4: Theme & Plugin Files ──────────────── -->
-                <div class="deployguard-step-section" data-step="4">
+                <div class="deployguard-step-section deployguard-section" data-step="4">
                     <div class="deployguard-step-intro">
-                        <p class="deployguard-step-label"><?php esc_html_e('Step 4 of 6 — Theme & Plugin Files', 'deployguard'); ?></p>
-                        <h3 class="deployguard-step-question"><?php esc_html_e('Do you want to include theme or plugin files?', 'deployguard'); ?></h3>
-                        <p class="description"><?php esc_html_e('The file checkboxes below are only needed if you have directly edited theme or plugin PHP, CSS or template files on this server. Changes made through the WordPress Customiser or plugin settings screens are saved as database settings instead — use the Settings checkboxes alongside each one, independently of whether you also export files.', 'deployguard'); ?></p>
+                        <p class="deployguard-step-label"><?php echo esc_html(Strings::get('step4_label')); ?></p>
+                        <h3 class="deployguard-step-question"><?php echo esc_html(Strings::get('step4_question')); ?></h3>
+                        <p class="description"><?php echo esc_html(Strings::get('step4_desc')); ?></p>
                     </div>
 
-                    <p class="deployguard-option-section"><?php esc_html_e('Files — Theme &amp; Plugins', 'deployguard'); ?></p>
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('files_theme_plugin_heading')); ?></p>
                     <label>
                         <input type="checkbox" id="deployguard-include-themes" />
-                        <strong><?php esc_html_e('Theme Files', 'deployguard'); ?></strong>
+                        <strong><?php echo esc_html(Strings::get('theme_files_label')); ?></strong>
                     </label>
-                    <p class="description" style="margin:2px 0 8px 24px"><?php esc_html_e('PHP, CSS and template files for whichever installed themes you select below. Only needed if you\'ve edited theme files directly — not just the Customiser.', 'deployguard'); ?></p>
+                    <p class="description" style="margin:2px 0 8px 24px"><?php echo esc_html(Strings::get('theme_files_desc')); ?></p>
 
 
                     <label>
                         <input type="checkbox" id="deployguard-include-plugins" />
-                        <strong><?php esc_html_e('Plugin Files', 'deployguard'); ?></strong>
+                        <strong><?php echo esc_html(Strings::get('plugin_files_label')); ?></strong>
                     </label>
-                    <p class="description" style="margin:2px 0 8px 24px"><?php esc_html_e('All plugin directories. Only needed if you\'ve manually modified plugin files on this server.', 'deployguard'); ?></p>
+                    <p class="description" style="margin:2px 0 8px 24px"><?php echo esc_html(Strings::get('plugin_files_desc')); ?></p>
 
                     <label>
-                        <input type="checkbox" class="deployguard-option-group" value="theme_plugins" />
-                        <strong><?php esc_html_e('Theme & Plugin Settings', 'deployguard'); ?></strong>
-                        <span class="description deployguard-group-count" data-group="theme_plugins"></span>
+                        <input type="checkbox" class="deployguard-option-group" value="theme_settings" />
+                        <strong><?php echo esc_html(Strings::get('theme_settings_label')); ?></strong>
+                        <span class="description deployguard-group-count" data-group="theme_settings"></span>
                     </label>
                     <?php
                     // OptionsWhitelist::getGroups() appends a sentence to this description
@@ -214,23 +249,36 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                     // level, not in OptionsWhitelist itself, since that class's Divi
                     // detection is also used for real export filtering and must stay
                     // accurate regardless of build tier — this only affects displayed text.
-                    $deployguard_theme_plugins_desc = str_replace(
-                        " Divi's theme, Customiser and Custom CSS settings are excluded from this group — tick the separate Divi group below to export those.",
+                    $deployguard_theme_settings_desc = $option_groups['theme_settings']['description'];
+                    $deployguard_theme_settings_desc = str_replace(
+                        " Divi's own settings (theme options, Customiser, Custom CSS) aren't included here — tick the separate Divi group for those.",
                         '',
-                        $option_groups['theme_plugins']['description']
+                        $deployguard_theme_settings_desc
                     );
                     ?>
-                    <p class="description" style="margin:2px 0 0 24px"><?php echo esc_html($deployguard_theme_plugins_desc); ?></p>
-                    <p class="description" style="margin:2px 0 0 24px"><?php esc_html_e('For block themes, this includes Site Editor color/typography/spacing style customizations. Custom fonts uploaded via the Site Editor\'s Font Library are not included.', 'deployguard'); ?></p>
+                    <p class="description" style="margin:2px 0 8px 24px">
+                        <?php echo esc_html($option_groups['theme_settings']['short_description']); ?>
+                        <?php echo $deployguard_tooltip($deployguard_theme_settings_desc); ?>
+                    </p>
+
+                    <label>
+                        <input type="checkbox" class="deployguard-option-group" value="plugin_settings" />
+                        <strong><?php echo esc_html(Strings::get('plugin_settings_label')); ?></strong>
+                        <span class="description deployguard-group-count" data-group="plugin_settings"></span>
+                    </label>
+                    <p class="description" style="margin:2px 0 8px 24px">
+                        <?php echo esc_html($option_groups['plugin_settings']['short_description']); ?>
+                        <?php echo $deployguard_tooltip($option_groups['plugin_settings']['description']); ?>
+                    </p>
                 </div>
 
 
                 <!-- ── Step 6 / Review ────────────────────────────── -->
-                <div class="deployguard-step-section" data-step="review">
+                <div class="deployguard-step-section deployguard-section" data-step="review">
                     <div class="deployguard-step-intro">
-                        <p class="deployguard-step-label"><?php esc_html_e('Step 6 of 6 — Review', 'deployguard'); ?></p>
-                        <h3 class="deployguard-step-question"><?php esc_html_e('Here\'s your export — ready to scan?', 'deployguard'); ?></h3>
-                        <p class="description"><?php esc_html_e('Check the summary of your selections below. Give your package a name, then click Scan to verify exactly what will be included before the archive is built.', 'deployguard'); ?></p>
+                        <p class="deployguard-step-label"><?php echo esc_html(Strings::get('step6_label')); ?></p>
+                        <h3 class="deployguard-step-question"><?php echo esc_html(Strings::get('step6_question')); ?></h3>
+                        <p class="description"><?php echo esc_html(Strings::get('step6_desc')); ?></p>
                     </div>
 
                     <!-- Summary rendered by JS in wizard mode -->
@@ -239,22 +287,22 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                     <hr class="deployguard-wizard-only">
 
                     <p>
-                        <label for="deployguard-package-name"><strong><?php esc_html_e('Package Name', 'deployguard'); ?></strong></label><br>
-                        <input type="text" id="deployguard-package-name" class="regular-text" placeholder="my-site-content" style="margin-top:4px" />
-                        <span id="deployguard-package-name-hint" class="description" style="display:none;margin-left:8px"><?php esc_html_e('Auto-generated from your selections — you can edit it.', 'deployguard'); ?></span>
+                        <label for="deployguard-package-name"><strong><?php echo esc_html(Strings::get('package_name_label')); ?></strong></label><br>
+                        <input type="text" id="deployguard-package-name" class="regular-text" placeholder="my-site-content" style="margin-top:4px" autocomplete="off" />
+                        <span id="deployguard-package-name-hint" class="description" style="display:none;margin-left:8px"><?php echo esc_html(Strings::get('package_name_hint')); ?></span>
                     </p>
                     <p>
                         <button id="deployguard-btn-scan" class="button button-primary deployguard-scan-btn">
-                            <?php esc_html_e('Scan &rarr;', 'deployguard'); ?>
+                            <?php echo esc_html(Strings::get('scan_button')); ?>
                         </button>
                     </p>
                 </div>
 
                 <!-- ── Ext filter (selective mode, default view only) ── -->
                 <div id="deployguard-ext-filter">
-                    <p class="deployguard-option-section"><?php esc_html_e('Exclude File Extensions', 'deployguard'); ?></p>
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('exclude_file_extensions')); ?></p>
                     <p class="description" style="margin-bottom:10px">
-                        <?php esc_html_e('Files with these extensions will be skipped. Pre-selected extensions are often large backup archives created by plugins.', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('ext_filter_desc')); ?>
                     </p>
                     <fieldset>
                         <?php foreach ($ext_options as $ext => $label) :
@@ -266,7 +314,7 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                         <?php endforeach; ?>
                     </fieldset>
                     <p style="margin-top:8px">
-                        <label><?php esc_html_e('Additional extensions (comma-separated, e.g.', 'deployguard'); ?> <code>mp4, iso</code>):</label><br>
+                        <label><?php echo esc_html(Strings::get('additional_ext_label')); ?> <code>mp4, iso</code>):</label><br>
                         <input type="text" id="deployguard-custom-ext" class="regular-text" placeholder="mp4, iso, dmg" />
                     </p>
                 </div>
@@ -276,13 +324,13 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
                     <div id="deployguard-step-dots" class="deployguard-step-dots"></div>
                     <div style="display:flex;gap:8px;align-items:center">
                         <button type="button" id="deployguard-wizard-prev" class="button" style="display:none">
-                            &larr; <?php esc_html_e('Back', 'deployguard'); ?>
+                            &larr; <?php echo esc_html(Strings::get('wizard_back')); ?>
                         </button>
                         <button type="button" id="deployguard-wizard-next" class="button button-primary">
-                            <?php esc_html_e('Next', 'deployguard'); ?> &rarr;
+                            <?php echo esc_html(Strings::get('wizard_next')); ?> &rarr;
                         </button>
                         <button type="button" id="deployguard-wizard-scan" class="button button-primary" style="display:none">
-                            <?php esc_html_e('Scan', 'deployguard'); ?> &rarr;
+                            <?php echo esc_html(Strings::get('scan_button_plain')); ?> &rarr;
                         </button>
                     </div>
                 </div>
@@ -292,119 +340,117 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
 
             <!-- ── Plugin backup options ──────────────────────────── -->
             <div id="deployguard-plugin-opts" style="display:none">
-                <table class="form-table">
-                    <tr>
-                        <th><?php esc_html_e('Package Name', 'deployguard'); ?></th>
-                        <td><input type="text" id="deployguard-package-name-plugin" class="regular-text" placeholder="plugin-backup" /></td>
-                    </tr>
-                </table>
                 <div class="notice notice-info inline">
-                    <p><?php esc_html_e('Click Scan to load your installed plugins. You can then select which ones to back up — including filtering to only those with available updates.', 'deployguard'); ?></p>
+                    <p><?php echo esc_html(Strings::get('plugin_backup_notice')); ?></p>
                 </div>
+
+                <div class="deployguard-section">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-plugin" class="regular-text" placeholder="plugin-backup" autocomplete="off" />
+                </div>
+
                 <p>
                     <button id="deployguard-btn-scan-plugin" class="button button-primary deployguard-scan-btn">
-                        <?php esc_html_e('Scan &rarr;', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('scan_button')); ?>
                     </button>
                 </p>
             </div>
 
             <!-- ── Theme backup options ───────────────────────────── -->
             <div id="deployguard-theme-backup-opts" style="display:none">
-                <table class="form-table">
-                    <tr>
-                        <th><?php esc_html_e('Package Name', 'deployguard'); ?></th>
-                        <td><input type="text" id="deployguard-package-name-theme" class="regular-text" placeholder="theme-backup" /></td>
-                    </tr>
-                </table>
 
+
+                <div class="deployguard-section">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-theme" class="regular-text" placeholder="theme-backup" autocomplete="off" />
+                </div>
 
                 <div class="notice notice-warning inline">
-                    <p><?php esc_html_e('Only the selected theme directories are backed up. The database is not included — use Full Backup or Selective Deploy for that.', 'deployguard'); ?></p>
+                    <p><?php echo esc_html(Strings::get('theme_backup_warning')); ?></p>
                 </div>
                 <p>
                     <button id="deployguard-btn-scan-theme" class="button button-primary deployguard-scan-btn">
-                        <?php esc_html_e('Scan &rarr;', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('scan_button')); ?>
                     </button>
                 </p>
             </div>
 
             <!-- ── Full backup options ────────────────────────────── -->
             <div id="deployguard-full-opts" style="display:none">
-                <table class="form-table">
-                    <tr>
-                        <th><?php esc_html_e('Package Name', 'deployguard'); ?></th>
-                        <td><input type="text" id="deployguard-package-name-full" class="regular-text" placeholder="full-backup" /></td>
-                    </tr>
-                    <tr>
-                        <th><?php esc_html_e('Database Only', 'deployguard'); ?></th>
-                        <td>
-                            <label>
-                                <input type="checkbox" id="deployguard-database-only" />
-                                <?php esc_html_e('Export the database only — no wp-content or WordPress core files. The options below do not apply and are hidden while this is checked.', 'deployguard'); ?>
-                            </label>
-                        </td>
-                    </tr>
-                    <tr class="deployguard-full-file-row">
-                        <th><?php esc_html_e('Include WordPress Core Files', 'deployguard'); ?></th>
-                        <td>
-                            <label>
-                                <input type="checkbox" id="deployguard-include-core" />
-                                <?php esc_html_e('Include WordPress core files (wp-admin/wp-includes — large; the latest WordPress is installed if not included). Other content at your WordPress root is always included regardless of this checkbox — exclude specific folders below.', 'deployguard'); ?>
-                            </label>
-                        </td>
-                    </tr>
-                    <tr class="deployguard-full-file-row">
-                        <th><?php esc_html_e('Exclude Folders', 'deployguard'); ?></th>
-                        <td>
-                            <p id="deployguard-folder-loading" class="description" style="display:none">
-                                <?php esc_html_e('Scanning folders…', 'deployguard'); ?>
-                            </p>
-                            <div id="deployguard-folder-grid-content" style="display:none"></div>
-                            <div id="deployguard-exclude-folders-list" style="margin-top:8px"></div>
-                            <button type="button" id="deployguard-add-folder" class="button button-small" style="margin-top:4px">
-                                <?php esc_html_e('+ Add custom path', 'deployguard'); ?>
-                            </button>
-                            <p class="description">
-                                <?php esc_html_e('Check folders above to exclude them. Use "Add custom path" for deeper paths like', 'deployguard'); ?>
-                                <code>uploads/client-files</code>.
-                                <?php esc_html_e('Saved automatically.', 'deployguard'); ?>
-                            </p>
 
-                            <!-- WordPress-root-level folders live one level up from wp-content, so this
-                                 is kept visually separate, below the wp-content picker and custom-path
-                                 adder above. -->
-                            <div id="deployguard-folder-grid-root" style="display:none;margin-top:14px"></div>
-                        </td>
-                    </tr>
-                    <tr class="deployguard-full-file-row">
-                        <th><?php esc_html_e('Exclude File Extensions', 'deployguard'); ?></th>
-                        <td>
-                            <fieldset>
-                                <?php foreach ($ext_options as $ext => $label) :
-                                    $checked = in_array($ext, $default_excluded, true) ? ' checked' : ''; ?>
-                                    <label style="display:inline-block;min-width:260px;margin:3px 0">
-                                        <input type="checkbox" class="deployguard-exclude-ext" value="<?php echo esc_attr($ext); ?>"<?php echo esc_attr($checked); ?> />
-                                        <?php echo esc_html($label); ?>
-                                    </label>
-                                <?php endforeach; ?>
-                            </fieldset>
-                            <p style="margin-top:8px">
-                                <label><?php esc_html_e('Additional extensions (comma-separated):', 'deployguard'); ?></label><br>
-                                <input type="text" id="deployguard-custom-ext-full" class="regular-text" placeholder="mp4, iso, dmg" />
-                            </p>
-                        </td>
-                    </tr>
-                </table>
+                <div class="deployguard-section">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('database_only_label')); ?></p>
+                    <label>
+                        <input type="checkbox" id="deployguard-database-only" />
+                        <?php echo esc_html(Strings::get('database_only_desc')); ?>
+                    </label>
+                </div>
+
+                <div class="deployguard-section deployguard-full-file-row">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_core_label')); ?></p>
+                    <label>
+                        <input type="checkbox" id="deployguard-include-core" />
+                        <?php echo esc_html(Strings::get('include_core_desc')); ?>
+                    </label>
+                </div>
+
+                <div class="deployguard-section deployguard-full-file-row">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('exclude_folders_label')); ?></p>
+                    <p id="deployguard-folder-loading" class="description" style="display:none">
+                        <?php echo esc_html(Strings::get('scanning_folders')); ?>
+                    </p>
+                    <div id="deployguard-folder-grid-content" style="display:none"></div>
+                    <div id="deployguard-exclude-folders-list" style="margin-top:8px"></div>
+                    <button type="button" id="deployguard-add-folder" class="button button-small" style="margin-top:4px">
+                        <?php echo esc_html(Strings::get('add_custom_path')); ?>
+                    </button>
+                    <p class="description">
+                        <?php echo esc_html(Strings::get('exclude_folders_desc')); ?>
+                        <code>uploads/client-files</code>.
+                        <?php echo esc_html(Strings::get('saved_automatically')); ?>
+                    </p>
+
+                    <!-- WordPress-root-level folders live one level up from wp-content, so this
+                         is kept visually separate, below the wp-content picker and custom-path
+                         adder above. -->
+                    <div id="deployguard-folder-grid-root" style="display:none;margin-top:14px"></div>
+                </div>
+
+                <div class="deployguard-section deployguard-full-file-row">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('exclude_file_extensions')); ?></p>
+                    <fieldset>
+                        <?php foreach ($ext_options as $ext => $label) :
+                            $checked = in_array($ext, $default_excluded, true) ? ' checked' : ''; ?>
+                            <label style="display:inline-block;min-width:260px;margin:3px 0">
+                                <input type="checkbox" class="deployguard-exclude-ext" value="<?php echo esc_attr($ext); ?>"<?php echo esc_attr($checked); ?> />
+                                <?php echo esc_html($label); ?>
+                            </label>
+                        <?php endforeach; ?>
+                    </fieldset>
+                    <p style="margin-top:8px">
+                        <label><?php echo esc_html(Strings::get('additional_ext_label_full')); ?></label><br>
+                        <input type="text" id="deployguard-custom-ext-full" class="regular-text" placeholder="mp4, iso, dmg" />
+                    </p>
+                </div>
+
+                <!-- Package Name deliberately last — it's the one field that
+                     always applies regardless of Database Only, so it reads
+                     naturally as "the final step" once everything else about
+                     what's included has been decided above. -->
+                <div class="deployguard-section">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-full" class="regular-text" placeholder="full-backup" autocomplete="off" />
+                </div>
 
                 <div class="notice notice-warning inline" id="deployguard-full-warning-files">
-                    <p><?php esc_html_e('Full backup includes ALL database tables (including users, orders, and memberships) and all wp-content files. Do not use this for routine content deploys.', 'deployguard'); ?></p>
+                    <p><?php echo esc_html(Strings::get('full_warning_files')); ?></p>
                 </div>
                 <div class="notice notice-warning inline" id="deployguard-full-warning-db-only" style="display:none">
-                    <p><?php esc_html_e('Full backup (Database Only) includes ALL database tables, including users, orders, and memberships. No files are included. Do not use this for routine content deploys.', 'deployguard'); ?></p>
+                    <p><?php echo esc_html(Strings::get('full_warning_db_only')); ?></p>
                 </div>
                 <p>
                     <button id="deployguard-btn-scan-full" class="button button-primary deployguard-scan-btn">
-                        <?php esc_html_e('Scan &rarr;', 'deployguard'); ?>
+                        <?php echo esc_html(Strings::get('scan_button')); ?>
                     </button>
                 </p>
             </div>
@@ -414,33 +460,39 @@ $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
 
         <!-- ── Results panel ────────────────────────────────────────── -->
         <div class="deployguard-results-panel" id="deployguard-results-panel" style="display:none">
-            <p class="deployguard-panel-title"><?php esc_html_e('What will be exported', 'deployguard'); ?></p>
+            <p class="deployguard-panel-title"><?php echo esc_html(Strings::get('results_panel_title')); ?></p>
             <div id="deployguard-scan-results"></div>
             <div class="deployguard-results-actions">
                 <button id="deployguard-btn-back-results" class="button">
-                    &larr; <?php esc_html_e('Back to Options', 'deployguard'); ?>
+                    &larr; <?php echo esc_html(Strings::get('back_to_options')); ?>
                 </button>
                 <button id="deployguard-btn-build" class="button button-primary">
-                    <?php esc_html_e('Build Package &rarr;', 'deployguard'); ?>
+                    <?php echo esc_html(Strings::get('build_package_button')); ?>
                 </button>
             </div>
         </div>
 
         <!-- ── Progress panel ───────────────────────────────────────── -->
         <div class="deployguard-progress-panel" id="deployguard-progress-panel" style="display:none">
-            <p class="deployguard-panel-title"><?php esc_html_e('Building package…', 'deployguard'); ?></p>
+            <p class="deployguard-panel-title"><?php echo esc_html(Strings::get('building_package_title')); ?></p>
             <div class="deployguard-progress-wrap">
                 <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
                 <p id="deployguard-progress-label">0%</p>
             </div>
+            <p id="deployguard-verbose-toggle-wrap" style="margin:6px 0">
+                <label>
+                    <input type="checkbox" id="deployguard-verbose-toggle" <?php checked($deployguard_verbose_checked); ?> />
+                    <?php echo esc_html(Strings::get('show_detailed_log')); ?>
+                </label>
+            </p>
             <div id="deployguard-build-log" class="deployguard-log"></div>
             <div id="deployguard-download-wrap" style="display:none">
-                <h3><?php esc_html_e('Package Ready!', 'deployguard'); ?></h3>
+                <h3><?php echo esc_html(Strings::get('package_ready_heading')); ?></h3>
                 <a id="deployguard-download-link" class="button button-primary" href="#" download>
-                    <?php esc_html_e('Download Package', 'deployguard'); ?>
+                    <?php echo esc_html(Strings::get('download_package_button')); ?>
                 </a>
                 <a id="deployguard-installer-link" class="button" href="#" style="display:none;margin-left:8px">
-                    <?php esc_html_e('Download Installer', 'deployguard'); ?>
+                    <?php echo esc_html(Strings::get('download_installer_button')); ?>
                 </a>
             </div>
         </div>

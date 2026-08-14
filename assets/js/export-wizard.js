@@ -14,6 +14,8 @@
 (function () {
     'use strict';
 
+    var S = window.DeployGuardStrings.exportWizard;
+
     var jobId            = null;
     var pollInterval     = null;
     var jobActive        = false;
@@ -31,17 +33,17 @@
     var deployguardIsPro = !!(window.deployguard && deployguard.is_pro);
 
     var WIZARD_STEPS = [
-        { id: '1',      label: 'Content' },
-        { id: '2',      label: 'Navigation' },
-        { id: '3',      label: 'Media' },
-        { id: '4',      label: 'Files' },
-        { id: 'review', label: 'Review' },
+        { id: '1',      label: S.wizardStepLabels.content },
+        { id: '2',      label: S.wizardStepLabels.navigation },
+        { id: '3',      label: S.wizardStepLabels.media },
+        { id: '4',      label: S.wizardStepLabels.files },
+        { id: 'review', label: S.wizardStepLabels.review },
     ];
 
     window.addEventListener('beforeunload', function (e) {
         if (!jobActive) { return; }
         e.preventDefault();
-        e.returnValue = 'A backup is still running. Leaving now will interrupt it.';
+        e.returnValue = S.beforeUnloadWarning;
     });
 
     // ---- AJAX ----
@@ -64,9 +66,9 @@
             .then(function (r) { return r.json(); })
             .then(function (resp) {
                 if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || 'Unknown error'); }
+                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
             })
-            .catch(function (e) { onError(e.message || 'Network error'); });
+            .catch(function (e) { onError(e.message || S.errorNetwork); });
     }
 
     // ---- Error banner ----
@@ -87,9 +89,10 @@
         return el ? el.value : 'selective';
     }
 
-    function isFullBackup()   { return getMode() === 'full_backup'; }
-    function isPluginBackup() { return getMode() === 'plugin_backup'; }
-    function isThemeBackup()  { return getMode() === 'theme_backup'; }
+    function isFullBackup()      { return getMode() === 'full_backup'; }
+    function isPluginBackup()    { return getMode() === 'plugin_backup'; }
+    function isThemeBackup()     { return getMode() === 'theme_backup'; }
+    function isTrackingDeploy()  { return getMode() === 'tracking'; }
 
     // ---- Panel layout (config → results → progress) ----
 
@@ -118,14 +121,14 @@
     function enterWizardMode() {
         wizardMode = true;
         document.getElementById('deployguard-app').classList.add('deployguard-wizard');
-        document.getElementById('deployguard-btn-toggle-wizard').textContent = 'Single-page view';
+        document.getElementById('deployguard-btn-toggle-wizard').textContent = S.singlePageViewButton;
         goToWizardStep(0);
     }
 
     function exitWizardMode() {
         wizardMode = false;
         document.getElementById('deployguard-app').classList.remove('deployguard-wizard');
-        document.getElementById('deployguard-btn-toggle-wizard').textContent = 'Step-by-step wizard';
+        document.getElementById('deployguard-btn-toggle-wizard').textContent = S.stepByStepWizardButton;
         // Show all step sections again for single-page view
         document.querySelectorAll('.deployguard-step-section').forEach(function (s) {
             s.classList.remove('deployguard-active');
@@ -190,8 +193,8 @@
                 + '</tr>';
         }
         function yes(text) { return '<span style="color:#1d2327">&#10003; ' + escHtml(text) + '</span>'; }
-        function no()      { return '<span style="color:#a7aaad"><em>Not included</em></span>'; }
-        function none()    { return '<span style="color:#d63638"><em>None selected</em></span>'; }
+        function no()      { return '<span style="color:#a7aaad"><em>' + S.notIncluded + '</em></span>'; }
+        function none()    { return '<span style="color:#d63638"><em>' + S.noneSelected + '</em></span>'; }
 
         var html = '<table style="width:100%;border-collapse:collapse;border-top:1px solid #e8e8e8">';
 
@@ -226,27 +229,27 @@
                             pageNames.push(strong ? strong.textContent.trim() : p.value);
                         });
                         if (pageNames.length && pageNames.length < totalPageCount) {
-                            name = 'Pages (' + pageNames.join(', ') + ')';
+                            name = S.pagesWithNames(pageNames.join(', '));
                         }
                     }
                 }
                 return name;
             });
-            html += row('Content', yes(typeNames.join(', ')));
+            html += row(S.labelContent, yes(typeNames.join(', ')));
         } else {
-            html += row('Content', none());
+            html += row(S.labelContent, none());
         }
 
         // Navigation
-        html += row('Navigation', document.getElementById('deployguard-include-menus').checked ? yes('Navigation menus') : no());
+        html += row(S.labelNavigation, document.getElementById('deployguard-include-menus').checked ? yes(S.navigationMenusValue) : no());
 
         // Media
         var mediaChecked = document.getElementById('deployguard-include-media').checked;
         if (mediaChecked) {
             var mediaMode = (document.querySelector('input[name="deployguard_media_mode"]:checked') || {}).value || 'all';
-            html += row('Media', yes(mediaMode === 'all' ? 'All uploads' : 'Files for selected posts only'));
+            html += row(S.labelMedia, yes(mediaMode === 'all' ? S.allUploads : S.filesForSelectedPostsOnly));
         } else {
-            html += row('Media', no());
+            html += row(S.labelMedia, no());
         }
 
         // Files
@@ -268,13 +271,13 @@
                     var strong = tr ? tr.querySelector('strong') : null;
                     return strong ? strong.textContent.trim() : el.value;
                 });
-                filesArr.push(themeNames.length ? 'Theme files (' + themeNames.join(', ') + ')' : 'Theme files (none selected)');
+                filesArr.push(themeNames.length ? S.themeFilesWithNames(themeNames.join(', ')) : S.themeFilesNoneSelected);
             } else {
-                filesArr.push('Theme files (all themes)');
+                filesArr.push(S.themeFilesAllThemes);
             }
         }
-        if (pluginsChecked) { filesArr.push('Plugin files'); }
-        html += row('Files', filesArr.length ? yes(filesArr.join(', ')) : no());
+        if (pluginsChecked) { filesArr.push(S.pluginFilesValue); }
+        html += row(S.labelFiles, filesArr.length ? yes(filesArr.join(', ')) : no());
 
         // Settings
         var optEls = Array.from(document.querySelectorAll('.deployguard-option-group:checked'));
@@ -284,17 +287,17 @@
                 var strong = container ? container.querySelector('strong') : null;
                 return strong ? strong.textContent.trim() : el.value;
             });
-            html += row('Settings', yes(groupNames.join(', ')));
+            html += row(S.labelSettings, yes(groupNames.join(', ')));
         } else {
-            html += row('Settings', no());
+            html += row(S.labelSettings, no());
         }
 
         // Excluded Extensions — reused from gatherExcludeExtensions() (also used at
         // submission time) so this can never disagree with what's actually sent.
         var excludedExts = gatherExcludeExtensions();
-        html += row('Excluded Extensions', excludedExts.length
+        html += row(S.labelExcludedExtensions, excludedExts.length
             ? yes(excludedExts.map(function (e) { return '.' + e; }).join(', '))
-            : '<span style="color:#a7aaad"><em>None</em></span>');
+            : '<span style="color:#a7aaad"><em>' + S.none + '</em></span>');
 
         html += '</table>';
 
@@ -314,7 +317,7 @@
         var html = renderSelectiveSummary();
         if (!selectiveHasAnySelection()) {
             html += '<div class="notice notice-warning inline" style="margin-top:12px">'
-                  + '<p>Please go back and select at least one item to export.</p></div>';
+                  + '<p>' + S.selectAtLeastOneToExport + '</p></div>';
         }
         document.getElementById('deployguard-wizard-summary').innerHTML = html;
     }
@@ -323,6 +326,25 @@
     document.getElementById('deployguard-btn-toggle-wizard').addEventListener('click', function () {
         if (wizardMode) { exitWizardMode(); } else { enterWizardMode(); }
     });
+
+    // Quick-access Verbose Logging toggle (see SettingsAdmin::ajaxToggleVerbose())
+    // — writes the same option the Settings screen's Misc tab does, live: every
+    // export/import tick already re-reads it fresh, so this takes effect
+    // immediately for anything currently running, on any page. Reverts the
+    // checkbox on failure so it never shows a state that wasn't actually saved.
+    var verboseToggle = document.getElementById('deployguard-verbose-toggle');
+    if (verboseToggle) {
+        verboseToggle.addEventListener('change', function () {
+            var checkbox = this;
+            var enabled  = checkbox.checked;
+            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '' }, function () {
+                // no-op on success — checkbox already reflects the new state
+            }, function (err) {
+                checkbox.checked = !enabled;
+                showError(S.verboseToggleFailedError(err));
+            });
+        });
+    }
 
     // Wizard Prev / Next
     document.getElementById('deployguard-wizard-prev').addEventListener('click', function () {
@@ -363,15 +385,40 @@
     });
 
     // ── Page picker show/hide ─────────────────────────────────────────
+    //
+    // The picker itself stays collapsed by default even once Pages is ticked —
+    // it only opens via the "Select specific pages…" toggle button next to the
+    // checkbox, rather than unconditionally dropping a big table into the step
+    // the moment Pages is checked. The toggle button itself is only shown while
+    // Pages is checked (picking specific pages makes no sense otherwise), and
+    // unchecking Pages collapses the picker back down.
 
     var deployguardPageTypeCheckbox = document.querySelector('.deployguard-post-type[value="page"]');
+    var deployguardTogglePagePicker = document.getElementById('deployguard-toggle-page-picker');
+
+    function deployguardSetPagePickerOpen(open) {
+        // Null-checked: neither element exists at all in the wporg build (their
+        // whole DG_UPSELL blocks are stripped), so this must stay a no-op there
+        // rather than throw on a missing element.
+        var picker = document.getElementById('deployguard-page-picker');
+        if (picker) { picker.style.display = open ? '' : 'none'; }
+        if (deployguardTogglePagePicker) {
+            deployguardTogglePagePicker.textContent = open ? S.hideSpecificPages : S.selectSpecificPages;
+        }
+    }
+
     if (deployguardPageTypeCheckbox) {
         deployguardPageTypeCheckbox.addEventListener('change', function () {
-            // Null-checked: #deployguard-page-picker doesn't exist at all in the
-            // wporg build (its whole DG_UPSELL block is stripped), so this must
-            // stay a no-op there rather than throw on a missing element.
+            if (deployguardTogglePagePicker) { deployguardTogglePagePicker.style.display = this.checked ? '' : 'none'; }
+            if (!this.checked) { deployguardSetPagePickerOpen(false); }
+        });
+    }
+
+    if (deployguardTogglePagePicker) {
+        deployguardTogglePagePicker.addEventListener('click', function () {
             var picker = document.getElementById('deployguard-page-picker');
-            if (picker) { picker.style.display = this.checked ? '' : 'none'; }
+            var isOpen = !!picker && picker.style.display !== 'none';
+            deployguardSetPagePickerOpen(!isOpen);
         });
     }
 
@@ -502,6 +549,10 @@
                 // add only the referenced pages below.
                 document.querySelectorAll('.deployguard-page-id').forEach(function (cb) { cb.checked = false; });
             }
+            // Force the picker open (it stays collapsed by default even once Pages is
+            // checked) so the user can actually see which pages this button just ticked,
+            // rather than the change happening invisibly behind a collapsed toggle.
+            deployguardSetPagePickerOpen(true);
             missing.forEach(function (p) {
                 document.querySelectorAll('.deployguard-page-id[value="' + p.id + '"]').forEach(function (cb) {
                     cb.checked = true;
@@ -537,31 +588,503 @@
         });
     }
 
+    // ── Changes banner ("what's changed since last deploy") ────────────
+    // See DeployTracker (PHP) for what computes window.deployguard.deploy_changes
+    // and what advances it (a successful Selective Deploy export, automatically —
+    // no separate confirmation step). This section only reads that data and
+    // offers a one-click auto-fill; it never writes to the tracker itself.
+
+    // Settings-group label/short_description/description text is read from
+    // window.deployguard.option_groups_info, localized directly from
+    // OptionsWhitelist::getGroups() (see AdminMenu.php) — not duplicated by
+    // hand in this file, so it can never drift out of sync with what
+    // Selective Deploy's PHP-rendered Step 4/5 tooltips show.
+
+    // Populated only by applyChangesSelection() ("Select these"), Pro only —
+    // read by gatherJob() above. Reset on every re-render so a stale selection
+    // from a previous banner state can never linger into a later export.
+    var deployguardNarrowPostIds     = {};
+    var deployguardNarrowOptionNames = [];
+
+    function deployguardWireUndoTracking() {
+        var btn = document.getElementById('deployguard-undo-tracking');
+        if (!btn) { return; }
+        btn.addEventListener('click', function () {
+            if (!window.confirm(S.undoTrackingConfirm)) { return; }
+            ajax('deployguard_undo_deploy_tracking', {}, function (data) {
+                deployguard.deploy_changes = data.changes;
+                renderChangesBanner();
+            }, function (err) {
+                window.alert(S.undoTrackingFailedError + ' ' + err);
+            });
+        });
+    }
+
+    // Which settings-group checkbox actually bundles a given hidden post type
+    // into a real export — must stay in sync with DeployTracker::
+    // autoBundledPostTypes() (PHP). Returns null for anything not auto-bundled
+    // (i.e. a genuine Post Types picker checkbox exists for it instead).
+    function deployguardAutoBundleGroupForType(type) {
+        if (type.indexOf('et_') === 0) { return 'divi'; }
+        if (type === 'wp_global_styles') { return 'theme_settings'; }
+        if (type.indexOf('acf-') === 0) { return 'acf_config'; }
+        return null;
+    }
+
+    function applyChangesSelection(changes) {
+        deployguardNarrowPostIds     = {};
+        deployguardNarrowOptionNames = [];
+
+        changes.content.forEach(function (c) {
+            var cb = document.querySelector('.deployguard-post-type[value="' + c.type + '"]');
+            if (cb && !cb.checked) {
+                cb.checked = true;
+                cb.dispatchEvent(new Event('change'));
+            }
+
+            // Hidden auto-bundled types (Divi's et_ templates, wp_global_styles,
+            // ACF/SCF's own post types — see DeployTracker::autoBundledPostTypes())
+            // have no Post Types picker checkbox at all (cb is null above) — they
+            // only actually travel with a real export once their triggering
+            // settings group is ticked (ExportManager::resolveDiviTemplatePostTypes()/
+            // resolveGlobalStylesPostType()/resolveAcfConfigPostTypes()). Tick that
+            // group's checkbox too, even when changes.settings didn't separately
+            // flag it (a template's own content can change with no Divi *option*
+            // value changing at all). Confirmed live: an edited Divi body template
+            // alone left nothing selected for export, since narrowing a type that
+            // was never actually in the job's post_types is a no-op.
+            if (!cb) {
+                var bundleGroup = deployguardAutoBundleGroupForType(c.type);
+                if (bundleGroup) {
+                    var bundleGroupCb = document.querySelector('.deployguard-option-group[value="' + bundleGroup + '"]');
+                    if (bundleGroupCb && !bundleGroupCb.checked) {
+                        bundleGroupCb.checked = true;
+                        bundleGroupCb.dispatchEvent(new Event('change'));
+                    }
+                }
+            }
+
+            if (c.type === 'page') {
+                // Pages already have a real picker — same pattern the "Include
+                // these pages" button (checkMenuPageCoverage()) already uses:
+                // open it, start from nothing, check only the changed ones.
+                var picker = document.getElementById('deployguard-page-picker');
+                if (picker && c.items && c.items.length) {
+                    deployguardSetPagePickerOpen(true);
+                    document.querySelectorAll('.deployguard-page-id').forEach(function (pcb) { pcb.checked = false; });
+                    c.items.forEach(function (item) {
+                        document.querySelectorAll('.deployguard-page-id[value="' + item.id + '"]').forEach(function (pcb) { pcb.checked = true; });
+                    });
+                }
+            } else if (deployguardIsPro && c.items && c.items.length) {
+                // No picker UI for this type — narrow invisibly via the hidden
+                // job field (Pro only; ExportAjax zeroes this for Free/wporg
+                // regardless, but skip building it client-side too).
+                deployguardNarrowPostIds[c.type] = c.items.map(function (item) { return item.id; });
+            }
+        });
+
+        // Decoupled from changes.media_count on purpose — that's a site-wide
+        // "did any attachment get added" signal, independent of whether the
+        // posts just selected above actually reference any media at all. This
+        // checkbox (default checked, rendered by renderChangesBanner()) is
+        // what actually decides whether to pull in related media, so it still
+        // works when only post types changed and media_count is 0.
+        // Only fires when the checkbox actually exists AND is checked — it's
+        // only rendered when changes.content.length (see renderChangesBanner()),
+        // so a plugins/themes/settings-only change (no content changed) must
+        // NOT fall through to "select related media": there's nothing to
+        // relate media to, and an absent checkbox is not an implicit yes.
+        var includeRelatedMediaCb = document.getElementById('deployguard-changes-include-related-media');
+        if (includeRelatedMediaCb && includeRelatedMediaCb.checked) {
+            var mediaCb = document.getElementById('deployguard-include-media');
+            if (mediaCb && !mediaCb.checked) {
+                mediaCb.checked = true;
+                mediaCb.dispatchEvent(new Event('change'));
+            }
+            var relatedRadio = document.querySelector('input[name="deployguard_media_mode"][value="related"]');
+            if (relatedRadio) { relatedRadio.checked = true; }
+        }
+
+        if (changes.plugins && changes.plugins.length) {
+            var pluginCb = document.getElementById('deployguard-include-plugins');
+            if (pluginCb && !pluginCb.checked) {
+                pluginCb.checked = true;
+                pluginCb.dispatchEvent(new Event('change'));
+            }
+        }
+
+        if (changes.themes && changes.themes.length) {
+            var themeCb = document.getElementById('deployguard-include-themes');
+            if (themeCb && !themeCb.checked) {
+                themeCb.checked = true;
+                themeCb.dispatchEvent(new Event('change'));
+            }
+            // Narrow to just the specific changed theme(s) when the per-theme
+            // picker is actually usable (Pro) — Free's picker is always every
+            // theme checked+disabled, so there's nothing to narrow there.
+            if (deployguardIsPro) {
+                document.querySelectorAll('.deployguard-theme-slug').forEach(function (cb) {
+                    cb.checked = changes.themes.indexOf(cb.value) !== -1;
+                });
+            }
+        }
+
+        if (changes.menu_changed) {
+            var menuCb = document.getElementById('deployguard-include-menus');
+            if (menuCb && !menuCb.checked) {
+                menuCb.checked = true;
+                menuCb.dispatchEvent(new Event('change'));
+            }
+        }
+
+        Object.keys(changes.settings || {}).forEach(function (slug) {
+            var groupCb = document.querySelector('.deployguard-option-group[value="' + slug + '"]');
+            if (groupCb && !groupCb.checked) {
+                groupCb.checked = true;
+                groupCb.dispatchEvent(new Event('change'));
+            }
+            if (deployguardIsPro) {
+                deployguardNarrowOptionNames = deployguardNarrowOptionNames.concat(changes.settings[slug]);
+            }
+        });
+
+        checkMenuPageCoverage();
+        autoUpdatePackageName();
+    }
+
+    function renderChangesBanner() {
+        var target = document.getElementById('deployguard-changes-banner');
+        if (!target) { return; }
+
+        var changes = (window.deployguard && deployguard.deploy_changes) || null;
+        if (!changes || changes.enabled === false) { target.innerHTML = ''; return; }
+
+        if (!changes.has_tracker) {
+            target.innerHTML = '<div class="notice notice-info inline"><p>' + escHtml(S.changesFirstRun) + '</p></div>';
+            return;
+        }
+
+        var parts = [];
+        changes.content.forEach(function (c) {
+            parts.push(c.count + ' ' + c.label.toLowerCase() + ' changed');
+        });
+        if (changes.media_count > 0) { parts.push(S.changesMediaLabel(changes.media_count)); }
+        if (changes.menu_changed)    { parts.push(S.changesMenuLabel); }
+        if (changes.plugins && changes.plugins.length) { parts.push(S.changesPluginsLabel(changes.plugins.length)); }
+        if (changes.themes && changes.themes.length)   { parts.push(S.changesThemesLabel(changes.themes.length)); }
+        Object.keys(changes.settings || {}).forEach(function (slug) {
+            var groupsInfo = (window.deployguard && deployguard.option_groups_info) || {};
+            var label = (groupsInfo[slug] && groupsInfo[slug].label) || slug;
+            parts.push(label + ' changed');
+        });
+
+        var undoHtml = changes.has_previous
+            ? ' <button type="button" id="deployguard-undo-tracking" class="button-link">' + escHtml(S.undoTrackingUpdate) + '</button>'
+            : '';
+
+        // Nothing changed — hide the banner entirely rather than showing an
+        // empty "nothing appears to have changed" notice.
+        if (!parts.length) {
+            target.innerHTML = '';
+            return;
+        }
+
+        // Only meaningful when there's actual content changed to relate media
+        // to — shown regardless of changes.media_count (see
+        // applyChangesSelection()'s docblock for why those two are
+        // deliberately independent signals).
+        var relatedMediaCbHtml = changes.content.length
+            ? '<label style="font-weight:normal;margin-left:8px"><input type="checkbox" id="deployguard-changes-include-related-media" checked /> ' + escHtml(S.includeRelatedMediaLabel) + '</label>'
+            : '';
+
+        target.innerHTML = '<div class="notice notice-info inline"><p><strong>' + escHtml(S.changesSinceLastDeploy) + '</strong> '
+            + escHtml(parts.join(' · ')) + '. '
+            + '<button type="button" id="deployguard-select-changes" class="button button-small">' + escHtml(S.selectTheseChanges) + '</button>'
+            + relatedMediaCbHtml
+            + undoHtml
+            + '</p></div>';
+
+        document.getElementById('deployguard-select-changes').addEventListener('click', function () {
+            applyChangesSelection(changes);
+        });
+        deployguardWireUndoTracking();
+    }
+
+    renderChangesBanner();
+
+    // ── Tracking Deploy — single-screen panel driven entirely by deploy_changes ──
+    // Null-checked throughout: the panel doesn't exist at all on Free/wporg.
+
+    function renderTrackingDeploySummary(changes) {
+        var target = document.getElementById('deployguard-tracking-summary');
+        if (!target) { return; }
+
+        if (!changes || changes.enabled === false) {
+            target.innerHTML = '<p class="description">' + escHtml(S.trackingUnavailable) + '</p>';
+            return;
+        }
+        if (!changes.has_tracker) {
+            target.innerHTML = '<div class="notice notice-info inline"><p>' + escHtml(S.changesFirstRun) + '</p></div>';
+            return;
+        }
+
+        var resetSelectedHtml = '<button type="button" id="deployguard-tracking-reset-selected" class="button button-small">' + escHtml(S.resetSelectedButton) + '</button>';
+
+        var hasAnyChange = changes.content.length > 0 || changes.media_count > 0 || changes.menu_changed
+            || Object.keys(changes.settings || {}).length > 0
+            || (changes.plugins && changes.plugins.length > 0) || (changes.themes && changes.themes.length > 0);
+
+        if (!hasAnyChange) {
+            target.innerHTML = '<div class="notice notice-info inline"><p>' + escHtml(S.changesNothingChanged) + '</p></div>';
+        } else {
+            target.innerHTML = '<p><strong>' + escHtml(S.changesSinceLastDeploy) + '</strong></p><p>' + resetSelectedHtml + '</p>';
+        }
+    }
+
+    // "Reset Current Export Baseline" lives below the changed-items list (see
+    // #deployguard-tracking-reset-baseline in wizard.php) rather than in the
+    // summary above it, with a short explanation of what it actually does.
+    function renderTrackingResetBaseline(changes) {
+        var target = document.getElementById('deployguard-tracking-reset-baseline');
+        if (!target) { return; }
+        if (!changes || changes.enabled === false) {
+            target.innerHTML = '';
+            return;
+        }
+        target.innerHTML = '<p class="description">' + escHtml(S.resetBaselineExplanation) + '</p>'
+            + '<button type="button" id="deployguard-tracking-reset-all" class="button button-small">' + escHtml(S.resetBaselineButton) + '</button>';
+    }
+
+    function trackingTooltip(text) {
+        return '<span class="deployguard-tooltip-wrap">'
+            + '<span class="dashicons dashicons-editor-help deployguard-tooltip-icon" tabindex="0" aria-label="' + escHtml(S.tooltipMoreInfo) + '"></span>'
+            + '<span class="deployguard-tooltip-text">' + escHtml(text) + '</span>'
+            + '</span>';
+    }
+
+    function renderTrackingDeployItems(changes) {
+        var target = document.getElementById('deployguard-tracking-items');
+        if (!target) { return; }
+
+        if (!changes || changes.enabled === false || !changes.has_tracker) {
+            target.innerHTML = '';
+            return;
+        }
+
+        var html = '';
+
+        changes.content.forEach(function (c) {
+            if (c.type === 'page') {
+                html += '<p class="deployguard-option-section">' + escHtml(S.trackingPagesHeading(c.count)) + '</p>';
+                html += '<div style="max-height:220px;overflow-y:auto;max-width:480px;margin-bottom:14px;border:1px solid #dcdcde;padding:6px 10px">';
+                c.items.forEach(function (item) {
+                    html += '<label style="display:block;padding:2px 0">'
+                        + '<input type="checkbox" class="deployguard-tracking-page" value="' + escHtml(String(item.id)) + '" checked /> '
+                        + escHtml(item.title || S.noTitle)
+                        + '</label>';
+                });
+                html += '</div>';
+            } else {
+                html += '<label style="display:block;margin-bottom:8px">'
+                    + '<input type="checkbox" class="deployguard-tracking-type" data-type="' + escHtml(c.type) + '" checked /> '
+                    + escHtml(S.trackingTypeChanged(c.count, c.label))
+                    + '</label>';
+            }
+        });
+
+        if (changes.media_count > 0) {
+            html += '<label style="display:block;margin-bottom:8px">'
+                + '<input type="checkbox" class="deployguard-tracking-media" checked /> '
+                + escHtml(S.changesMediaLabel(changes.media_count))
+                + '</label>';
+        }
+
+        if (changes.menu_changed) {
+            html += '<label style="display:block;margin-bottom:8px">'
+                + '<input type="checkbox" class="deployguard-tracking-menu" checked /> '
+                + escHtml(S.changesMenuLabel)
+                + '</label>';
+        }
+
+        if (changes.plugins && changes.plugins.length) {
+            html += '<label style="display:block;margin-bottom:8px">'
+                + '<input type="checkbox" class="deployguard-tracking-plugins" checked /> '
+                + escHtml(S.changesPluginsLabel(changes.plugins.length))
+                + '</label>';
+        }
+
+        if (changes.themes && changes.themes.length) {
+            html += '<label style="display:block;margin-bottom:8px">'
+                + '<input type="checkbox" class="deployguard-tracking-themes" checked /> '
+                + escHtml(S.changesThemesLabel(changes.themes.length))
+                + '</label>';
+        }
+
+        var groupsInfoForSettings = (window.deployguard && deployguard.option_groups_info) || {};
+        Object.keys(changes.settings || {}).forEach(function (slug) {
+            var info = groupsInfoForSettings[slug] || { label: slug, short_description: '', description: '' };
+            html += '<label style="display:block">'
+                + '<input type="checkbox" class="deployguard-tracking-settings" data-group="' + escHtml(slug) + '" checked /> '
+                + '<strong>' + escHtml(S.trackingSettingsChanged(info.label)) + '</strong>'
+                + '</label>'
+                + '<p class="description" style="margin:2px 0 10px 24px">' + escHtml(info.short_description) + ' ' + trackingTooltip(info.description) + '</p>';
+        });
+
+        target.innerHTML = html;
+    }
+
+    function deployguardWireTrackingResetButtons() {
+        var resetAllBtn = document.getElementById('deployguard-tracking-reset-all');
+        if (resetAllBtn) {
+            resetAllBtn.addEventListener('click', function () {
+                if (!window.confirm(S.resetBaselineConfirm)) { return; }
+                ajax('deployguard_reset_deploy_baseline', {}, function (data) {
+                    deployguard.deploy_changes = data.changes;
+                    renderTrackingDeployPanel();
+                    renderChangesBanner();
+                }, function (err) { window.alert(S.resetBaselineFailedError + ' ' + err); });
+            });
+        }
+        var resetSelectedBtn = document.getElementById('deployguard-tracking-reset-selected');
+        if (resetSelectedBtn) {
+            resetSelectedBtn.addEventListener('click', function () {
+                if (!window.confirm(S.resetSelectedConfirm)) { return; }
+                var job = gatherTrackingJob();
+                ajax('deployguard_reset_deploy_baseline_selected', job, function (data) {
+                    deployguard.deploy_changes = data.changes;
+                    renderTrackingDeployPanel();
+                    renderChangesBanner();
+                }, function (err) { window.alert(S.resetBaselineFailedError + ' ' + err); });
+            });
+        }
+    }
+
+    function renderTrackingDeployPanel() {
+        var changes = (window.deployguard && deployguard.deploy_changes) || null;
+        renderTrackingDeploySummary(changes);
+        renderTrackingDeployItems(changes);
+        renderTrackingResetBaseline(changes);
+        deployguardWireTrackingResetButtons();
+    }
+
+    function gatherTrackingJob() {
+        var changes = (window.deployguard && deployguard.deploy_changes) || null;
+        var post_types        = [];
+        var page_ids          = [];
+        var narrow_post_ids   = {};
+        var option_groups     = [];
+        var options_keys      = [];
+
+        if (changes && changes.content) {
+            changes.content.forEach(function (c) {
+                if (c.type === 'page') {
+                    var checkedIds = Array.from(document.querySelectorAll('.deployguard-tracking-page:checked'))
+                        .map(function (el) { return parseInt(el.value, 10); });
+                    if (checkedIds.length) {
+                        post_types.push('page');
+                        page_ids = checkedIds;
+                    }
+                } else {
+                    var cb = document.querySelector('.deployguard-tracking-type[data-type="' + c.type + '"]');
+                    if (cb && cb.checked) {
+                        post_types.push(c.type);
+                        narrow_post_ids[c.type] = (c.items || []).map(function (item) { return item.id; });
+                    }
+                }
+            });
+        }
+
+        var mediaChecked   = !!document.querySelector('.deployguard-tracking-media:checked');
+        var menuChecked    = !!document.querySelector('.deployguard-tracking-menu:checked');
+        var pluginsChecked = !!document.querySelector('.deployguard-tracking-plugins:checked');
+        var themesChecked  = !!document.querySelector('.deployguard-tracking-themes:checked');
+        var themeSlugs     = (themesChecked && changes && changes.themes) ? changes.themes : [];
+
+        if (changes && changes.settings) {
+            Object.keys(changes.settings).forEach(function (slug) {
+                var cb = document.querySelector('.deployguard-tracking-settings[data-group="' + slug + '"]');
+                if (cb && cb.checked) {
+                    option_groups.push(slug);
+                    options_keys = options_keys.concat(changes.settings[slug]);
+                }
+            });
+        }
+
+        var nameEl = document.getElementById('deployguard-package-name-tracking');
+
+        return {
+            post_types:           post_types,
+            page_ids:             page_ids,
+            narrow_post_ids_json: JSON.stringify(narrow_post_ids),
+            options_keys:         options_keys,
+            include_menus:        menuChecked ? '1' : '',
+            include_media:        mediaChecked ? '1' : '',
+            media_mode:           'related',
+            include_plugins:      pluginsChecked ? '1' : '',
+            include_themes:       themesChecked ? '1' : '',
+            theme_slugs:          themeSlugs,
+            package_name:         nameEl ? nameEl.value.trim() : '',
+            option_groups:        option_groups,
+            exclude_extensions:   []
+        };
+    }
+
+    renderTrackingDeployPanel();
 
 
-    // ── Mode toggle (selective / full / plugin) ───────────────────────
+
+    // ── Mode toggle (tracking / selective / full / plugin / theme) ─────
+
+    // The config panel's own <h2> just names whichever mode is active, reusing
+    // the text already rendered in that radio's own <strong> label rather than
+    // duplicating it into a second string.
+    function updateModeHeading() {
+        var heading = document.getElementById('deployguard-mode-heading');
+        if (!heading) { return; }
+        var checked = document.querySelector('input[name="deployguard_mode"]:checked');
+        var label   = checked ? checked.closest('label').querySelector('strong') : null;
+        heading.textContent = label ? label.textContent : '';
+    }
+
+    function syncModePanels() {
+        var mode     = getMode();
+        var full     = (mode === 'full_backup');
+        var plugin   = (mode === 'plugin_backup');
+        var theme    = (mode === 'theme_backup');
+        var tracking = (mode === 'tracking');
+        var dedicated = full || plugin || theme || tracking;
+
+        updateModeHeading();
+
+        // Exit wizard mode when switching to a dedicated mode (no step wizard
+        // for backups, and Tracking Deploy is deliberately a single flat screen).
+        if (dedicated && wizardMode) { exitWizardMode(); }
+
+        document.getElementById('deployguard-btn-toggle-wizard').style.display = dedicated ? 'none' : '';
+
+        document.getElementById('deployguard-selective-opts').style.display   = !dedicated ? '' : 'none';
+        document.getElementById('deployguard-full-opts').style.display        = full   ? '' : 'none';
+        document.getElementById('deployguard-plugin-opts').style.display      = plugin ? '' : 'none';
+        document.getElementById('deployguard-theme-backup-opts').style.display = theme  ? '' : 'none';
+        // Null-checked: #deployguard-tracking-opts doesn't exist at all on
+        // Free/wporg (its whole DG_UPSELL block is stripped/never rendered).
+        var trackingPanel = document.getElementById('deployguard-tracking-opts');
+        if (trackingPanel) { trackingPanel.style.display = tracking ? '' : 'none'; }
+
+        if (full) { loadFolderGrid(); applyDatabaseOnlyVisibility(); }
+    }
 
     document.querySelectorAll('input[name="deployguard_mode"]').forEach(function (radio) {
-        radio.addEventListener('change', function () {
-            var mode   = getMode();
-            var full   = (mode === 'full_backup');
-            var plugin = (mode === 'plugin_backup');
-            var theme  = (mode === 'theme_backup');
-            var dedicated = full || plugin || theme;
-
-            // Exit wizard mode when switching to a dedicated backup mode (no wizard for those)
-            if (dedicated && wizardMode) { exitWizardMode(); }
-
-            document.getElementById('deployguard-btn-toggle-wizard').style.display = dedicated ? 'none' : '';
-
-            document.getElementById('deployguard-selective-opts').style.display   = !dedicated ? '' : 'none';
-            document.getElementById('deployguard-full-opts').style.display        = full   ? '' : 'none';
-            document.getElementById('deployguard-plugin-opts').style.display      = plugin ? '' : 'none';
-            document.getElementById('deployguard-theme-backup-opts').style.display = theme  ? '' : 'none';
-
-            if (full) { loadFolderGrid(); applyDatabaseOnlyVisibility(); }
-        });
+        radio.addEventListener('change', syncModePanels);
     });
+
+    // Which radio starts checked is conditional (Tracking Deploy for Pro,
+    // Selective Deploy otherwise) — browsers don't fire 'change' for a radio
+    // that's already checked on page load, so the panels must be explicitly
+    // synced once here rather than relying on static display:none in the HTML
+    // to happen to match whichever radio PHP marked checked.
+    syncModePanels();
 
     /**
      * Database Only hides every Full Backup option that only applies to file
@@ -582,6 +1105,28 @@
 
     document.getElementById('deployguard-database-only').addEventListener('change', function () {
         applyDatabaseOnlyVisibility();
+
+        // Reflects the choice directly in the export's own filename, so a
+        // database-only package is distinguishable from a full file+DB
+        // backup at a glance without opening it.
+        var nameInput = document.getElementById('deployguard-package-name-full');
+        // An empty field isn't "no name" here — the placeholder text is just a
+        // hint, and the server auto-generates a real domain-rooted name
+        // (dg-{domain}-full-backup-{timestamp}) when it's left blank. Appending
+        // '-db' straight onto an empty string produced a literal "-db" package
+        // name instead of the intended root-name-plus-suffix. Fill in the same
+        // domain-rooted base the server would use before appending the suffix.
+        if (nameInput.value === '') {
+            var domainRoot = (window.deployguard && deployguard.domain_root) || 'site';
+            nameInput.value = 'dg-' + domainRoot + '-full-backup';
+        }
+        var hasSuffix = /-db$/.test(nameInput.value);
+        if (this.checked && !hasSuffix) {
+            nameInput.value += '-db';
+        } else if (!this.checked && hasSuffix) {
+            nameInput.value = nameInput.value.replace(/-db$/, '');
+        }
+
         saveFullBackupSettings();
     });
 
@@ -614,7 +1159,8 @@
         if (optEls.length === 1) {
             var groupShort = {
                 'wordpress_settings': 'wp-settings',
-                'theme_plugins': 'theme-plugin-settings',
+                'theme_settings': 'theme-settings',
+                'plugin_settings': 'plugin-settings',
                 'widgets_menus': 'widgets', 'divi': 'divi',
                 'user_roles': 'roles', 'acf_config': 'scf-acf'
             };
@@ -739,7 +1285,7 @@
         var input = document.createElement('input');
         input.type        = 'text';
         input.className   = 'regular-text deployguard-exclude-folder';
-        input.placeholder = 'e.g. uploads/client-files';
+        input.placeholder = S.excludeFolderPlaceholder;
         input.value       = value || '';
         var btn = document.createElement('button');
         btn.type        = 'button';
@@ -788,7 +1334,7 @@
         loading.style.display = '';
         ajax('deployguard_list_wp_dirs', {},
             function (data) { loading.style.display = 'none'; renderFolderGrid(data.dirs || []); },
-            function ()     { loading.textContent = 'Could not load folder list.'; }
+            function ()     { loading.textContent = S.couldNotLoadFolderList; }
         );
     }
 
@@ -824,14 +1370,14 @@
             return s + '</div>';
         }
 
-        contentGrid.innerHTML = section('wp-content/', wpDirs);
+        contentGrid.innerHTML = section(S.labelWpContent, wpDirs);
         contentGrid.style.display = wpDirs.length ? '' : 'none';
 
         // Root-level folders (other than wp-admin/wp-includes, filtered above) are
         // always included in the backup by default and always excludable here,
         // regardless of Include Core.
-        var rootHint = '(WordPress\'s own wp-admin/wp-includes are controlled by "Include WordPress Core Files" above, not listed here)';
-        rootGrid.innerHTML = section('WordPress root/', rootDirs, rootHint);
+        var rootHint = S.rootFolderHint;
+        rootGrid.innerHTML = section(S.wpRootSectionLabel, rootDirs, rootHint);
         rootGrid.style.display = rootDirs.length ? '' : 'none';
 
         document.querySelectorAll('.deployguard-folder-checkbox').forEach(function (cb) {
@@ -857,12 +1403,12 @@
         if (document.getElementById('deployguard-database-only').checked) {
             return '<table style="width:100%;border-collapse:collapse;border-top:1px solid #e8e8e8">'
                 + '<tr>'
-                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml('Database') + '</td>'
-                + '<td style="padding:6px 0"><span style="color:#1d2327">&#10003; All tables</span></td>'
+                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml(S.labelDatabase) + '</td>'
+                + '<td style="padding:6px 0"><span style="color:#1d2327">&#10003; ' + escHtml(S.allTablesValue) + '</span></td>'
                 + '</tr>'
                 + '<tr>'
-                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml('Files') + '</td>'
-                + '<td style="padding:6px 0"><span style="color:#a7aaad"><em>Not included (Database Only)</em></span></td>'
+                + '<td style="width:170px;padding:6px 12px 6px 0;color:#787c82;vertical-align:top;white-space:nowrap">' + escHtml(S.labelFiles) + '</td>'
+                + '<td style="padding:6px 0"><span style="color:#a7aaad"><em>' + escHtml(S.databaseOnlyFilesValue) + '</em></span></td>'
                 + '</tr>'
                 + '</table>';
         }
@@ -885,22 +1431,22 @@
                 + '</tr>';
         }
         function yes(text) { return '<span style="color:#1d2327">&#10003; ' + escHtml(text) + '</span>'; }
-        function noneFound() { return '<span style="color:#a7aaad"><em>None found</em></span>'; }
+        function noneFound() { return '<span style="color:#a7aaad"><em>' + S.noneFound + '</em></span>'; }
 
         var html = '<table style="width:100%;border-collapse:collapse;border-top:1px solid #e8e8e8">';
-        html += row('Database', yes('All tables'));
-        html += row('WordPress core files', includeCore
-            ? yes('Included (wp-admin, wp-includes, index.php, wp-config.php, and the rest of the WordPress root)')
-            : '<span style="color:#a7aaad"><em>Not included</em></span>');
-        html += row('wp-content/', wpContentIncluded.length ? yes(wpContentIncluded.join(', ')) : noneFound());
-        html += row('Other WordPress-root folders', rootIncluded.length ? yes(rootIncluded.join(', ')) : noneFound());
+        html += row(S.labelDatabase, yes(S.allTablesValue));
+        html += row(S.labelWpCoreFiles, includeCore
+            ? yes(S.wpCoreFilesIncludedValue)
+            : '<span style="color:#a7aaad"><em>' + S.notIncluded + '</em></span>');
+        html += row(S.labelWpContent, wpContentIncluded.length ? yes(wpContentIncluded.join(', ')) : noneFound());
+        html += row(S.labelOtherRootFolders, rootIncluded.length ? yes(rootIncluded.join(', ')) : noneFound());
         if (excluded.length) {
-            html += row('Excluded folders', '<span style="color:#d63638">' + escHtml(excluded.join(', ')) + '</span>');
+            html += row(S.labelExcludedFolders, '<span style="color:#d63638">' + escHtml(excluded.join(', ')) + '</span>');
         }
         var excludedExts = gatherExcludeExtensions();
-        html += row('Excluded Extensions', excludedExts.length
+        html += row(S.labelExcludedExtensions, excludedExts.length
             ? excludedExts.map(function (e) { return '.' + e; }).join(', ')
-            : '<span style="color:#a7aaad"><em>None</em></span>');
+            : '<span style="color:#a7aaad"><em>' + S.none + '</em></span>');
         html += '</table>';
 
         return html;
@@ -969,6 +1515,10 @@
     // ── gatherJob ─────────────────────────────────────────────────────
 
     function gatherJob() {
+        if (isTrackingDeploy()) {
+            return gatherTrackingJob();
+        }
+
         var exts = gatherExcludeExtensions();
 
         if (isPluginBackup()) {
@@ -1006,8 +1556,13 @@
         var mediaMode    = (document.querySelector('input[name="deployguard_media_mode"]:checked') || {}).value || 'all';
 
         return {
-            post_types:         types,
-            page_ids:           gatherPageIds(),
+            post_types:          types,
+            page_ids:            gatherPageIds(),
+            // Populated only by the changes banner's "Select these" auto-fill
+            // (applyChangesSelection()), Pro only — empty otherwise, meaning
+            // "export the whole checked type(s)/group(s)" exactly like today.
+            narrow_post_ids_json: JSON.stringify(deployguardNarrowPostIds),
+            options_keys:        deployguardNarrowOptionNames,
             include_menus:      document.getElementById('deployguard-include-menus').checked   ? '1' : '',
             include_media:      mediaChecked ? '1' : '',
             media_mode:         mediaMode,
@@ -1036,28 +1591,34 @@
 
         if (mode === 'selective' && !job.post_types.length && !job.include_menus && !job.include_media
                 && !job.option_groups.length && !job.include_plugins && !job.include_themes) {
-            showError('Please select at least one item to export.');
+            showError(S.selectAtLeastOneItemError);
+            return;
+        }
+
+        if (mode === 'tracking' && !job.post_types.length && !job.include_menus && !job.include_media
+                && !job.option_groups.length) {
+            showError(S.selectAtLeastOneItemError);
             return;
         }
 
         if (mode === 'selective' && job.include_media && job.media_mode === 'related'
                 && !job.post_types.length && !job.include_menus && !job.option_groups.length) {
-            showError('The "Files for selected posts only" mode requires at least one post type, Navigation Menus, or Settings group to be selected.');
+            showError(S.relatedMediaModeError);
             return;
         }
 
         if (deployguardIsPro && mode === 'selective' && job.include_themes && !job.theme_slugs.length) {
-            showError('Please select at least one theme, or uncheck Theme Files.');
+            showError(S.selectThemeOrUncheckError);
             return;
         }
 
         if (deployguardIsPro && mode === 'selective' && job.post_types.indexOf('page') !== -1 && !job.page_ids.length) {
-            showError('Please select at least one page, or uncheck Pages.');
+            showError(S.selectPageOrUncheckError);
             return;
         }
 
         if (deployguardIsPro && mode === 'theme_backup' && !job.theme_backup_slugs.length) {
-            showError('Please select at least one theme to back up.');
+            showError(S.selectThemeToBackup);
             return;
         }
 
@@ -1081,41 +1642,41 @@
             html += renderPluginTable(data.plugins || []);
         } else if (data.mode === 'theme_backup' || data.mode === 'core_backup') {
             if (data.content_size) {
-                html += '<p>Files: ~<strong>' + formatBytes(data.content_size) + '</strong></p>';
+                html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
         } else if (data.mode === 'full_backup') {
-            html += '<h4>What will be exported</h4>' + renderFullBackupSummary();
+            html += '<h4>' + S.whatWillBeExportedHeading + '</h4>' + renderFullBackupSummary();
             if (data.table_counts) {
-                html += '<table class="widefat"><thead><tr><th>Table</th><th>Rows</th></tr></thead><tbody>';
+                html += '<table class="widefat"><thead><tr><th>' + S.columnTable + '</th><th>' + S.columnRows + '</th></tr></thead><tbody>';
                 for (var t in data.table_counts) {
                     html += '<tr><td>' + escHtml(t) + '</td><td>' + data.table_counts[t] + '</td></tr>';
                 }
                 html += '</tbody></table>';
             } else {
-                html += '<p><strong>' + data.table_count + ' tables</strong>, ' + data.total_rows + ' total rows.</p>';
+                html += '<p>' + S.tablesRowsSummary(data.table_count, data.total_rows) + '</p>';
             }
             if (data.content_size) {
-                html += '<p>Files: ~<strong>' + formatBytes(data.content_size) + '</strong></p>';
+                html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
         } else {
-            html += '<h4>What will be exported</h4>' + renderSelectiveSummary();
-            html += '<table class="widefat"><thead><tr><th>Post Type</th><th>Count</th></tr></thead><tbody>';
+            html += '<h4>' + S.whatWillBeExportedHeading + '</h4>' + renderSelectiveSummary();
+            html += '<table class="widefat"><thead><tr><th>' + S.columnPostType + '</th><th>' + S.columnCount + '</th></tr></thead><tbody>';
             for (var type in data.post_counts) {
                 html += '<tr><td>' + escHtml(type) + '</td><td>' + data.post_counts[type] + '</td></tr>';
             }
             html += '</tbody></table>';
             if (data.menu_count) {
-                html += '<p>Navigation menus: <strong>' + data.menu_count + '</strong></p>';
+                html += '<p>' + S.navigationMenusCount(data.menu_count) + '</p>';
             }
             if (data.safe_options && data.safe_options.length) {
-                html += '<p>Settings to export: <strong>' + data.safe_options.length + '</strong></p>';
+                html += '<p>' + S.settingsToExportCount(data.safe_options.length) + '</p>';
             }
             if (data.grouped_options) {
                 for (var slug in data.grouped_options) {
                     if (Object.prototype.hasOwnProperty.call(data.grouped_options, slug)) {
                         var count = data.grouped_options[slug].length;
                         var lbl = document.querySelector('.deployguard-group-count[data-group="' + slug + '"]');
-                        if (lbl) { lbl.textContent = ' (' + count + ' found)'; }
+                        if (lbl) { lbl.textContent = S.groupCountFound(count); }
                     }
                 }
             }
@@ -1143,11 +1704,11 @@
         } else {
         }
         html += '<table class="widefat deployguard-plugin-table">';
-        html += '<thead><tr><th>Backup?</th><th>Plugin</th><th>Current Version</th><th>Update Available</th><th>Size</th></tr></thead><tbody>';
+        html += '<thead><tr><th>' + S.columnBackup + '</th><th>' + S.columnPlugin + '</th><th>' + S.columnCurrentVersion + '</th><th>' + S.columnUpdateAvailable + '</th><th>' + S.columnSize + '</th></tr></thead><tbody>';
         plugins.forEach(function (p) {
             var updateCell = p.has_update
                 ? '<span style="color:#d63638">&#x26A0; ' + escHtml(p.version) + ' &rarr; ' + escHtml(p.new_version) + '</span>'
-                : '<span style="color:#46b450">&#x2713; Up to date</span>';
+                : '<span style="color:#46b450">&#x2713; ' + S.upToDate + '</span>';
             html += '<tr' + (p.has_update ? ' style="background:#fff8f0"' : '') + '>';
             html += '<td style="width:1%;text-align:center"><input type="checkbox" class="deployguard-plugin-slug" value="' + escHtml(p.slug) + '"' + (isPro ? '' : ' checked disabled') + ' /></td>';
             html += '<td><strong>' + escHtml(p.name) + '</strong><br><code style="font-size:11px">' + escHtml(p.slug) + '</code></td>';
@@ -1168,13 +1729,13 @@
     document.getElementById('deployguard-btn-build').addEventListener('click', function () {
         if (isPluginBackup()) {
             if (!gatherPluginSlugs().length) {
-                showError('Please select at least one plugin to back up.');
+                showError(S.selectPluginToBackup);
                 return;
             }
         }
         if (isThemeBackup() && deployguardIsPro) {
             if (!gatherThemeBackupSlugs().length) {
-                showError('Please select at least one theme to back up.');
+                showError(S.selectThemeToBackup);
                 return;
             }
         }
@@ -1210,8 +1771,11 @@
             if (data.done) {
                 stopPolling();
                 updateProgress(100);
-                logLine('Done!');
+                logLine(S.doneLog);
                 showDownload(data.package_name, data.package_size);
+                // No longer relevant once the run has finished — nothing left to poll.
+                var verboseToggleWrap = document.getElementById('deployguard-verbose-toggle-wrap');
+                if (verboseToggleWrap) { verboseToggleWrap.style.display = 'none'; }
             } else {
                 schedulePoll();
             }
@@ -1239,7 +1803,7 @@
         var link = document.getElementById('deployguard-download-link');
         link.href        = url;
         link.download    = name;
-        link.textContent = 'Download ' + name + ' (' + formatBytes(size) + ')';
+        link.textContent = S.downloadLinkText(name, formatBytes(size));
         // The standalone installer restores Full/Plugin/Theme/Core Backup packages
         // (not Selective — that needs the Import Wizard inside wp-admin instead).
         if (isFullBackup() || isPluginBackup() || isThemeBackup()) {

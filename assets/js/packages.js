@@ -8,6 +8,8 @@
 (function () {
     'use strict';
 
+    var S = window.DeployGuardStrings.packages;
+
     function ajax(action, data, onSuccess, onError) {
         var body = new FormData();
         body.append('action', action);
@@ -65,22 +67,14 @@
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
-    var TYPE_LABELS = {
-        plugin_backup: 'Plugin',
-        theme_backup:  'Theme',
-        full_backup:   'Full Backup',
-        selective:     'Content',
-        core_backup:   'WP Core',
-    };
-
     function formatTypeBadge(pkg) {
         if (!pkg.mode) { return ''; }
-        var label   = TYPE_LABELS[pkg.mode] || pkg.mode;
+        var label   = S.typeLabels[pkg.mode] || pkg.mode;
         var subs    = pkg.subjects || [];
         var tooltip = subs.length ? ' title="' + escHtml(subs.join(', ')) + '"' : '';
         var badge   = '<span class="deployguard-type-badge deployguard-type-' + escHtml(pkg.mode) + '"' + tooltip + '>' + escHtml(label) + '</span>';
         if (pkg.auto) {
-            badge += '<span class="deployguard-type-badge deployguard-auto-badge" title="Created automatically before an update">Auto</span>';
+            badge += '<span class="deployguard-type-badge deployguard-auto-badge" title="' + escHtml(S.autoBadgeTitle) + '">' + escHtml(S.autoBadgeText) + '</span>';
         }
         return badge;
     }
@@ -95,14 +89,6 @@
         return deployguard.admin_url + 'admin-post.php?action=deployguard_download_installer'
             + '&filename=' + encodeURIComponent(filename)
             + '&nonce='    + encodeURIComponent(deployguard.nonce);
-    }
-
-    function appendGroupHeader(tbody, label, note) {
-        var row = document.createElement('div');
-        row.className = 'deployguard-list-group-header';
-        row.innerHTML = escHtml(label)
-            + (note ? '<span class="deployguard-pkg-group-note">' + escHtml(note) + '</span>' : '');
-        tbody.appendChild(row);
     }
 
     function displayName(filename) {
@@ -121,21 +107,21 @@
         var installerBtn = '';
         var copyBtn = '';
         if (pkg.mode && pkg.mode !== 'selective') {
-            installerBtn = '<a href="' + escHtml(buildInstallerDownloadUrl(pkg.filename)) + '" class="button button-small" title="Standalone installer for restoring this package on a new server">'
-                + '<span class="dashicons dashicons-admin-generic"></span> Installer</a>';
-            copyBtn = '<button type="button" class="button button-small deployguard-copy-installer-name" data-installer-name="' + escHtml(installerFilename(pkg.filename)) + '" title="Copy installer filename to clipboard">'
-                + '<span class="dashicons dashicons-clipboard"></span> Copy</button>';
+            installerBtn = '<a href="' + escHtml(buildInstallerDownloadUrl(pkg.filename)) + '" class="button button-small" title="' + escHtml(S.installerLinkTitle) + '">'
+                + '<span class="dashicons dashicons-admin-generic"></span> ' + escHtml(S.installerLinkText) + '</a>';
+            copyBtn = '<button type="button" class="button button-small deployguard-copy-installer-name" data-installer-name="' + escHtml(installerFilename(pkg.filename)) + '" title="' + escHtml(S.copyInstallerTitle) + '">'
+                + '<span class="dashicons dashicons-clipboard"></span> ' + escHtml(S.copyButtonText) + '</button>';
         }
 
         var downloadsHtml = '<div class="deployguard-btn-col">'
             + '<a href="' + escHtml(buildDownloadUrl(pkg.filename)) + '" class="button button-small" download="' + escHtml(pkg.filename) + '">'
-            + '<span class="dashicons dashicons-download"></span> Export</a>'
+            + '<span class="dashicons dashicons-download"></span> ' + escHtml(S.exportButtonText) + '</a>'
             + installerBtn
             + '</div>';
 
         var actionsHtml = '<div class="deployguard-btn-col">'
             + '<button type="button" class="button button-small deployguard-restore-one" data-filename="' + escHtml(pkg.filename) + '">'
-            + '<span class="dashicons dashicons-backup"></span> Restore</button>'
+            + '<span class="dashicons dashicons-backup"></span> ' + escHtml(S.restoreButtonText) + '</button>'
             + copyBtn
             + '</div>';
 
@@ -143,33 +129,37 @@
             + '<input type="checkbox" class="deployguard-pkg-cb" value="' + escHtml(pkg.filename) + '" />'
             + '</div>'
             + '<div class="deployguard-col deployguard-col-name"><strong>' + escHtml(displayName(pkg.filename)) + '</strong></div>'
-            + '<div class="deployguard-col deployguard-col-type" data-label="Type">' + formatTypeBadge(pkg) + '</div>'
-            + '<div class="deployguard-col deployguard-col-size" data-label="Size">' + formatBytes(pkg.size) + '</div>'
-            + '<div class="deployguard-col deployguard-col-created" data-label="Created">' + escHtml(formatDate(pkg.created)) + '</div>'
-            + '<div class="deployguard-col deployguard-col-downloads" data-label="Downloads">' + downloadsHtml + '</div>'
-            + '<div class="deployguard-col deployguard-col-actions" data-label="Actions">' + actionsHtml + '</div>';
+            + '<div class="deployguard-col deployguard-col-type" data-label="' + escHtml(S.columnType) + '">' + formatTypeBadge(pkg) + '</div>'
+            + '<div class="deployguard-col deployguard-col-size" data-label="' + escHtml(S.columnSize) + '">' + formatBytes(pkg.size) + '</div>'
+            + '<div class="deployguard-col deployguard-col-created" data-label="' + escHtml(S.columnCreated) + '">' + escHtml(formatDate(pkg.created)) + '</div>'
+            + '<div class="deployguard-col deployguard-col-downloads" data-label="' + escHtml(S.columnDownloads) + '">' + downloadsHtml + '</div>'
+            + '<div class="deployguard-col deployguard-col-actions" data-label="' + escHtml(S.columnActions) + '">' + actionsHtml + '</div>';
         tbody.appendChild(row);
     }
 
     function renderRows(packages) {
-        var tbody = document.getElementById('deployguard-packages-tbody');
-        tbody.innerHTML = '';
+        var manualTbody = document.getElementById('deployguard-packages-tbody-manual');
+        var autoTbody   = document.getElementById('deployguard-packages-tbody-auto');
+        manualTbody.innerHTML = '';
+        autoTbody.innerHTML   = '';
 
         var autoPkgs   = packages.filter(function (pkg) { return !!pkg.auto; });
         var manualPkgs = packages.filter(function (pkg) { return !pkg.auto; });
 
+        var manualCard = document.getElementById('deployguard-packages-manual-card');
+        var autoCard   = document.getElementById('deployguard-packages-auto-card');
+
+        manualCard.style.display = manualPkgs.length ? '' : 'none';
         if (manualPkgs.length) {
-            appendGroupHeader(tbody, 'Manual Exports & Backups', '');
-            manualPkgs.forEach(function (pkg, i) { appendPackageRow(tbody, pkg, i); });
+            manualPkgs.forEach(function (pkg, i) { appendPackageRow(manualTbody, pkg, i); });
         }
 
+        autoCard.style.display = autoPkgs.length ? '' : 'none';
         if (autoPkgs.length) {
             var retentionDays = (window.deployguard && deployguard.autoBackupRetentionDays) || 0;
-            var note = retentionDays > 0
-                ? 'Deleted automatically after ' + retentionDays + ' day' + (retentionDays === 1 ? '' : 's') + ' (the most recent for each item is always kept)'
-                : '';
-            appendGroupHeader(tbody, 'Automatic Backups', note);
-            autoPkgs.forEach(function (pkg, i) { appendPackageRow(tbody, pkg, i); });
+            var note = retentionDays > 0 ? S.autoRetentionNote(retentionDays) : '';
+            document.getElementById('deployguard-auto-retention-note').textContent = note;
+            autoPkgs.forEach(function (pkg, i) { appendPackageRow(autoTbody, pkg, i); });
         }
 
         document.querySelectorAll('.deployguard-restore-one').forEach(function (btn) {
@@ -191,9 +181,9 @@
                 };
                 if (navigator.clipboard && navigator.clipboard.writeText) {
                     navigator.clipboard.writeText(name).then(function () {
-                        flash('Copied!');
+                        flash(S.copiedFlash);
                     }, function () {
-                        flash('Failed');
+                        flash(S.copyFailedFlash);
                     });
                 } else {
                     var ta = document.createElement('textarea');
@@ -204,9 +194,9 @@
                     ta.select();
                     try {
                         document.execCommand('copy');
-                        flash('Copied!');
+                        flash(S.copiedFlash);
                     } catch (e) {
-                        flash('Failed');
+                        flash(S.copyFailedFlash);
                     }
                     document.body.removeChild(ta);
                 }
@@ -233,16 +223,16 @@
 
     function deletePackages(filenames) {
         if (!filenames.length) { return; }
-        var label = filenames.length === 1 ? '"' + filenames[0] + '"' : filenames.length + ' packages';
-        if (!confirm('Delete ' + label + '? This cannot be undone.')) { return; }
+        var label = filenames.length === 1 ? S.deleteLabelSingle(filenames[0]) : S.deleteLabelMultiple(filenames.length);
+        if (!confirm(S.confirmDelete(label))) { return; }
 
         ajax('deployguard_delete_packages', { filenames: filenames }, function (data) {
             if (data.deleted && data.deleted.length) {
                 removeRows(data.deleted);
-                showNotice('Deleted: ' + data.deleted.join(', '));
+                showNotice(S.deletedNotice(data.deleted.join(', ')));
             }
             if (data.errors && data.errors.length) {
-                showError('Some files could not be deleted: ' + data.errors.join('; '));
+                showError(S.deleteErrorsNotice(data.errors.join('; ')));
             }
         }, showError);
     }
@@ -272,13 +262,28 @@
         }
     }, function (err) {
         document.getElementById('deployguard-pkg-loading').style.display = 'none';
-        showError('Failed to load packages: ' + err);
+        showError(S.loadFailedError(err));
     });
 
-    // Select all / none
+    // Select all / none — one global (spans both cards) plus one scoped to
+    // each card's own rows, independent of each other and of one another.
     document.getElementById('deployguard-cb-all').addEventListener('change', function () {
         document.querySelectorAll('.deployguard-pkg-cb').forEach(function (cb) {
             cb.checked = document.getElementById('deployguard-cb-all').checked;
+        });
+    });
+
+    document.getElementById('deployguard-cb-all-manual').addEventListener('change', function () {
+        var checked = this.checked;
+        document.querySelectorAll('#deployguard-packages-tbody-manual .deployguard-pkg-cb').forEach(function (cb) {
+            cb.checked = checked;
+        });
+    });
+
+    document.getElementById('deployguard-cb-all-auto').addEventListener('change', function () {
+        var checked = this.checked;
+        document.querySelectorAll('#deployguard-packages-tbody-auto .deployguard-pkg-cb').forEach(function (cb) {
+            cb.checked = checked;
         });
     });
 

@@ -1,12 +1,39 @@
 /* DeployGuard — Admin Styles */
 
-.deployguard-wrap .deployguard-step {
+/* ── Bracketed outer card ──────────────────────────────────────
+   Shared by every top-level boxed region across DeployGuard's admin
+   pages — Import Wizard's per-step boxes, Export Wizard's Config/
+   Results/Progress panels, and (via .deployguard-card) any other
+   template that wants the same bracketed look. Width/spacing stay
+   split out per class below since .deployguard-step and the export
+   panels rely on different containers to constrain their width. */
+.deployguard-wrap .deployguard-step,
+.deployguard-config-panel,
+.deployguard-results-panel,
+.deployguard-progress-panel,
+.deployguard-card {
     background: #fff;
-    border: 1px solid #ccd0d4;
-    border-radius: 4px;
-    padding: 20px 24px;
+    border-left: 4px solid #2271b1;
+    border-radius: 8px;
+    padding: 20px;
+}
+
+.deployguard-wrap .deployguard-step {
     margin-top: 16px;
     max-width: 900px;
+}
+
+/* Subsection block — brackets a named group of related content inside
+   an outer card (e.g. one Settings tab's logical sub-groups). */
+.deployguard-section {
+    background: #f9f9f9;
+    border-radius: 5px;
+    padding: 15px;
+    margin-top: 25px;
+}
+
+.deployguard-section:first-child {
+    margin-top: 0;
 }
 
 .deployguard-wrap h2 {
@@ -74,9 +101,7 @@
     margin-top: 12px;
 }
 
-#deployguard-download-wrap,
-#deployguard-preview-wrap,
-#deployguard-done-wrap {
+#deployguard-download-wrap {
     margin-top: 16px;
     padding-top: 16px;
     border-top: 1px solid #eee;
@@ -87,15 +112,6 @@
 .deployguard-export-layout {
     max-width: 860px;
     margin-top: 16px;
-}
-
-.deployguard-config-panel,
-.deployguard-results-panel,
-.deployguard-progress-panel {
-    background: #fff;
-    border: 1px solid #ccd0d4;
-    border-radius: 4px;
-    padding: 20px 24px;
 }
 
 .deployguard-panel-title {
@@ -186,9 +202,14 @@
 /* Every column has a fixed flex-basis (flex-grow/shrink: 0) so the header
  * row and every data row compute identical widths regardless of what each
  * cell happens to contain (badges, stacked buttons, etc). Only the one
- * "content" column per screen (Name / Tables) is allowed to grow, so it
+ * "content" column per screen (Name / Created) is allowed to grow, so it
  * absorbs whatever space is left — this is what keeps every other column
- * pixel-aligned between the header and every row.
+ * pixel-aligned between the header and every row. On the Imports screen
+ * that column is Created (package filenames run long — dg-{domain}-{type}-
+ * {slug}-{timestamp}.deployguard.zip); Summary used to grow instead, back
+ * when its table list expanded inline, but now that the list opens in a
+ * popup (see import-history.js) it only ever shows a short count, so it's
+ * fixed-width like every other non-content column.
  *
  * Widths use rem, not em: em is relative to EACH element's own font-size,
  * and .deployguard-list-header sets a smaller font-size than the row
@@ -207,12 +228,23 @@
 .deployguard-col-downloads { flex: 0 0 9rem; display: flex; justify-content: center; }
 .deployguard-col-actions   { flex: 0 0 9rem; display: flex; justify-content: center; }
 
-/* Shared / Imports screen columns */
-.deployguard-col-created    { flex: 0 0 12rem; }
-.deployguard-col-mode       { flex: 0 0 9rem; }
-.deployguard-col-tables     { flex: 1 1 0; min-width: 140px; }
+/* Shared / Imports screen columns — deployguard-col-type is shared with the
+ * Packages screen rule above (same class, same column meaning: package type). */
+.deployguard-col-created    { flex: 1 1 0; min-width: 180px; }
+.deployguard-col-summary    { flex: 0 0 9rem; }
 .deployguard-col-status     { flex: 0 0 9rem; }
 .deployguard-col-resolution { flex: 0 0 16rem; }
+
+/* Type badges — shared by Packages (packages.js) and Imports (import-history.js),
+ * same classes on both (deployguard-type-{full_backup,selective,plugin_backup,
+ * theme_backup,core_backup}) so this one rule set colors both screens identically. */
+.deployguard-type-badge              { display: inline-block; padding: 2px 7px; border-radius: 3px; font-size: .8em; font-weight: 600; white-space: nowrap; margin-right: 4px; }
+.deployguard-auto-badge              { background: #f0f0f1; color: #50575e; }
+.deployguard-type-full_backup        { background: #fbe9e9; color: #8a2424; }
+.deployguard-type-selective          { background: #e6f4ea; color: #1a6131; }
+.deployguard-type-plugin_backup      { background: #e7f1fd; color: #0a4b78; }
+.deployguard-type-theme_backup       { background: #f3e8fd; color: #5b2d8e; }
+.deployguard-type-core_backup        { background: #fff3cd; color: #6d4c00; }
 
 @media (max-width: 782px) {
     .deployguard-list-header { display: none; }
@@ -300,6 +332,46 @@
     color: #50575e;
     margin: 0;
     max-width: 620px;
+}
+
+/* Tooltip icon — pure CSS hover/focus reveal, no JS. Used for short
+   one-line settings descriptions with a "?" for the fuller explanation. */
+.deployguard-tooltip-wrap {
+    position: relative;
+    display: inline-block;
+    vertical-align: middle;
+}
+.deployguard-tooltip-icon {
+    color: #787c82;
+    cursor: help;
+    font-size: 16px;
+    width: 16px;
+    height: 16px;
+    outline-offset: 2px;
+}
+.deployguard-tooltip-icon:hover,
+.deployguard-tooltip-icon:focus {
+    color: #2271b1;
+}
+.deployguard-tooltip-text {
+    display: none;
+    position: absolute;
+    z-index: 10;
+    left: 0;
+    top: 22px;
+    width: 320px;
+    max-width: 70vw;
+    padding: 8px 10px;
+    background: #1d2327;
+    color: #fff;
+    font-size: 12px;
+    line-height: 1.5;
+    border-radius: 3px;
+    box-shadow: 0 2px 6px rgba(0,0,0,.2);
+}
+.deployguard-tooltip-wrap:hover .deployguard-tooltip-text,
+.deployguard-tooltip-icon:focus + .deployguard-tooltip-text {
+    display: block;
 }
 
 /* Wizard navigation bar */

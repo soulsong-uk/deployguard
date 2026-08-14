@@ -26,6 +26,7 @@ class ImportAjax
         add_action('wp_ajax_deployguard_import_init',     [$this, 'ajax_init']);
         add_action('wp_ajax_deployguard_import_tick',     [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_import_swap',     [$this, 'ajax_swap']);
+        add_action('wp_ajax_deployguard_import_cancel',   [$this, 'ajax_cancel']);
         add_action('wp_ajax_deployguard_import_rollback', [$this, 'ajax_rollback']);
         add_action('wp_ajax_deployguard_import_accept',   [$this, 'ajax_accept']);
     }
@@ -240,8 +241,40 @@ class ImportAjax
         // before acting on it, so a crafted/incorrect ID here can't touch unrelated rows.
         $merge_source_ids = array_values(array_filter(array_map('absint', (array) ($_POST['merge_source_ids'] ?? []))));
 
+        // Same idea, for terms the user chose "Replace" for — "{taxonomy}:{source_term_id}"
+        // keys (see ImportManager::applyAmbiguousTermMatchDecisions()). Each half is
+        // sanitized independently (taxonomy to a safe identifier charset via sanitize_key(),
+        // id via absint()) before being re-validated server-side against this import's own
+        // recorded term_collisions, same never-trust-the-client pattern as merge_source_ids.
+        $merge_term_keys = array_values(array_filter(array_map(
+            static function ($raw): string {
+                $raw = (string) $raw;
+                $sep = strrpos($raw, ':');
+                if ($sep === false) {
+                    return '';
+                }
+                $taxonomy = sanitize_key(substr($raw, 0, $sep));
+                $id       = absint(substr($raw, $sep + 1));
+                return ($taxonomy !== '' && $id > 0) ? ($taxonomy . ':' . $id) : '';
+            },
+            (array) ($_POST['merge_term_keys'] ?? [])
+        )));
+
+        // Plugin file paths ticked on the Full Restore "Ready to Apply" preview
+        // screen (see ImportManager::activePluginsForFullRestoreChecklist()) —
+        // validated against the same file-path shape the checklist itself only
+        // ever offers, so a crafted value here can't reach disablePluginsAfterFullRestore()'s
+        // active_plugins update as anything but a well-formed plugin file entry.
+        $plugins_to_disable = array_values(array_filter(array_map(
+            static function ($raw): string {
+                $raw = (string) $raw;
+                return preg_match('#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#', $raw) ? $raw : '';
+            },
+            (array) ($_POST['plugins_to_disable'] ?? [])
+        )));
+
         $manager = new ImportManager();
-        $result  = $manager->swap($job_id, $merge_source_ids);
+        $result  = $manager->swap($job_id, $merge_source_ids, $merge_term_keys, $plugins_to_disable);
 
         if (!empty($result['error'])) {
             wp_send_json_error(['message' => $result['error']]);
@@ -253,6 +286,25 @@ class ImportAjax
         // the JSON response. The object cache is naturally invalidated on the next page load.
 
         wp_send_json_success($result);
+    }
+
+    /**
+     * Discards an import that finished ticking but was never confirmed — see
+     * ImportManager::cancel()'s docblock for why this is safe (nothing live has
+     * been touched yet at this point) and distinct from ajax_rollback() below.
+     */
+    public function ajax_cancel(): void
+    {
+        $this->verifyNonce();
+
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($job_id)) {
+            wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        (new ImportManager())->cancel($job_id);
+
+        wp_send_json_success();
     }
 
     public function ajax_rollback(): void

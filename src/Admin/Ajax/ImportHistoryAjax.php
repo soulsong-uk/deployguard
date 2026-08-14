@@ -15,6 +15,7 @@ class ImportHistoryAjax
     public function register(): void
     {
         add_action('wp_ajax_deployguard_list_imports', [$this, 'list_imports']);
+        add_action('wp_ajax_deployguard_import_history_delete', [$this, 'ajax_delete']);
     }
 
     public function list_imports(): void
@@ -22,6 +23,29 @@ class ImportHistoryAjax
         $this->verifyNonce();
 
         wp_send_json_success(['imports' => ImportHistory::all()]);
+    }
+
+    /**
+     * Deletes the given history log entries — see ImportHistory::delete()'s
+     * docblock for why a 'pending' entry is refused there regardless of what
+     * gets posted here; ids are only lightly sanitized (id shape, not
+     * existence) since delete() itself validates against real entries.
+     */
+    public function ajax_delete(): void
+    {
+        $this->verifyNonce();
+
+        $ids = array_values(array_filter(array_map(
+            static function ($raw): string {
+                $raw = (string) $raw;
+                return preg_match('/^[0-9]{14}$/', $raw) ? $raw : '';
+            },
+            (array) ($_POST['ids'] ?? [])
+        )));
+
+        ImportHistory::delete($ids);
+
+        wp_send_json_success(['deleted' => $ids]);
     }
 
     private function verifyNonce(): void

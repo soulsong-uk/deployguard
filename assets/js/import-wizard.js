@@ -16,6 +16,8 @@
 (function () {
     'use strict';
 
+    var S = window.DeployGuardStrings.importWizard;
+
     var packagePath     = null;
     var packageName     = '';   // filename only — set when restoring from packages page
     var manifest        = null;
@@ -36,10 +38,21 @@
     window.addEventListener('beforeunload', function (e) {
         if (!jobActive && !pendingDecision) { return; }
         e.preventDefault();
-        e.returnValue = 'A restore is running or an import decision is pending. Leaving now may interrupt it or leave changes unresolved.';
+        e.returnValue = S.beforeUnloadWarning;
     });
 
-    function ajax(action, data, onSuccess, onError) {
+    function ajax(action, data, onSuccess, onError, retriesLeft) {
+        // Opt-in only (default 0) — safe to retry blindly only for cheap,
+        // idempotent, side-effect-free calls (see the verbose-toggle listener
+        // below, the one caller that passes a nonzero value). Every other
+        // call through this shared helper — swap(), init(), rollback(),
+        // accept(), tick — performs a real, sometimes slow, non-idempotent
+        // server-side operation; silently re-firing one of those (e.g.
+        // swap()'s RENAME TABLE sequence) after a timeout/non-JSON response
+        // is not safe, and previously left "Confirm Full Restore" looking
+        // permanently stuck on a large/slow restore (its own onError never
+        // re-enables the button).
+        if (typeof retriesLeft !== 'number') { retriesLeft = 0; }
         var body = new FormData();
         body.append('action', action);
         body.append('nonce', deployguard.nonce);
@@ -60,9 +73,32 @@
             .then(function (r) { return r.json(); })
             .then(function (resp) {
                 if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || 'Unknown error'); }
+                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
             })
-            .catch(function (e) { onError(e.message || 'Network error'); });
+            .catch(function (e) {
+                // A non-JSON response here is almost always WordPress core's own
+                // .maintenance-file gate (see MaintenanceMode.php) transiently
+                // intercepting THIS request — every tick/init/swap request briefly
+                // writes that file for its own duration, and it blocks ANY
+                // concurrent admin-ajax.php call (not just DeployGuard's), before
+                // any plugin code runs, with no way to exempt one action from it.
+                // The "Show Detailed Log" toggle is the one control still clickable
+                // while ticks are polling, so it's the one most likely to land in
+                // that window and get core's "Briefly unavailable for scheduled
+                // maintenance" page back instead of JSON. That window is bracketed
+                // to a single request and normally clears well under a second, so
+                // retry silently rather than surface a confusing parse error for
+                // something that was never a real failure. Only retries on a JSON
+                // parse failure (SyntaxError) — a genuine network/fetch failure
+                // still fails immediately, as before.
+                if (e instanceof SyntaxError && retriesLeft > 0) {
+                    setTimeout(function () {
+                        ajax(action, data, onSuccess, onError, retriesLeft - 1);
+                    }, 400);
+                    return;
+                }
+                onError(e.message || S.errorNetwork);
+            });
     }
 
     function ajaxFile(action, file, onSuccess, onError) {
@@ -73,20 +109,48 @@
         fetch(deployguard.ajax_url, { method: 'POST', body: body })
             .then(function (r) {
                 if (!r.ok) {
-                    throw new Error('Server returned HTTP ' + r.status + '. The file may exceed your server\'s upload size limit (check PHP upload_max_filesize / post_max_size).');
+                    throw new Error(S.uploadHttpError(r.status));
                 }
                 return r.json();
             })
             .then(function (resp) {
                 if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || 'Unknown error'); }
+                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
             })
-            .catch(function (e) { onError(e.message || 'Network error'); });
+            .catch(function (e) { onError(e.message || S.errorNetwork); });
     }
 
     function showError(msg) {
         document.getElementById('deployguard-error-message').textContent = msg;
         document.getElementById('deployguard-error-banner').style.display = '';
+    }
+
+    // Quick-access Verbose Logging toggle (see SettingsAdmin::ajaxToggleVerbose())
+    // — writes the same option the Settings screen's Misc tab does, live: every
+    // export/import tick already re-reads it fresh, so this takes effect
+    // immediately for anything currently running, on any page — including this
+    // wizard's own Step 4 progress log while it's actively polling. Lives in the
+    // persistent header (see wizard.php), not any one step, so it's visible
+    // regardless of entry point (a fresh upload, or ?restore= from Packages,
+    // which skips straight to Step 2). Reverts the checkbox on failure so it
+    // never shows a state that wasn't actually saved.
+    var verboseToggle = document.getElementById('deployguard-verbose-toggle');
+    if (verboseToggle) {
+        verboseToggle.addEventListener('change', function () {
+            var checkbox = this;
+            var enabled  = checkbox.checked;
+            // retriesLeft=2: this toggle is the one control still clickable
+            // while an unrelated tick/init/swap request briefly holds the
+            // WordPress .maintenance file open (see ajax()'s docblock) — a
+            // cheap, idempotent boolean flip, so blind retry here is safe in
+            // a way it isn't for the function's other (default, no-retry) callers.
+            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '' }, function () {
+                // no-op on success — checkbox already reflects the new state
+            }, function (err) {
+                checkbox.checked = !enabled;
+                showError(S.verboseToggleFailedError(err));
+            }, 2);
+        });
     }
 
     function showStep(n) {
@@ -100,7 +164,7 @@
     if (restoreFilename) {
         packageName = restoreFilename;
         var note = document.getElementById('deployguard-restore-from-note');
-        if (note) { note.textContent = 'Restoring from: ' + restoreFilename; note.style.display = ''; }
+        if (note) { note.textContent = S.restoringFromNote(restoreFilename); note.style.display = ''; }
         showStep(2);
         analysePackage();
     }
@@ -112,7 +176,7 @@
 
     document.getElementById('deployguard-btn-upload').addEventListener('click', function () {
         var file = document.getElementById('deployguard-file-input').files[0];
-        if (!file) { showError('Please select a file.'); return; }
+        if (!file) { showError(S.pleaseSelectFile); return; }
         this.disabled = true;
         document.getElementById('deployguard-upload-progress').style.display = '';
         ajaxFile('deployguard_import_upload', file, function (data) {
@@ -159,20 +223,20 @@
         var m    = data.manifest;
         var mode = m.mode || 'selective';
         var html = '<table class="widefat"><tbody>';
-        html += '<tr><th>Source Site</th><td>' + escHtml(data.source_url) + '</td></tr>';
-        html += '<tr><th>WP Version</th><td>' + escHtml(m.source.wp_version) + '</td></tr>';
+        html += '<tr><th>' + S.labelSourceSite + '</th><td>' + escHtml(data.source_url) + '</td></tr>';
+        html += '<tr><th>' + S.labelWpVersion + '</th><td>' + escHtml(m.source.wp_version) + '</td></tr>';
 
-        var modeLabel = isPluginBackup ? 'Plugin Backup'
-                       : isThemeBackup  ? 'Theme Backup'
-                       : isCoreBackup   ? 'Core Backup'
-                       : isFullBackup   ? 'Full Backup'
-                       : 'Selective Deploy';
-        html += '<tr><th>Package Mode</th><td><strong>' + modeLabel + '</strong></td></tr>';
+        var modeLabel = isPluginBackup ? S.modeLabels.plugin
+                       : isThemeBackup  ? S.modeLabels.theme
+                       : isCoreBackup   ? S.modeLabels.core
+                       : isFullBackup   ? S.modeLabels.full
+                       : S.modeLabels.selective;
+        html += '<tr><th>' + S.labelPackageMode + '</th><td><strong>' + modeLabel + '</strong></td></tr>';
 
         if (isPluginBackup) {
             var pb      = m.plugin_backup || {};
             var plugins = pb.plugins || [];
-            html += '<tr><th>Plugins</th><td>';
+            html += '<tr><th>' + S.labelPlugins + '</th><td>';
             if (plugins.length) {
                 html += '<ul style="margin:0;padding-left:1.5em">';
                 plugins.forEach(function (p) {
@@ -180,26 +244,26 @@
                 });
                 html += '</ul>';
             } else {
-                html += 'No plugins recorded.';
+                html += S.noPluginsRecorded;
             }
             html += '</td></tr>';
         } else if (isThemeBackup) {
             var tb     = m.theme_backup || {};
             var themes = tb.themes || [];
-            html += '<tr><th>Themes</th><td>';
+            html += '<tr><th>' + S.labelThemes + '</th><td>';
             if (themes.length) {
                 html += escHtml(themes.map(function (t) { return t.name || t.slug || t; }).join(', '));
             } else {
-                html += 'No themes recorded.';
+                html += S.noThemesRecorded;
             }
             html += '</td></tr>';
         } else if (isCoreBackup) {
             var cbDirs = (m.core_backup && m.core_backup.dirs) || ['wp-admin', 'wp-includes'];
-            html += '<tr><th>Directories</th><td>' + escHtml(cbDirs.join(', ')) + '</td></tr>';
+            html += '<tr><th>' + S.labelDirectories + '</th><td>' + escHtml(cbDirs.join(', ')) + '</td></tr>';
         } else if (isFullBackup) {
             var tables = (m.full_backup && m.full_backup.tables) ? m.full_backup.tables : [];
-            html += '<tr><th>Tables</th><td>' + tables.length + ' database tables</td></tr>';
-            html += '<tr><th>Files</th><td>wp-content directory' + (m.full_backup.include_core ? ' + WordPress core' : '') + '</td></tr>';
+            html += '<tr><th>' + S.labelTables + '</th><td>' + S.tablesCount(tables.length) + '</td></tr>';
+            html += '<tr><th>' + S.labelFiles + '</th><td>' + S.filesRow(m.full_backup.include_core) + '</td></tr>';
         } else {
             var hasPostContent = !!((m.content.post_types || []).length);
             var hasMenus       = !!m.content.include_menus;
@@ -209,59 +273,59 @@
             var hasThemeFiles  = !!m.content.include_themes;
 
             if (hasPostContent) {
-                html += '<tr><th>Post Types</th><td>' + escHtml((m.content.post_types || []).join(', ')) + '</td></tr>';
-                html += '<tr><th>Posts</th><td>' + (m.content.post_ids || []).length + '</td></tr>';
+                html += '<tr><th>' + S.labelPostTypes + '</th><td>' + escHtml((m.content.post_types || []).join(', ')) + '</td></tr>';
+                html += '<tr><th>' + S.labelPosts + '</th><td>' + (m.content.post_ids || []).length + '</td></tr>';
             }
             if (hasMenus) {
-                html += '<tr><th>Menus</th><td>Yes</td></tr>';
+                html += '<tr><th>' + S.labelMenus + '</th><td>' + S.yes + '</td></tr>';
             }
             if (hasMedia) {
-                html += '<tr><th>Media Files</th><td>Yes</td></tr>';
+                html += '<tr><th>' + S.labelMediaFiles + '</th><td>' + S.yes + '</td></tr>';
             }
             if (hasOptions) {
-                html += '<tr><th>Settings</th><td>' + m.options_keys.length + ' option(s)</td></tr>';
+                html += '<tr><th>' + S.labelSettings + '</th><td>' + S.settingsCount(m.options_keys.length) + '</td></tr>';
             }
             if (hasPluginFiles) {
-                html += '<tr><th>Plugin Files</th><td>Yes</td></tr>';
+                html += '<tr><th>' + S.labelPluginFiles + '</th><td>' + S.yes + '</td></tr>';
             }
             if (hasThemeFiles) {
                 var themeSlugs = m.content.theme_slugs || [];
-                html += '<tr><th>Theme Files</th><td>' + (themeSlugs.length ? escHtml(themeSlugs.join(', ')) : 'Yes') + '</td></tr>';
+                html += '<tr><th>' + S.labelThemeFiles + '</th><td>' + (themeSlugs.length ? escHtml(themeSlugs.join(', ')) : S.yes) + '</td></tr>';
             }
             if (!hasPostContent && !hasMenus && !hasMedia && !hasOptions && !hasPluginFiles && !hasThemeFiles) {
-                html += '<tr><th>Content</th><td>No content selected.</td></tr>';
+                html += '<tr><th>' + S.labelContent + '</th><td>' + S.noContentSelected + '</td></tr>';
             }
         }
         html += '</tbody></table>';
 
         if (!isPluginBackup && !isThemeBackup && !isCoreBackup && data.url_mismatch) {
-            html += '<div class="notice notice-warning"><p><strong>URL mismatch detected.</strong> Source: <code>' + escHtml(data.source_url) + '</code> → Destination: <code>' + escHtml(data.destination_url) + '</code>. URLs will be replaced automatically.</p></div>';
+            html += '<div class="notice notice-warning"><p>' + S.urlMismatchNotice(escHtml(data.source_url), escHtml(data.destination_url)) + '</p></div>';
         }
 
         if (!isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup && data.conflicts && data.conflicts.length) {
-            html += '<div class="notice notice-info"><p><strong>Potential conflicts:</strong></p><ul>';
+            html += '<div class="notice notice-info"><p><strong>' + S.potentialConflictsHeading + '</strong></p><ul>';
             data.conflicts.forEach(function (c) { html += '<li>' + escHtml(c.description) + '</li>'; });
             html += '</ul></div>';
         }
 
         if (isFullBackup) {
-            html += '<div class="notice notice-error"><p><strong>Full backup detected.</strong> Restoring this package will replace ALL site content including users and orders.</p></div>';
+            html += '<div class="notice notice-error"><p>' + S.fullBackupNotice + '</p></div>';
             html += renderCompatibility(data.compatibility || []);
         }
 
         if (isPluginBackup) {
-            html += '<div class="notice notice-info"><p><strong>Plugin backup detected.</strong> Only the backed-up plugin directories will be overwritten. No database changes will be made.</p></div>';
+            html += '<div class="notice notice-info"><p>' + S.pluginBackupNotice + '</p></div>';
             // Populate the plugin restore list for step 3-plugin
             renderPluginRestoreList(m.plugin_backup || {}, data.current_versions || {});
         }
 
         if (isThemeBackup) {
-            html += '<div class="notice notice-info"><p><strong>Theme backup detected.</strong> Only the backed-up theme directories will be overwritten. No database changes will be made.</p></div>';
+            html += '<div class="notice notice-info"><p>' + S.themeBackupNotice + '</p></div>';
             renderThemeRestoreInfo(m.theme_backup || {}, data.current_versions || {});
         }
 
         if (isCoreBackup) {
-            html += '<div class="notice notice-info"><p><strong>Core backup detected.</strong> Only wp-admin and wp-includes will be overwritten. No database changes will be made.</p></div>';
+            html += '<div class="notice notice-info"><p>' + S.coreBackupNotice + '</p></div>';
             renderCoreRestoreInfo(m.core_backup || {});
         }
 
@@ -287,7 +351,7 @@
             if (hasErrors) {
                 var banner = document.createElement('div');
                 banner.className = 'notice notice-error';
-                banner.innerHTML = '<p><strong>Restore blocked.</strong> Fix the errors listed in the compatibility table before proceeding.</p>';
+                banner.innerHTML = '<p>' + S.restoreBlockedNotice + '</p>';
                 document.getElementById('deployguard-analysis-results').appendChild(banner);
             }
         }
@@ -330,7 +394,7 @@
     function renderCompatibility(checks) {
         if (!checks || !checks.length) { return ''; }
         var icons = { ok: '&#x2705;', warn: '&#x26A0;&#xFE0F;', error: '&#x274C;', info: '&#x2139;&#xFE0F;' };
-        var html = '<h3 style="margin-top:16px">Restore Compatibility</h3>';
+        var html = '<h3 style="margin-top:16px">' + S.restoreCompatibilityHeading + '</h3>';
         html += '<table class="widefat" style="margin-bottom:12px"><tbody>';
         checks.forEach(function (c) {
             var icon = icons[c.status] || icons.info;
@@ -345,12 +409,12 @@
         var plugins = pb.plugins || [];
         var el      = document.getElementById('deployguard-plugin-restore-list');
         if (!plugins.length) {
-            el.innerHTML = '<p>No plugin information found in this package.</p>';
+            el.innerHTML = '<p>' + S.noPluginInfo + '</p>';
             return;
         }
         var html = '<table class="widefat"><thead><tr>'
             + '<th style="width:2em"><input type="checkbox" id="deployguard-plugin-cb-all" checked /></th>'
-            + '<th>Plugin</th><th style="width:14em">Installed &rarr; Import</th>'
+            + '<th>' + S.columnPlugin + '</th><th style="width:14em">' + S.columnInstalledImport + '</th>'
             + '</tr></thead><tbody>';
         plugins.forEach(function (p) {
             var current = (currentVersions && currentVersions[p.slug]) || '';
@@ -397,7 +461,7 @@
             el.innerHTML = '';
             return;
         }
-        var html = '<p style="margin:0 0 6px"><label><input type="checkbox" id="' + allCbId + '" checked /> <strong>Select all</strong></label></p>'
+        var html = '<p style="margin:0 0 6px"><label><input type="checkbox" id="' + allCbId + '" checked /> <strong>' + S.selectAll + '</strong></label></p>'
             + '<div style="display:flex;flex-wrap:wrap;gap:4px 20px">';
         slugs.forEach(function (slug) {
             html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> ' + escHtml(slug) + '</label>';
@@ -432,11 +496,11 @@
         var themes = tb.themes || [];
         var el     = document.getElementById('deployguard-theme-restore-list');
         if (!themes.length) {
-            el.innerHTML = '<p>No theme information found in this package.</p>';
+            el.innerHTML = '<p>' + S.noThemeInfo + '</p>';
             return;
         }
-        var html = '<p>The following themes will be restored:</p>'
-            + '<table class="widefat"><thead><tr><th>Theme</th><th style="width:14em">Installed &rarr; Import</th></tr></thead><tbody>';
+        var html = '<p>' + S.themesWillBeRestored + '</p>'
+            + '<table class="widefat"><thead><tr><th>' + S.columnTheme + '</th><th style="width:14em">' + S.columnInstalledImport + '</th></tr></thead><tbody>';
         themes.forEach(function (t) {
             var slug    = t.slug || t; // tolerate older packages: plain slug strings
             var name    = t.name || slug;
@@ -452,7 +516,7 @@
     function renderCoreRestoreInfo(cb) {
         var dirs = cb.dirs || ['wp-admin', 'wp-includes'];
         document.getElementById('deployguard-core-restore-info').innerHTML =
-            '<p>The following directories will be restored: <code>' + escHtml(dirs.join('</code>, <code>')) + '</code></p>';
+            '<p>' + S.directoriesWillBeRestored(escHtml(dirs.join('</code>, <code>'))) + '</p>';
     }
 
     function goToStep1() {
@@ -663,18 +727,22 @@
                     renderPreview(lastPreview);
                     renderFilesSummary(manifest);
                     renderAmbiguousMatches(data.ambiguous_matches || []);
+                    renderAmbiguousTermMatches(data.ambiguous_term_matches || []);
                     document.getElementById('deployguard-preview-wrap').style.display = '';
                 }
             } else if (data.done) {
                 stopPolling();
+                // No longer relevant once the run has finished — nothing left to poll.
+                var verboseToggleWrap = document.getElementById('deployguard-verbose-toggle-wrap');
+                if (verboseToggleWrap) { verboseToggleWrap.style.display = 'none'; }
                 if (isPluginBackup) {
                     var plugins = (manifest.plugin_backup && manifest.plugin_backup.plugins) || [];
                     plugins.forEach(function (p) {
-                        updateProgress(100, 'Restored: ' + (p.name || p.slug));
+                        updateProgress(100, S.restoredItem(p.name || p.slug));
                     });
-                    updateProgress(100, plugins.length ? '' : 'Plugin files restored.');
-                    document.getElementById('deployguard-done-title').textContent = 'Plugin Files Restored!';
-                    document.getElementById('deployguard-done-text').textContent  = 'Plugin files have been restored. No database changes were made — rollback is not applicable.';
+                    updateProgress(100, plugins.length ? '' : S.pluginFilesRestored);
+                    document.getElementById('deployguard-done-title').textContent = S.pluginFilesRestoredTitle;
+                    document.getElementById('deployguard-done-text').textContent  = S.pluginFilesRestoredText;
                     document.getElementById('deployguard-btn-rollback').style.display = 'none';
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
@@ -682,10 +750,10 @@
                 } else if (isThemeBackup) {
                     var themes = (manifest.theme_backup && manifest.theme_backup.themes) || [];
                     themes.forEach(function (slug) {
-                        updateProgress(100, 'Restored theme: ' + slug);
+                        updateProgress(100, S.restoredTheme(slug));
                     });
-                    document.getElementById('deployguard-done-title').textContent = 'Theme Files Restored!';
-                    document.getElementById('deployguard-done-text').textContent  = 'Theme files have been restored. No database changes were made.';
+                    document.getElementById('deployguard-done-title').textContent = S.themeFilesRestoredTitle;
+                    document.getElementById('deployguard-done-text').textContent  = S.themeFilesRestoredText;
                     document.getElementById('deployguard-btn-rollback').style.display = 'none';
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
@@ -693,10 +761,10 @@
                 } else if (isCoreBackup) {
                     var dirs = (manifest.core_backup && manifest.core_backup.dirs) || [];
                     dirs.forEach(function (d) {
-                        updateProgress(100, 'Restored: ' + d);
+                        updateProgress(100, S.restoredItem(d));
                     });
-                    document.getElementById('deployguard-done-title').textContent = 'WordPress Core Restored!';
-                    document.getElementById('deployguard-done-text').textContent  = 'Core files have been restored. No database changes were made.';
+                    document.getElementById('deployguard-done-title').textContent = S.coreRestoredTitle;
+                    document.getElementById('deployguard-done-text').textContent  = S.coreRestoredText;
                     document.getElementById('deployguard-btn-rollback').style.display = 'none';
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
@@ -712,19 +780,19 @@
                     // snapshot taken before the import) tells us which case this actually is.
                     renderImportSummary(manifest, []);
                     renderPostImportWarnings(data.warnings);
-                    document.getElementById('deployguard-done-title').textContent = 'Import Complete!';
+                    document.getElementById('deployguard-done-title').textContent = S.importCompleteTitle;
                     if (data.options_changed) {
-                        document.getElementById('deployguard-done-text').textContent = 'Settings were applied directly to the database — there was no other content to preview first. Rollback can still undo just this settings change.';
+                        document.getElementById('deployguard-done-text').textContent = S.settingsAppliedDirectlyText;
                         document.getElementById('deployguard-btn-rollback').style.display = '';
                     } else {
-                        document.getElementById('deployguard-done-text').textContent  = 'No content required a database change, so nothing needed review — rollback is not applicable.';
+                        document.getElementById('deployguard-done-text').textContent  = S.nothingToReviewText;
                         document.getElementById('deployguard-btn-rollback').style.display = 'none';
                     }
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
                 } else {
                     renderImportSummary(manifest, lastPreview);
-                    updateProgress(100, 'Complete');
+                    updateProgress(100, S.completeLabel);
                 }
                 document.getElementById('deployguard-done-wrap').style.display = '';
             } else {
@@ -758,7 +826,7 @@
     function renderPreview(preview) {
         var html = '<table class="widefat"><thead><tr><th>Post Type</th><th>Incoming</th><th>Current (live)</th></tr></thead><tbody>';
         preview.forEach(function (row) {
-            var label = row.post_type === 'nav_menu' ? 'Navigation Menus' : row.post_type;
+            var label = row.post_type === 'nav_menu' ? S.navMenusLabel : row.post_type;
             html += '<tr><td>' + escHtml(label) + '</td><td>' + row.incoming + '</td><td>' + row.live_current + '</td></tr>';
         });
         html += '</tbody></table>';
@@ -780,20 +848,19 @@
         if (!target) { return; }
         if (!matches || !matches.length) { target.innerHTML = ''; return; }
 
-        var html = '<div class="notice notice-warning inline"><p><strong>Some imported pages share an ID with different existing pages</strong> — '
-            + 'this usually means a page was copied and reworked into new content. Choose how to handle each one:</p></div>';
+        var html = '<div class="notice notice-warning inline"><p>' + S.ambiguousIntro + '</p></div>';
         html += '<table class="widefat" style="margin-bottom:12px"><thead><tr>'
-            + '<th>Incoming</th><th>Currently on this site</th><th>Choice</th></tr></thead><tbody>';
+            + '<th>' + S.columnIncoming + '</th><th>' + S.columnCurrentlyOnSite + '</th><th>' + S.columnChoice + '</th></tr></thead><tbody>';
         matches.forEach(function (m) {
             var name = 'deployguard-ambig-' + m.source_id;
             html += '<tr>'
-                + '<td><strong>' + escHtml(m.source_title || '(untitled)') + '</strong></td>'
-                + '<td>' + escHtml(m.live_title || '(untitled)') + ' <span class="description">(ID ' + m.source_id
+                + '<td><strong>' + escHtml(m.source_title || S.untitled) + '</strong></td>'
+                + '<td>' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
                 + ', slug: ' + escHtml(m.live_slug || '') + ')</span></td>'
                 + '<td>'
-                + '<label><input type="radio" name="' + name + '" value="new" checked> Create as new page</label><br>'
+                + '<label><input type="radio" name="' + name + '" value="new" checked> ' + S.createAsNewPage + '</label><br>'
                 + '<label><input type="radio" name="' + name + '" value="merge" class="deployguard-ambig-choice" data-source-id="' + m.source_id + '"> '
-                + 'Update "' + escHtml(m.live_title || '(untitled)') + '" in place</label>'
+                + S.updateInPlace(escHtml(m.live_title || S.untitled)) + '</label>'
                 + '</td>'
                 + '</tr>';
         });
@@ -809,9 +876,112 @@
             .map(function (el) { return el.getAttribute('data-source-id'); });
     }
 
+    /**
+     * Term-side sibling of renderAmbiguousMatches() — see ConflictResolver::
+     * resolveTerm()/resolveTermTaxonomy()'s collision branches and
+     * ImportManager::applyAmbiguousTermMatchDecisions(). Each row is a source term
+     * (category, tag, nav_menu term, or any other taxonomy) whose id collided with
+     * an unrelated live term. "Update" (a fresh, guaranteed-free id — nothing on
+     * the destination touched) is pre-selected, matching the safe default that
+     * already applies if the user does nothing; "Replace" is an explicit opt-in
+     * that overwrites the destination's colliding term. Separate container/
+     * function from the posts version — the row shape (name/slug/taxonomy vs
+     * title/slug) and the collateral-damage warning differ.
+     */
+    function renderAmbiguousTermMatches(matches) {
+        var target = document.getElementById('deployguard-ambiguous-term-matches');
+        if (!target) { return; }
+        if (!matches || !matches.length) { target.innerHTML = ''; return; }
+
+        var html = '<div class="notice notice-warning inline"><p>' + S.ambiguousTermsIntro + '</p></div>';
+        html += '<table class="widefat" style="margin-bottom:12px"><thead><tr>'
+            + '<th>' + S.columnIncoming + '</th><th>' + S.columnCurrentlyOnSite + '</th><th>' + S.columnChoice + '</th></tr></thead><tbody>';
+        matches.forEach(function (m) {
+            var key  = m.taxonomy + ':' + m.source_term_id;
+            var name = 'deployguard-ambig-term-' + key.replace(/[^a-zA-Z0-9]/g, '-');
+            var liveDisplay = escHtml(m.live_name || S.untitled) + ' ' + S.inTaxonomy(escHtml(m.live_taxonomy || ''));
+            html += '<tr>'
+                + '<td><strong>' + escHtml(m.source_name || S.untitled) + '</strong> <span class="description">' + S.inTaxonomy(escHtml(m.taxonomy)) + '</span></td>'
+                + '<td>' + liveDisplay + '</td>'
+                + '<td>'
+                + '<label><input type="radio" name="' + name + '" value="update" checked> ' + S.updateChoiceLabel + '</label><br>'
+                + '<label><input type="radio" name="' + name + '" value="replace" class="deployguard-ambig-term-choice" data-term-key="' + escHtml(key) + '"> '
+                + S.replaceChoiceLabel(liveDisplay) + '</label>'
+                + '</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table>';
+        target.innerHTML = html;
+    }
+
+    // Term-side sibling of gatherMergeSourceIds() — "{taxonomy}:{source_term_id}"
+    // keys currently set to "Replace", sent alongside Confirm & Apply.
+    function gatherMergeTermKeys() {
+        return Array.from(document.querySelectorAll('.deployguard-ambig-term-choice:checked'))
+            .map(function (el) { return el.getAttribute('data-term-key'); });
+    }
+
+    // Conservative, code-only threshold (not a user setting) for the advisory note
+    // below — above this, a synchronous in-admin restore is more likely to run into
+    // a host's execution time limit than a typical site's package.
+    var LARGE_PACKAGE_ADVISORY_BYTES = 150 * 1024 * 1024;
+
+    function formatBytes(bytes) {
+        if (bytes > 1048576) { return (bytes / 1048576).toFixed(1) + ' MB'; }
+        if (bytes > 1024)    { return (bytes / 1024).toFixed(1) + ' KB'; }
+        return bytes + ' B';
+    }
+
     function renderFullRestorePreview(data) {
-        var html = '<p>Staged: <strong>' + (data.table_count || 0) + ' tables</strong> ready to replace live data.</p>';
+        var html = '<p>' + S.stagedTables(data.table_count || 0) + '</p>';
+        if ((data.package_size || 0) > LARGE_PACKAGE_ADVISORY_BYTES) {
+            html += '<p class="deployguard-notice deployguard-notice-info">'
+                + S.largePackageAdvisory(formatBytes(data.package_size)) + '</p>';
+        }
         document.getElementById('deployguard-full-preview-info').innerHTML = html;
+
+        renderFullRestorePluginsChecklist(data.active_plugins || [], !!data.plugin_checklist_locked);
+    }
+
+    /**
+     * "Disable after restore" checklist on the Full Restore preview screen —
+     * mirrors the standalone installer's identical Preflight-step feature
+     * (resources/installer/assets/wizard.js). data.active_plugins/
+     * plugin_checklist_locked come from ImportManager::tickRestoreSwapPreview().
+     */
+    function renderFullRestorePluginsChecklist(activePlugins, locked) {
+        var wrap = document.getElementById('deployguard-full-restore-plugins-wrap');
+        var list = document.getElementById('deployguard-full-restore-plugins-list');
+        if (!wrap || !list) { return; }
+
+        list.innerHTML = '';
+
+        if (activePlugins.length) {
+            activePlugins.forEach(function (p) {
+                var label = document.createElement('label');
+                label.style.display = 'block';
+                var cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.className = 'deployguard-full-restore-plugin-cb';
+                cb.value = p.file;
+                label.appendChild(cb);
+                label.appendChild(document.createTextNode(' ' + (p.name || p.file)));
+                list.appendChild(label);
+            });
+            wrap.style.display = '';
+        } else if (locked) {
+            list.innerHTML = '<p class="description" style="margin:0">' + escHtml(S.fullRestorePluginsLockedNotice) + '</p>';
+            wrap.style.display = '';
+        } else {
+            wrap.style.display = 'none';
+        }
+    }
+
+    function gatherFullRestorePluginsToDisable() {
+        return Array.prototype.map.call(
+            document.querySelectorAll('.deployguard-full-restore-plugin-cb:checked'),
+            function (cb) { return cb.value; }
+        );
     }
 
     /**
@@ -823,12 +993,12 @@
     function fileSummaryLines(m) {
         var c     = (m && m.content) || {};
         var lines = [];
-        if (c.include_media)  { lines.push('Media files'); }
+        if (c.include_media)  { lines.push(S.mediaFilesLine); }
         if (c.include_plugins && (c.plugin_slugs || []).length) {
-            lines.push('Plugin files: ' + escHtml(c.plugin_slugs.join(', ')));
+            lines.push(S.pluginFilesLine(escHtml(c.plugin_slugs.join(', '))));
         }
         if (c.include_themes && (c.theme_slugs || []).length) {
-            lines.push('Theme files: ' + escHtml(c.theme_slugs.join(', ')));
+            lines.push(S.themeFilesLine(escHtml(c.theme_slugs.join(', '))));
         }
         return lines;
     }
@@ -847,8 +1017,7 @@
         if (!lines.length) { target.innerHTML = ''; return; }
 
         var html = '<p class="deployguard-notice deployguard-notice-info">'
-            + '<strong>Already written to disk this import:</strong> ' + lines.join(', ')
-            + ' — these are not affected by Confirm &amp; Apply below.</p>';
+            + S.alreadyWrittenToDiskNote(lines.join(', ')) + '</p>';
         target.innerHTML = html;
     }
 
@@ -856,19 +1025,19 @@
         var lines = [];
 
         (preview || []).forEach(function (row) {
-            var label = row.post_type === 'nav_menu' ? 'Navigation Menus' : row.post_type;
+            var label = row.post_type === 'nav_menu' ? S.navMenusLabel : row.post_type;
             lines.push(escHtml(label) + ': ' + row.incoming);
         });
         lines = lines.concat(fileSummaryLines(m));
         if (m && m.options_keys && m.options_keys.length) {
-            lines.push('Settings: ' + m.options_keys.length + ' option(s)');
+            lines.push(S.settingsLine(m.options_keys.length));
         }
 
         var target = document.getElementById('deployguard-done-summary');
         if (!target) { return; }
         if (!lines.length) { target.innerHTML = ''; return; }
 
-        var html = '<p><strong>Imported:</strong></p><ul style="margin:0 0 12px 1.2em">';
+        var html = '<p><strong>' + S.importedHeading + '</strong></p><ul style="margin:0 0 12px 1.2em">';
         lines.forEach(function (l) { html += '<li>' + l + '</li>'; });
         html += '</ul>';
         target.innerHTML = html;
@@ -890,47 +1059,73 @@
     // ---- Confirm selective swap ----
     document.getElementById('deployguard-btn-confirm-swap').addEventListener('click', function () {
         this.disabled = true;
-        ajax('deployguard_import_swap', { job_id: jobId, merge_source_ids: gatherMergeSourceIds() }, function (data) {
+        ajax('deployguard_import_swap', { job_id: jobId, merge_source_ids: gatherMergeSourceIds(), merge_term_keys: gatherMergeTermKeys() }, function (data) {
             console.log('[DEPLOYGUARD] swap diagnostic:', data.diagnostic);
             pendingDecision = true;
             document.getElementById('deployguard-preview-wrap').style.display = 'none';
             renderImportSummary(manifest, lastPreview);
             renderPostImportWarnings(data.warnings);
             document.getElementById('deployguard-done-wrap').style.display = '';
-            updateProgress(100, 'Deployed!');
+            updateProgress(100, S.deployedLabel);
         }, function (err) { showError(err); });
     });
 
     // ---- Confirm full restore swap ----
     document.getElementById('deployguard-btn-confirm-restore').addEventListener('click', function () {
-        if (!confirm('Are you absolutely sure? This will replace ALL database tables and files on the live site.')) { return; }
-        this.disabled = true;
-        ajax('deployguard_import_swap', { job_id: jobId }, function () {
+        if (!confirm(S.confirmFullRestore)) { return; }
+        var btn = this;
+        btn.disabled = true;
+        ajax('deployguard_import_swap', { job_id: jobId, plugins_to_disable: gatherFullRestorePluginsToDisable() }, function () {
             pendingDecision = true;
             document.getElementById('deployguard-full-preview-wrap').style.display = 'none';
             document.getElementById('deployguard-done-wrap').style.display = '';
-            updateProgress(100, 'Restore complete!');
-        }, function (err) { showError(err); });
+            updateProgress(100, S.restoreCompleteLabel);
+        }, function (err) {
+            // Re-enable so a failed swap (e.g. a slow restore that hit the
+            // server's execution-time limit) doesn't leave this button
+            // permanently stuck — the only way forward before this fix was
+            // reloading the whole wizard from scratch.
+            btn.disabled = false;
+            showError(err);
+        });
+    });
+
+    // ---- Cancel import (pre-swap only — nothing live has been touched yet at
+    // this point, so this is a plain discard, not a rollback). Shared by both
+    // the selective and full-restore preview screens, since the action is
+    // identical either way — unlike Confirm, which needs a different AJAX
+    // payload per import type. ----
+    document.querySelectorAll('.deployguard-btn-cancel-import').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            if (!confirm(S.confirmCancelImport)) { return; }
+            btn.disabled = true;
+            ajax('deployguard_import_cancel', { job_id: jobId }, function () {
+                window.location.href = deployguard.admin_url + 'admin.php?page=deployguard-import';
+            }, function (err) {
+                btn.disabled = false;
+                showError(S.cancelImportFailedError(err));
+            });
+        });
     });
 
     // ---- Accept ----
     document.getElementById('deployguard-btn-accept').addEventListener('click', function () {
-        if (!confirm('Accept this import? This finalizes it and removes the rollback backup.')) { return; }
+        if (!confirm(S.confirmAccept)) { return; }
         this.disabled = true;
         ajax('deployguard_import_accept', {}, function () {
             pendingDecision = false;
-            alert('Import accepted. The rollback backup has been removed.');
+            alert(S.acceptedAlert);
             location.reload();
         }, function (err) { showError(err); });
     });
 
     // ---- Rollback ----
     document.getElementById('deployguard-btn-rollback').addEventListener('click', function () {
-        if (!confirm('Are you sure you want to rollback? This reverts the database changes from this import. Files already written to disk (media, plugin, or theme files, if any) are not affected and will remain as imported.')) { return; }
+        if (!confirm(S.confirmRollback)) { return; }
         this.disabled = true;
         ajax('deployguard_import_rollback', {}, function () {
             pendingDecision = false;
-            alert('Rollback complete. The database changes from this import have been reverted. Files already written to disk, if any, are not affected.');
+            alert(S.rollbackCompleteAlert);
             location.reload();
         }, function (err) { showError(err); });
     });
@@ -945,11 +1140,11 @@
     function versionCompareCell(current, importVersion) {
         importVersion = importVersion || '';
         if (current === '') {
-            return 'not installed &rarr; ' + escHtml(importVersion);
+            return S.notInstalledArrow(escHtml(importVersion));
         }
         if (current === importVersion) {
             return escHtml(importVersion);
         }
-        return escHtml(current) + ' &rarr; ' + escHtml(importVersion);
+        return S.versionArrow(escHtml(current), escHtml(importVersion));
     }
 })();

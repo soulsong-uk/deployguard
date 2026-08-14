@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 1.8.17
+Stable tag: 1.8.24
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,55 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.24 =
+* Fix: Full Backup's 'Database Only' checkbox produced a literal '-db' package name instead of the domain-rooted name plus '-db' when the name field was empty
+
+= 1.8.23 =
+* Fix: Selective Deploy's 'Select these changes' no longer force-checks Media Files when only plugins/themes/settings changed with no actual post content changed
+
+= 1.8.22 =
+* Add: Full Backup restores via the Import Wizard can now offer to disable specific plugins after restore (Pro), mirroring the standalone installer
+* Fix: 'Show Detailed Log' toggle could freeze the Import Wizard by blindly retrying a non-idempotent request
+* Fix: package-name fields leaking values between sites via browser autofill
+* Add: standalone installer's Full Backup restore gets a 'delete existing wp-content before restoring' destructive-import option
+* Change: consistent 'bracketed card' admin UI design across Settings, Export, Import, Packages, and Import History pages
+* Change: Packages page splits Manual/Automatic backups into separate cards with independent select-all
+* Add: Import History can delete resolved history entries, individually or via select-all
+* Change: Export Wizard's Database Only option now appends '-db' to the export name automatically
+* Add: Deploy Change Tracking now also tracks plugin/theme updates and new media uploads, with a new 'include related media' option
+* Fix: Deploy Change Tracking's plugin/theme detection didn't reach the Tracking Deploy panel's actual export job
+
+= 1.8.21 =
+* Fix: Bug fix for selecting DIVI theme layouts
+* Change: Updated the Theme Settings tooltip wording, with the Divi-reference sentence now shown only when Divi is active, on both the Selective Deploy and Tracking Deploy screens
+
+= 1.8.20 =
+* Add: New "Tracking Deploy" mode (Pro) on the Export page — a single-screen view built from exactly what's changed since your last deploy, with simplified checkboxes, a plain changed-pages list, and one-line settings descriptions with a "?" tooltip for detail
+* Add: "Reset Current Export Baseline" and "Reset Selected" actions directly on the Export page for Tracking Deploy, in addition to Settings -> Features
+* Fix: Selective export could fatal with a JSON parse error when any post type was included, due to a leftover unrenamed variable
+* Fix: change-tracking date comparisons used the database server's timezone instead of UTC, silently missing recent edits on servers not set to UTC
+* Fix: the change tracker could falsely flag "Plugin Settings changed" from its own internal bookkeeping option, and separately from common plugin/theme cache and log options (Elementor, EventON, Members) that regenerate on their own
+* Fix: newly-registered but empty widget types no longer falsely flag "Widgets changed"
+* Fix: Divi Theme Builder templates, block theme Global Styles, and ACF/SCF field groups are now correctly tracked for changes, and correctly included when using "Select these" on Selective Deploy, even when no separate settings value changed
+* Change: "Plugin Settings" and "Other Settings" export groups are merged back into one, less confusing group
+* Change: the page picker on Selective Deploy no longer auto-expands when Pages is checked
+
+= 1.8.19 =
+* Fix: Divi pages created via "create as new page" import conflicts no longer show blank in Divi Builder (bigint ID-remap clamping bug)
+* Fix: dg-installer.php no longer misidentifies cached option content as a CREATE TABLE statement, which could corrupt wp_options on restore
+* Fix: cross-table-prefix imports now remap usermeta meta_keys and option_names that embed the old table prefix (capabilities, user_roles, and related keys)
+* Fix: .maintenance file now clears as soon as a restore actually completes, not only when the installer is deleted
+* Add: Settings page can detect and clean up leftover Full Backup/installer files left on the server
+* Add: Export Wizard splits Theme, Plugin, and Other Settings into separate selectable groups, with source-scanned attribution now catching non-autoloaded plugin options that were previously missed
+* Add: Cancel Import button clears staging tables and tmp files and returns to the import page
+* Fix: Selective imports of settings-only packages no longer falsely show "posts" as an affected table, and large option sets no longer silently break Rollback
+
+= 1.8.18 =
+* Fix: postmeta/term meta/post_parent/term_relationships silently failed to follow a page's reassigned ID after an import conflict (MySQL unsigned-column clamping bug in the remap logic)
+* Fix: Full Restore no longer risks silent data loss if interrupted mid-swap - pending-backup state is now recorded before the swap runs, not after
+* Fix: standalone installer and in-admin import now fail loudly with a clear message if a backup package is missing a table's SQL, instead of a confusing "table doesn't exist" error later
+* Add: advisory note on Full Restore suggesting the standalone installer for very large packages
 
 = 1.8.17 =
 * Add: opt-in 'Remove All Data' setting (Misc tab) permanently deletes all DeployGuard packages and leftover database tables when the plugin is uninstalled; off by default

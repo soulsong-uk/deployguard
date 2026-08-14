@@ -2,6 +2,7 @@
 
 namespace DeployGuard\Admin;
 
+use DeployGuard\Export\DeployTracker;
 use DeployGuard\Licensing\Tier;
 
 defined('ABSPATH') || exit;
@@ -146,9 +147,17 @@ class AdminMenu
         }
 
         wp_enqueue_script(
+            'deployguard-strings',
+            DEPLOYGUARD_PLUGIN_URL . 'assets/js/strings.js',
+            [],
+            DEPLOYGUARD_VERSION,
+            true
+        );
+
+        wp_enqueue_script(
             'deployguard-' . $script,
             DEPLOYGUARD_PLUGIN_URL . 'assets/js/' . $script . '.js',
-            [],
+            ['deployguard-strings'],
             DEPLOYGUARD_VERSION,
             true
         );
@@ -159,6 +168,10 @@ class AdminMenu
             'nonce'     => wp_create_nonce('deployguard_ajax'),
             'autoBackupRetentionDays' => (int) (((array) get_option('deployguard_auto_backup', []))['retention_days'] ?? 0),
             'is_pro'    => Tier::isPro(),
+            // Current Verbose Logging state, for the quick-toggle checkboxes on the
+            // Import History and Export Wizard screens (see SettingsAdmin::
+            // ajaxToggleVerbose()) to reflect on page load without an extra round trip.
+            'verbose_logging' => !empty(((array) get_option('deployguard_export', []))['verbose']),
             'package_name_defaults' => (array) get_option('deployguard_package_name_defaults', []),
             'domain_root' => (function () {
                 $general  = (array) get_option('deployguard_general', []);
@@ -186,6 +199,29 @@ class AdminMenu
             $deployguard_localize_data['menu_referenced_pages'] = array_map(
                 static fn(array $r): array => ['id' => (int) $r['ID'], 'title' => $r['post_title'], 'slug' => $r['post_name']],
                 $rows
+            );
+
+            // "What's changed since it was last exported" — drives the Export
+            // Wizard's changes banner and its "Select these" auto-fill. See
+            // DeployTracker's class docblock for what updates this and when.
+            $deployguard_localize_data['deploy_changes'] = (new DeployTracker())->computeChanges();
+
+            // Settings-group label/short_description/description, straight from
+            // OptionsWhitelist::getGroups() — the single source of truth for this
+            // text. The changes banner and the Tracking Deploy panel both read
+            // from this instead of duplicating the copy by hand in strings.js,
+            // so any group's Selective Deploy (PHP-rendered) and Tracking Deploy
+            // (JS-rendered) tooltip text can never drift out of sync, and there's
+            // exactly one place to edit it — including anything OptionsWhitelist
+            // itself already computes conditionally (e.g. Theme Settings' Divi
+            // sentence, only present when Divi is active).
+            $deployguard_localize_data['option_groups_info'] = array_map(
+                static fn(array $g): array => [
+                    'label'             => $g['label'],
+                    'short_description' => $g['short_description'] ?? '',
+                    'description'       => $g['description'] ?? '',
+                ],
+                \DeployGuard\Options\OptionsWhitelist::getGroups()
             );
         }
 

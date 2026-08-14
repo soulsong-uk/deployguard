@@ -5,6 +5,8 @@ namespace DeployGuard\Admin;
 defined('ABSPATH') || exit;
 
 use DeployGuard\AutoUpdate\AutoUpdateHooks;
+use DeployGuard\Export\DeployTracker;
+use DeployGuard\Filesystem\Fs;
 
 /**
  * Handles every settings form on the tabbed Settings screen (General,
@@ -14,6 +16,17 @@ use DeployGuard\AutoUpdate\AutoUpdateHooks;
  * is a self-contained capability+nonce check, sanitize, update_option(),
  * redirect; assumes templates/settings/index.php is the only page that
  * submits these actions.
+ *
+ * One exception: ajaxToggleVerbose() IS a real AJAX handler (wp_ajax_), not a
+ * form submit — the Verbose Logging setting also has quick-access checkboxes
+ * on the Import History and Export Wizard screens (see import-history.js/
+ * export-wizard.js) so it can be flipped without leaving whatever's running,
+ * unlike every other setting here. It writes the exact same
+ * deployguard_export['verbose'] option the Misc tab's form does; both
+ * ExportManager::verboseExportLogging() and ImportManager::
+ * verboseImportLogging() already re-read that option fresh on every tick, so
+ * toggling it takes effect on the very next tick of anything currently
+ * running, on any page, with no other wiring needed.
  */
 class SettingsAdmin
 {
@@ -26,8 +39,35 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_auto_update', [$this, 'saveAutoUpdate']);
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
         add_action('admin_post_deployguard_save_uninstall', [$this, 'saveUninstall']);
+        add_action('admin_post_deployguard_save_deploy_tracking', [$this, 'saveDeployTracking']);
+        add_action('admin_post_deployguard_reset_deploy_baseline', [$this, 'resetDeployBaseline']);
         add_action('admin_post_deployguard_reset_settings', [$this, 'resetSettings']);
+        add_action('admin_post_deployguard_cleanup_leftovers', [$this, 'cleanupLeftovers']);
         add_action('admin_post_deployguard_enable_native_auto_update', [$this, 'enableNativeAutoUpdate']);
+        add_action('wp_ajax_deployguard_toggle_verbose', [$this, 'ajaxToggleVerbose']);
+    }
+
+    /**
+     * Quick-access AJAX toggle for Verbose Logging — see class docblock. Reused
+     * as-is by both the Import History and Export Wizard checkboxes (same
+     * action, same option, no import/export-specific behavior).
+     */
+    public function ajaxToggleVerbose(): void
+    {
+        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
+            wp_send_json_error(['message' => 'Invalid security token.'], 403);
+        }
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
+        }
+
+        $enabled = !empty($_POST['enabled']);
+
+        $settings            = (array) get_option('deployguard_export', []);
+        $settings['verbose'] = $enabled;
+        update_option('deployguard_export', $settings);
+
+        wp_send_json_success(['verbose' => $enabled]);
     }
 
     /**
@@ -51,6 +91,7 @@ class SettingsAdmin
             'deployguard_features',
             'deployguard_reinstall',
             'deployguard_export',
+            'deployguard_deploy_tracking',
             'deployguard_auto_update',
             'deployguard_update_notify',
             'deployguard_uninstall',
@@ -60,6 +101,87 @@ class SettingsAdmin
 
         wp_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => 'misc', 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * Scans ABSPATH itself, one level (non-recursive — mirrors the standalone
+     * installer's own self-detection glob in ExportAjax::buildInstallerLoaderSource(),
+     * which only ever looks beside dg-installer.php, not a broader crawl) for
+     * leftover dg-installer.php/dg-installer/ and loose Full Backup packages.
+     * An admin who never clicked the installer wizard's own "Delete Installer"
+     * step otherwise leaves a live, unauthenticated-by-obscurity restore tool
+     * and a full site backup (DB + files) sitting in the public webroot
+     * indefinitely — this is a safety net for that, surfaced on the Misc tab.
+     *
+     * @return array<int,array{type:string,name:string,path:string,size:int}>
+     */
+    public static function detectLeftoverInstallerFiles(): array
+    {
+        $found = [];
+
+        $installer_php = ABSPATH . 'dg-installer.php';
+        if (is_file($installer_php)) {
+            $found[] = ['type' => 'file', 'name' => 'dg-installer.php', 'path' => $installer_php, 'size' => (int) filesize($installer_php)];
+        }
+
+        $installer_dir = ABSPATH . 'dg-installer';
+        if (is_dir($installer_dir)) {
+            $found[] = ['type' => 'dir', 'name' => 'dg-installer/', 'path' => $installer_dir, 'size' => self::dirSize($installer_dir)];
+        }
+
+        foreach (array_merge(glob(ABSPATH . '*.dg.zip') ?: [], glob(ABSPATH . '*.deployguard.zip') ?: []) as $zip) {
+            $found[] = ['type' => 'file', 'name' => basename($zip), 'path' => $zip, 'size' => (int) filesize($zip)];
+        }
+
+        return $found;
+    }
+
+    private static function dirSize(string $dir): int
+    {
+        $size = 0;
+        $items = @scandir($dir);
+        foreach (($items ?: []) as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+            $path = $dir . DIRECTORY_SEPARATOR . $item;
+            $size += is_dir($path) ? self::dirSize($path) : (int) @filesize($path);
+        }
+        return $size;
+    }
+
+    /**
+     * Deletes whichever items the admin checked from a FRESH re-scan (never
+     * the raw POSTed value) — the checkbox value is only ever an index into
+     * detectLeftoverInstallerFiles()'s own current result, so the path being
+     * deleted always comes from this method's own filesystem scan, never from
+     * unvalidated client input.
+     */
+    public function cleanupLeftovers(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_cleanup_leftovers_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        $detected = self::detectLeftoverInstallerFiles();
+        $selected = array_map('intval', (array) ($_POST['deployguard_cleanup_items'] ?? []));
+
+        foreach ($selected as $i) {
+            if (!isset($detected[$i])) {
+                continue;
+            }
+            Fs::delete($detected[$i]['path'], $detected[$i]['type'] === 'dir');
+        }
+
+        // Redirects to the 'cleanup' tab even though it may no longer exist in
+        // $deployguard_tabs if everything just got deleted (detectLeftoverInstallerFiles()
+        // is re-run fresh on the next page load) — the template's own tab-validation
+        // already falls back to 'general' in that case, so this is always safe.
+        wp_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => 'cleanup', 'updated' => '1'],
             admin_url('admin.php')
         ));
         exit;
@@ -239,6 +361,56 @@ class SettingsAdmin
 
         wp_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * Saves the Deploy Change Tracking on/off preference. Reads the OLD value
+     * before overwriting so a genuine off→on transition can auto-seed the
+     * baseline (DeployTracker::resetAll()) — matching the same "turning it on
+     * resets the tracker to now" behavior the Settings page text promises.
+     * A save that leaves it on, or turns it off, never touches the baseline.
+     */
+    public function saveDeployTracking(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_deploy_tracking_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        $tracker      = new DeployTracker();
+        $was_enabled  = $tracker->isEnabled();
+        $now_enabled  = !empty($_POST['deployguard_deploy_tracking_enabled']);
+
+        update_option('deployguard_deploy_tracking', ['enabled' => $now_enabled]);
+
+        if (!$was_enabled && $now_enabled) {
+            $tracker->resetAll();
+        }
+
+        wp_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'misc'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * The Misc tab's manual "Reset Current Export Baseline" button — always
+     * runs regardless of the on/off toggle above, since it's an explicit,
+     * deliberate action (see DeployTracker::resetAll()'s docblock).
+     */
+    public function resetDeployBaseline(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_reset_deploy_baseline_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        (new DeployTracker())->resetAll();
+
+        wp_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => 'features', 'updated' => '1'],
             admin_url('admin.php')
         ));
         exit;

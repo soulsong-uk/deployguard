@@ -7,7 +7,15 @@ defined('ABSPATH') || exit;
 /**
  * Persisted, capped log of past import backup points — an audit trail
  * alongside the single-slot deployguard_last_backup_* options TableSwapper
- * actually operates on. Entries are written by TableSwapper only.
+ * actually operates on. Entries were originally written by TableSwapper only
+ * (Full Restore/Selective, the only two flows that ever touch its
+ * swap()/upsert() — 'mode' there is 'swap'|'upsert', a rollback-mechanism
+ * label, not a package type). Plugin/Theme/Core Backup restores never went
+ * through TableSwapper (pure file copies, no database change) and so were
+ * never recorded here at all until ImportManager::recordBackupRestoreHistory()
+ * started calling record() directly for those, passing the real package type
+ * ('plugin_backup'/'theme_backup'/'core_backup', matching the vocabulary
+ * ExportManager/PackageAjax already use) as $mode instead.
  */
 class ImportHistory
 {
@@ -15,28 +23,55 @@ class ImportHistory
     const CAP    = 50;
 
     /**
-     * Record a newly-created backup as 'pending'.
+     * Record a newly-created backup/restore entry.
      *
-     * @param string   $id        The YmdHis backup timestamp — unique key.
-     * @param int      $timestamp Unix time the backup was created.
-     * @param string   $mode      'swap'|'upsert'
-     * @param string[] $tables    Short table names affected.
+     * @param string      $id          The YmdHis backup timestamp — unique key.
+     * @param int         $timestamp   Unix time the backup was created.
+     * @param string      $mode        'swap'|'upsert' (TableSwapper's own two flows) or
+     *                                 'plugin_backup'|'theme_backup'|'core_backup' (file-only
+     *                                 restores — see class docblock).
+     * @param string[]    $tables      Short table names affected — empty for file-only restores.
+     * @param string      $status      Default 'pending' (Full Restore/Selective, awaiting an
+     *                                 accept/rollback decision). File-only restores have no such
+     *                                 decision to make, so ImportManager passes 'restored' —
+     *                                 already resolved at creation time.
+     * @param int|null    $resolved_at Set together with a non-'pending' $status.
+     * @param string|null $reason      Set together with a non-'pending' $status.
+     * @param string[]    $subjects    Display names of what was restored (plugin/theme names,
+     *                                 core directories) — empty for table-based restores, which
+     *                                 use $tables for the equivalent detail instead.
+     * @param string      $package_name The restored package's filename, when known at record()
+     *                                 time (plugin/theme/core restores, called directly by
+     *                                 ImportManager). Full Restore/Selective don't know it here
+     *                                 — TableSwapper calls record() without this context — so
+     *                                 ImportManager patches it in afterward via attachPackageName().
      */
-    public static function record(string $id, int $timestamp, string $mode, array $tables): void
-    {
+    public static function record(
+        string $id,
+        int $timestamp,
+        string $mode,
+        array $tables,
+        string $status = 'pending',
+        ?int $resolved_at = null,
+        ?string $reason = null,
+        array $subjects = [],
+        string $package_name = ''
+    ): void {
         $entries = self::all();
         $entries = array_values(array_filter($entries, function (array $entry) use ($id): bool {
             return ($entry['id'] ?? '') !== $id;
         }));
 
         array_unshift($entries, [
-            'id'          => $id,
-            'timestamp'   => $timestamp,
-            'mode'        => $mode,
-            'tables'      => $tables,
-            'status'      => 'pending',
-            'resolved_at' => null,
-            'reason'      => null,
+            'id'           => $id,
+            'timestamp'    => $timestamp,
+            'mode'         => $mode,
+            'tables'       => $tables,
+            'subjects'     => $subjects,
+            'status'       => $status,
+            'resolved_at'  => $resolved_at,
+            'reason'       => $reason,
+            'package_name' => $package_name,
         ]);
 
         update_option(self::OPTION, array_slice($entries, 0, self::CAP), false);
@@ -74,6 +109,34 @@ class ImportHistory
     }
 
     /**
+     * Patches package_name onto an already-recorded entry — used when the original
+     * record() call (TableSwapper's own, for swap()/upsert()) had no way to know the
+     * package filename, since that context lives one layer up in ImportManager
+     * (which has $data['job']['package_path']). No-ops if the entry has aged out of
+     * the cap or never existed, same reasoning as resolve().
+     */
+    public static function attachPackageName(string $id, string $package_name): void
+    {
+        if ($package_name === '') {
+            return;
+        }
+        $entries = self::all();
+        $found   = false;
+        foreach ($entries as &$entry) {
+            if (($entry['id'] ?? '') === $id) {
+                $entry['package_name'] = $package_name;
+                $found = true;
+                break;
+            }
+        }
+        unset($entry);
+        if (!$found) {
+            return;
+        }
+        update_option(self::OPTION, $entries, false);
+    }
+
+    /**
      * @return array[] All history entries, newest first.
      */
     public static function all(): array
@@ -93,5 +156,29 @@ class ImportHistory
             }
         }
         return null;
+    }
+
+    /**
+     * Permanently removes history log entries — an audit-log deletion only,
+     * never touches live site data (whatever a 'pending' entry's eventual
+     * accept/rollback would have done to the database already happened, or
+     * didn't, well before this runs). Never deletes a 'pending' entry even if
+     * its id is passed in, regardless of what the caller checked client-side
+     * — a pending entry still has an open accept/rollback decision and must
+     * stay visible until it's resolved one way or the other.
+     *
+     * @param string[] $ids
+     */
+    public static function delete(array $ids): void
+    {
+        if (empty($ids)) {
+            return;
+        }
+        $entries = array_values(array_filter(self::all(), function (array $entry) use ($ids): bool {
+            $keep_because_not_targeted = !in_array($entry['id'] ?? '', $ids, true);
+            $keep_because_pending      = ($entry['status'] ?? '') === 'pending';
+            return $keep_because_not_targeted || $keep_because_pending;
+        }));
+        update_option(self::OPTION, $entries, false);
     }
 }

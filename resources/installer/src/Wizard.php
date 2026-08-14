@@ -124,6 +124,15 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
     <p style="margin:0 0 8px;color:#646970;font-size:.85em">This backup had these plugins active. Tick any you want disabled immediately after restore (e.g. a firewall or caching plugin that could interfere with a first look at the site).</p>
     <div id="plugins-list"></div>
   </div>
+  <div id="destructive-box" class="box" style="display:none;margin-top:16px">
+    <h3>Destructive Import</h3>
+    <label style="font-weight:normal;display:flex;align-items:center;gap:8px;margin-bottom:6px">
+      <input type="checkbox" id="destructive-import-cb" style="width:auto;margin:0" />
+      Delete existing wp-content before restoring
+    </label>
+    <p style="margin:0;color:#646970;font-size:.85em">By default, this installer only adds and overwrites files from the backup — anything already in <code>wp-content</code> that isn't part of this backup (old plugins, themes, uploads) is left behind. Tick this to delete the destination's entire <code>wp-content</code> folder first, so the result matches the backup exactly. This cannot be undone — make sure you have a separate backup of the destination if you're unsure.</p>
+    <p id="destructive-import-advisory" class="notice n-warn" style="display:none;margin:10px 0 0"><strong>wp-content already exists on this server</strong> — ticking this box will permanently delete it before the restore begins.</p>
+  </div>
   <div id="s2-err" class="notice n-err" style="display:none"><p id="s2-err-msg"></p></div>
   <button id="btn-back" class="btn-sec" style="margin-right:8px">&larr; Back</button>
   <button id="btn-begin" disabled>Begin Installation &rarr;</button>

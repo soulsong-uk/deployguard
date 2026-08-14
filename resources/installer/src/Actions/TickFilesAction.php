@@ -4,6 +4,7 @@ namespace DeployGuard\Installer\Actions;
 
 use DeployGuard\Installer\Db;
 use DeployGuard\Installer\Environment;
+use DeployGuard\Installer\Filesystem;
 use DeployGuard\Installer\Maintenance;
 use DeployGuard\Installer\State;
 
@@ -111,7 +112,7 @@ class TickFilesAction
                 : '';
 
             if ($idx >= $num) {
-                $state['files_phase'] = 'content';
+                $state['files_phase'] = !empty($state['destructive_import']) ? 'wipe' : 'content';
                 $state['files_index'] = 0;
                 $state['files_num']   = 0;
                 State::write($state);
@@ -120,6 +121,78 @@ class TickFilesAction
             State::write($state);
             $pct = $num > 0 ? (int) round($idx / $num * 33) : 0;
             return ['done' => false, 'progress' => $pct, 'message' => $warning . 'Downloading WordPress core…'];
+        }
+
+        // ── Phase (optional): wipe destination wp-content before extracting ──
+        // Only ever entered when the Step 2 "Delete existing wp-content before
+        // restoring" checkbox was ticked (StartAction sets destructive_import
+        // and routes files_phase here instead of straight to 'content') — the
+        // default, unticked behaviour is unchanged: extraction below only ever
+        // adds/overwrites individual files, never clearing the destination
+        // first. Budget-checked and resumable per top-level wp-content entry
+        // (files_index), same shape as every other phase in this file — the
+        // listing itself is one-shot (cheap: bounded by directory-entry count,
+        // not file count), but each entry's actual delete only advances
+        // files_index once fully removed, so a request that runs long mid-
+        // delete just re-attempts (harmlessly) on the next tick rather than
+        // skipping or double-processing anything.
+        if ($state['files_phase'] === 'wipe') {
+            $wipe_dir = $dest_dir . DIRECTORY_SEPARATOR . 'wp-content';
+
+            // wp-content itself being a symlink (some hosts do this) is the one
+            // case Filesystem::rrmdir()'s own top-level guard would also refuse —
+            // checked here too so a clear reason gets logged and the restore
+            // still makes forward progress instead of looping on this phase.
+            // Likewise if wp-content simply doesn't exist yet (a fresh-bootstrap
+            // restore that skipped the download/core phases some other way) —
+            // nothing to wipe, move straight on.
+            if (is_link($wipe_dir) || !is_dir($wipe_dir)) {
+                if (is_link($wipe_dir)) {
+                    error_log('[DeployGuard Installer] wp-content is a symlink — refusing to wipe through it. Skipping destructive import for this run.');
+                }
+                $state['files_phase'] = 'content';
+                $state['files_index'] = 0;
+                $state['files_num']   = 0;
+                State::write($state);
+                return ['done' => false, 'progress' => 33, 'message' => 'Extracting wp-content…'];
+            }
+
+            if (empty($state['wipe_entries']) && $state['files_index'] === 0) {
+                $entries = [];
+                foreach (scandir($wipe_dir) ?: [] as $item) {
+                    if ($item === '.' || $item === '..') { continue; }
+                    $entries[] = $item;
+                }
+                $state['wipe_entries'] = $entries;
+                $state['files_num']    = count($entries);
+            }
+
+            $entries = $state['wipe_entries'];
+            $idx     = $state['files_index'];
+            $num     = $state['files_num'];
+            for (; $idx < $num && (microtime(true) - $start) < $budget; $idx++) {
+                $path = $wipe_dir . DIRECTORY_SEPARATOR . $entries[$idx];
+                if (is_link($path)) {
+                    @unlink($path);
+                } elseif (is_dir($path)) {
+                    Filesystem::rrmdir($path);
+                } else {
+                    @unlink($path);
+                }
+            }
+            $state['files_index'] = $idx;
+
+            if ($idx >= $num) {
+                $state['files_phase'] = 'content';
+                $state['files_index'] = 0;
+                $state['files_num']   = 0;
+                unset($state['wipe_entries']);
+                State::write($state);
+                return ['done' => false, 'progress' => 33, 'message' => 'wp-content cleared. Extracting backup contents…'];
+            }
+
+            State::write($state);
+            return ['done' => false, 'progress' => 33, 'message' => "Clearing existing wp-content… ({$idx}/{$num})"];
         }
 
         // ── Phase B/C: extract from backup ZIP ───────────────────────────────
@@ -162,8 +235,8 @@ class TickFilesAction
 
         if ($idx >= $num) {
             if ($is_core) {
-                // Move on to content phase
-                $state['files_phase'] = 'content';
+                // Move on to the (optional) wipe phase, then content
+                $state['files_phase'] = !empty($state['destructive_import']) ? 'wipe' : 'content';
                 $state['files_index'] = 0;
                 $state['files_num']   = 0;
                 State::write($state);
@@ -227,6 +300,13 @@ class TickFilesAction
 
         if ($idx >= $num) {
             $state['phase'] = 'done';
+            // Lift maintenance mode now the restore has actually finished — see the
+            // matching fix/comment in TickSqlAction.php's SQL-phase completion path
+            // (Plugin/Theme/Core Backup restores never run that phase, so this is
+            // their only completion point).
+            if (!empty($state['maintenance_enabled'])) {
+                Maintenance::disable();
+            }
             State::write($state);
             return ['done' => true, 'progress' => 100, 'message' => 'Files restored.'];
         }

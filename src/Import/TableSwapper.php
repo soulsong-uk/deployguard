@@ -60,6 +60,7 @@ class TableSwapper
     public function swap(array $tables): array
     {
         global $wpdb;
+        @set_time_limit(300);
 
         // Auto-commit any still-pending backup from a prior import that was never
         // accepted/rolled back — only the most recent backup is ever actionable.
@@ -67,6 +68,16 @@ class TableSwapper
 
         $prefix    = $wpdb->prefix;
         $timestamp = gmdate('YmdHis');
+
+        // Written before the loop below runs (not after) so that a mid-loop PHP
+        // timeout or fatal still leaves a trackable, roll-back-able pending backup
+        // instead of orphaning deployguard_bak_* tables with nothing pointing at
+        // them — those would otherwise be silently DROPped by
+        // ImportCleanupHooks::sweepOrphanedTables() 24h later with no way to know
+        // they were the only surviving copy of the pre-restore data.
+        update_option('deployguard_last_backup_timestamp', $timestamp, false);
+        update_option('deployguard_last_backup_tables', $tables, false);
+        update_option('deployguard_last_backup_mode', 'swap', false);
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
@@ -104,10 +115,6 @@ class TableSwapper
             return ['error' => 'Swap failed: ' . $wpdb->last_error];
         }
 
-        update_option('deployguard_last_backup_timestamp', $timestamp, false);
-        update_option('deployguard_last_backup_tables', $tables, false);
-        update_option('deployguard_last_backup_mode', 'swap', false);
-
         ImportHistory::record($timestamp, time(), 'swap', $tables);
 
         return ['ok' => true, 'backup_timestamp' => $timestamp];
@@ -138,6 +145,7 @@ class TableSwapper
     public function upsert(array $tables): array
     {
         global $wpdb;
+        @set_time_limit(300);
 
         // Auto-commit any still-pending backup from a prior import that was never
         // accepted/rolled back — only the most recent backup is ever actionable.
@@ -146,6 +154,16 @@ class TableSwapper
         $prefix    = $wpdb->prefix;
         $timestamp = gmdate('YmdHis');
         $touched   = [];
+
+        // Written before the loop below runs (not after), using the full input
+        // $tables rather than $touched (which is only built as the loop runs) —
+        // same rationale as swap() above. doRollbackUpsert() already tolerates an
+        // over-inclusive table list: it `continue`s per-table when neither a tmp
+        // nor a bak copy exists for that entry, so listing a table here that the
+        // loop ends up skipping causes no new failure mode.
+        update_option('deployguard_last_backup_timestamp', $timestamp, false);
+        update_option('deployguard_last_backup_tables', $tables, false);
+        update_option('deployguard_last_backup_mode', 'upsert', false);
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
@@ -164,6 +182,17 @@ class TableSwapper
             $bak  = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
 
             if (!$this->helper->tableExists($tmp)) {
+                continue;
+            }
+
+            // ensureTempTable() (SqlImporter) unconditionally creates the tmp table from the
+            // live table's own schema regardless of whether the source .sql file had any rows
+            // (e.g. a Selective export with no post types selected still ships a 0-byte
+            // posts.sql, and the tick loop still creates deployguard_tmp_posts for it). Without
+            // this check that table runs through the full backup/merge/$touched cycle as a
+            // no-op and gets wrongly recorded as "touched" in Import History. Treat zero staged
+            // rows the same as the tmp table not existing at all.
+            if ((int) $wpdb->get_var('SELECT COUNT(*) FROM ' . $this->helper->backquote($tmp)) === 0) {
                 continue;
             }
 
@@ -220,9 +249,9 @@ class TableSwapper
             return ['error' => 'Upsert failed: ' . $wpdb->last_error];
         }
 
-        update_option('deployguard_last_backup_timestamp', $timestamp, false);
+        // Refine the early, over-inclusive $tables marker down to what was
+        // actually touched, now that the loop has finished successfully.
         update_option('deployguard_last_backup_tables', $touched, false);
-        update_option('deployguard_last_backup_mode', 'upsert', false);
 
         ImportHistory::record($timestamp, time(), 'upsert', $touched);
 

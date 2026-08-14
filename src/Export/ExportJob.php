@@ -24,6 +24,12 @@ class ExportJob
     // Empty = no filter, i.e. every page matching post_types (today's behavior,
     // and always the case on Free/wporg — see ExportAjax::jobFromPost()).
     public array  $page_ids         = [];
+    // Pro only: specific IDs per post type (any type, not just Pages) to export
+    // instead of every row of that type — populated by the Export Wizard's
+    // "Select these" changed-tracking auto-fill (see DeployTracker), never by
+    // manual selection. Empty on Free/wporg and whenever auto-fill wasn't used.
+    // Merged with page_ids by ExportManager::resolveNarrowedPostIds().
+    public array  $narrow_post_ids  = [];
     public bool   $include_menus    = false;
     public bool   $include_media    = false;
     public string $media_mode      = 'all'; // 'all' or 'related'

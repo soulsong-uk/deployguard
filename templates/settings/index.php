@@ -1,14 +1,20 @@
 <?php
 /**
  * Settings screen — tabbed: General, Auto-backup, Features, Automatic
- * Updates, Update Notifications, Misc, and (free tier only) Upgrade.
+ * Updates, Update Notifications, Misc, (only when leftover installer/backup
+ * files are detected in ABSPATH) Cleanup, and (free tier only) Upgrade.
  * Each form POSTs to admin-post.php and is handled by SettingsAdmin's
- * matching save*() method; a hidden "tab" field on each form makes the
- * post-save redirect land back on the same tab. Tab switching is real page
- * navigation (?tab=X), no JS needed.
+ * matching save*()/cleanupLeftovers() method; a hidden "tab" field on each
+ * form makes the post-save redirect land back on the same tab. Tab
+ * switching is real page navigation (?tab=X), no JS needed.
  */
 defined('ABSPATH') || exit;
 $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
+
+// Computed before $deployguard_tabs so the Cleanup tab below can be added
+// conditionally — like the Upgrade tab, it only exists in the tab list at
+// all when relevant, rather than always showing as an empty/irrelevant tab.
+$deployguard_leftover_items = \DeployGuard\Admin\SettingsAdmin::detectLeftoverInstallerFiles();
 
 $deployguard_tabs = [
     'general'     => __('General', 'deployguard'),
@@ -17,6 +23,9 @@ $deployguard_tabs = [
     'notify'      => __('Update Notifications', 'deployguard'),
     'misc'        => __('Misc', 'deployguard'),
 ];
+if (!empty($deployguard_leftover_items)) {
+    $deployguard_tabs['cleanup'] = __('Cleanup', 'deployguard');
+}
 $active_tab = sanitize_key($_GET['tab'] ?? 'general');
 if (!array_key_exists($active_tab, $deployguard_tabs)) {
     $active_tab = 'general';
@@ -42,6 +51,9 @@ $reinstall_skip      = !empty($reinstall_settings['skip_backup']);
 
 $export_settings = (array) get_option('deployguard_export', []);
 $export_verbose  = !empty($export_settings['verbose']);
+
+$deploy_tracking_settings = (array) get_option('deployguard_deploy_tracking', []);
+$deploy_tracking_enabled  = !isset($deploy_tracking_settings['enabled']) ? true : (bool) $deploy_tracking_settings['enabled'];
 
 $uninstall_settings   = (array) get_option('deployguard_uninstall', []);
 $uninstall_remove_all = !empty($uninstall_settings['remove_all_data']);
@@ -85,102 +97,112 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
     <div style="margin-top:20px">
 
     <?php if ($active_tab === 'general') : ?>
-    <h2><?php esc_html_e('General', 'deployguard'); ?></h2>
-    <p><?php esc_html_e('Site-wide DeployGuard settings.', 'deployguard'); ?></p>
+    <div class="deployguard-card">
+        <div class="deployguard-section">
+            <p class="deployguard-option-section"><?php esc_html_e('General', 'deployguard'); ?></p>
+            <p><?php esc_html_e('Site-wide DeployGuard settings.', 'deployguard'); ?></p>
 
-    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
-        <?php wp_nonce_field('deployguard_general_nonce'); ?>
-        <input type="hidden" name="action" value="deployguard_save_general" />
-        <input type="hidden" name="tab" value="general" />
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                <?php wp_nonce_field('deployguard_general_nonce'); ?>
+                <input type="hidden" name="action" value="deployguard_save_general" />
+                <input type="hidden" name="tab" value="general" />
 
-        <table class="form-table" role="presentation">
-            <tr>
-                <th scope="row"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
-                <td>
-                    <input type="text" name="deployguard_domain_root" class="regular-text" value="<?php echo esc_attr($domain_root_display); ?>" />
-                    <p class="description">
-                        <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-...deployguard.zip"). This shows the value currently in use — edit it to override, or clear the field to go back to auto-detecting it from your site URL.', 'deployguard'); ?>
-                    </p>
-                </td>
-            </tr>
-        </table>
+                <table class="form-table" role="presentation">
+                    <tr>
+                        <th scope="row"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
+                        <td>
+                            <input type="text" name="deployguard_domain_root" class="regular-text" value="<?php echo esc_attr($domain_root_display); ?>" />
+                            <p class="description">
+                                <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-...deployguard.zip"). This shows the value currently in use — edit it to override, or clear the field to go back to auto-detecting it from your site URL.', 'deployguard'); ?>
+                            </p>
+                        </td>
+                    </tr>
+                </table>
 
-        <?php submit_button(__('Save General Settings', 'deployguard')); ?>
-    </form>
+                <?php submit_button(__('Save General Settings', 'deployguard')); ?>
+            </form>
+        </div>
+    </div>
     <?php endif; ?>
 
     <?php if ($active_tab === 'auto_backup') : ?>
-    <h2><?php esc_html_e('Auto-backup Before Updates', 'deployguard'); ?></h2>
-    <p><?php esc_html_e('Automatically create a backup package before any WordPress update. Backup packages appear on the Packages page and can be restored via the Import wizard.', 'deployguard'); ?></p>
+    <div class="deployguard-card">
+        <div class="deployguard-section">
+            <p class="deployguard-option-section"><?php esc_html_e('Auto-backup Before Updates', 'deployguard'); ?></p>
+            <p><?php esc_html_e('Automatically create a backup package before any WordPress update. Backup packages appear on the Packages page and can be restored via the Import wizard.', 'deployguard'); ?></p>
 
-    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
-        <?php wp_nonce_field('deployguard_auto_backup_nonce'); ?>
-        <input type="hidden" name="action" value="deployguard_save_auto_backup" />
-        <input type="hidden" name="tab" value="auto_backup" />
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                <?php wp_nonce_field('deployguard_auto_backup_nonce'); ?>
+                <input type="hidden" name="action" value="deployguard_save_auto_backup" />
+                <input type="hidden" name="tab" value="auto_backup" />
 
-        <table class="form-table" role="presentation">
-            <tr>
-                <th scope="row"><?php esc_html_e('Auto-backup Before Updates', 'deployguard'); ?></th>
-                <td>
-                    <fieldset>
-                        <label>
-                            <input type="checkbox" name="deployguard_ab_plugins" value="1" <?php checked($plugins); ?> />
-                            <?php esc_html_e('Plugins', 'deployguard'); ?>
-                        </label><br>
-                        <p class="description" style="margin-left:24px;margin-bottom:8px">
-                            <?php esc_html_e('Back up each plugin before it is updated (manual or automatic). One package per plugin.', 'deployguard'); ?>
-                        </p>
+                <table class="form-table" role="presentation">
+                    <tr>
+                        <th scope="row"><?php esc_html_e('Auto-backup Before Updates', 'deployguard'); ?></th>
+                        <td>
+                            <fieldset>
+                                <label>
+                                    <input type="checkbox" name="deployguard_ab_plugins" value="1" <?php checked($plugins); ?> />
+                                    <?php esc_html_e('Plugins', 'deployguard'); ?>
+                                </label><br>
+                                <p class="description" style="margin-left:24px;margin-bottom:8px">
+                                    <?php esc_html_e('Back up each plugin before it is updated (manual or automatic). One package per plugin.', 'deployguard'); ?>
+                                </p>
 
-                        <label>
-                            <input type="checkbox" name="deployguard_ab_themes" value="1" <?php checked($themes); ?> />
-                            <?php esc_html_e('Themes', 'deployguard'); ?>
-                        </label><br>
-                        <p class="description" style="margin-left:24px;margin-bottom:8px">
-                            <?php esc_html_e('Back up each theme before it is updated.', 'deployguard'); ?>
-                        </p>
+                                <label>
+                                    <input type="checkbox" name="deployguard_ab_themes" value="1" <?php checked($themes); ?> />
+                                    <?php esc_html_e('Themes', 'deployguard'); ?>
+                                </label><br>
+                                <p class="description" style="margin-left:24px;margin-bottom:8px">
+                                    <?php esc_html_e('Back up each theme before it is updated.', 'deployguard'); ?>
+                                </p>
 
-                        <label>
-                            <input type="checkbox" name="deployguard_ab_core" value="1" <?php checked($core); ?> />
-                            <?php esc_html_e('WordPress Core', 'deployguard'); ?>
-                        </label><br>
-                        <p class="description" style="margin-left:24px">
-                            <?php esc_html_e('Back up wp-admin and wp-includes before a core update. Packages are typically 30–60 MB. Off by default.', 'deployguard'); ?>
-                        </p>
-                    </fieldset>
-                </td>
-            </tr>
-            <tr>
-                <th scope="row"><?php esc_html_e('If Backup Fails', 'deployguard'); ?></th>
-                <td>
-                    <label>
-                        <input type="checkbox" name="deployguard_ab_block_on_failure" value="1" <?php checked($block); ?> />
-                        <?php esc_html_e('Block the update if the backup fails', 'deployguard'); ?>
-                    </label>
-                    <p class="description">
-                        <?php esc_html_e('When unchecked (default), a backup failure is logged but the update proceeds. Enable this if you want to be certain a backup exists before every update.', 'deployguard'); ?>
-                    </p>
-                </td>
-            </tr>
-            <tr>
-                <th scope="row"><?php esc_html_e('Delete Auto-backups After', 'deployguard'); ?></th>
-                <td>
-                    <input type="number" min="0" step="1" style="width:6em"
-                           name="deployguard_ab_retention_days" value="<?php echo esc_attr($retention_days); ?>" />
-                    <?php esc_html_e('days', 'deployguard'); ?>
-                    <p class="description">
-                        <?php esc_html_e('0 = never delete automatically. The most recent auto-backup for each plugin, theme, or WordPress Core is always kept, no matter how old. Manual backups and exports are never affected by this setting.', 'deployguard'); ?>
-                    </p>
-                </td>
-            </tr>
-        </table>
+                                <label>
+                                    <input type="checkbox" name="deployguard_ab_core" value="1" <?php checked($core); ?> />
+                                    <?php esc_html_e('WordPress Core', 'deployguard'); ?>
+                                </label><br>
+                                <p class="description" style="margin-left:24px">
+                                    <?php esc_html_e('Back up wp-admin and wp-includes before a core update. Packages are typically 30–60 MB. Off by default.', 'deployguard'); ?>
+                                </p>
+                            </fieldset>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><?php esc_html_e('If Backup Fails', 'deployguard'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="deployguard_ab_block_on_failure" value="1" <?php checked($block); ?> />
+                                <?php esc_html_e('Block the update if the backup fails', 'deployguard'); ?>
+                            </label>
+                            <p class="description">
+                                <?php esc_html_e('When unchecked (default), a backup failure is logged but the update proceeds. Enable this if you want to be certain a backup exists before every update.', 'deployguard'); ?>
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><?php esc_html_e('Delete Auto-backups After', 'deployguard'); ?></th>
+                        <td>
+                            <input type="number" min="0" step="1" style="width:6em"
+                                   name="deployguard_ab_retention_days" value="<?php echo esc_attr($retention_days); ?>" />
+                            <?php esc_html_e('days', 'deployguard'); ?>
+                            <p class="description">
+                                <?php esc_html_e('0 = never delete automatically. The most recent auto-backup for each plugin, theme, or WordPress Core is always kept, no matter how old. Manual backups and exports are never affected by this setting.', 'deployguard'); ?>
+                            </p>
+                        </td>
+                    </tr>
+                </table>
 
-        <?php submit_button(__('Save Auto-backup Settings', 'deployguard')); ?>
-    </form>
+                <?php submit_button(__('Save Auto-backup Settings', 'deployguard')); ?>
+            </form>
+        </div>
+    </div>
     <?php endif; ?>
 
 
     <?php if ($active_tab === 'auto_update') : ?>
-    <h2><?php esc_html_e('Automatic Updates', 'deployguard'); ?></h2>
+    <div class="deployguard-card">
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Automatic Updates', 'deployguard'); ?></p>
     <p>
         <?php esc_html_e('Controls WordPress\'s own silent/background updater only — manual updates from wp-admin, Safe Update, and Reinstall are never affected by these settings.', 'deployguard'); ?>
     </p>
@@ -290,10 +312,14 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
 
         <?php submit_button(__('Save Automatic Update Settings', 'deployguard')); ?>
     </form>
+    </div>
+    </div>
     <?php endif; ?>
 
     <?php if ($active_tab === 'notify') : ?>
-    <h2><?php esc_html_e('Update Notifications', 'deployguard'); ?></h2>
+    <div class="deployguard-card">
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Update Notifications', 'deployguard'); ?></p>
     <p>
         <?php esc_html_e('Email a summary whenever a plugin, theme, or WordPress core update completes — manual, Safe Update, or automatic.', 'deployguard'); ?>
     </p>
@@ -381,10 +407,14 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
         if (plugtheme) { plugtheme.addEventListener('change', refresh); }
     })();
     </script>
+    </div>
+    </div>
     <?php endif; ?>
 
     <?php if ($active_tab === 'misc') : ?>
-    <h2><?php esc_html_e('Misc', 'deployguard'); ?></h2>
+    <div class="deployguard-card">
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Verbose Logging', 'deployguard'); ?></p>
     <p>
         <?php esc_html_e('Controls how much detail appears in the progress log while an export or import/restore runs.', 'deployguard'); ?>
     </p>
@@ -411,10 +441,10 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
 
         <?php submit_button(__('Save Logging Settings', 'deployguard')); ?>
     </form>
+    </div>
 
-    <hr>
-
-    <h2><?php esc_html_e('On Uninstall', 'deployguard'); ?></h2>
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('On Uninstall', 'deployguard'); ?></p>
     <p class="description">
         <?php esc_html_e('Controls what happens when DeployGuard is deleted from the Plugins screen — not on plain deactivation, only a full removal.', 'deployguard'); ?>
     </p>
@@ -441,18 +471,53 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
 
         <?php submit_button(__('Save Uninstall Settings', 'deployguard')); ?>
     </form>
+    </div>
 
-    <hr>
-
-    <h2><?php esc_html_e('Reset Settings', 'deployguard'); ?></h2>
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Reset Settings', 'deployguard'); ?></p>
     <p class="description">
-        <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, or remembered export package names.', 'deployguard'); ?>
+        <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, Deploy Change Tracking preference, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, remembered export package names, or the change tracker\'s own recorded baseline — use "Reset Current Export Baseline" above for that.', 'deployguard'); ?>
     </p>
     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Reset all DeployGuard settings to their defaults? This cannot be undone.', 'deployguard')); ?>');">
         <?php wp_nonce_field('deployguard_reset_settings_nonce'); ?>
         <input type="hidden" name="action" value="deployguard_reset_settings" />
         <?php submit_button(__('Reset All Settings', 'deployguard'), 'secondary', 'submit', false); ?>
     </form>
+    </div>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($active_tab === 'cleanup') : ?>
+    <div class="deployguard-card">
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Clean Up Leftover Installer Files', 'deployguard'); ?></p>
+    <p class="description">
+        <?php esc_html_e('The standalone dg-installer.php restore tool (bundled with every Full Backup) is normally removed via its own "Delete Installer" button once a restore finishes. These were found sitting in your WordPress root — leaving them in place means a live restore tool and/or a full site backup (database + files) stays publicly reachable indefinitely.', 'deployguard'); ?>
+    </p>
+
+    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Permanently delete the selected leftover installer/backup files? This cannot be undone.', 'deployguard')); ?>');">
+        <?php wp_nonce_field('deployguard_cleanup_leftovers_nonce'); ?>
+        <input type="hidden" name="action" value="deployguard_cleanup_leftovers" />
+
+        <table class="form-table" role="presentation">
+            <?php foreach ($deployguard_leftover_items as $deployguard_i => $deployguard_item) : ?>
+            <tr>
+                <th scope="row"></th>
+                <td>
+                    <label>
+                        <input type="checkbox" name="deployguard_cleanup_items[]" value="<?php echo esc_attr((string) $deployguard_i); ?>" checked="checked" />
+                        <code><?php echo esc_html($deployguard_item['name']); ?></code>
+                        (<?php echo esc_html(size_format($deployguard_item['size'])); ?>)
+                    </label>
+                </td>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+
+        <?php submit_button(__('Delete Selected', 'deployguard'), 'secondary', 'submit', false); ?>
+    </form>
+    </div>
+    </div>
     <?php endif; ?>
 
 

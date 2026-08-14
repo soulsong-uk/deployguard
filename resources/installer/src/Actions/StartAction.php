@@ -37,6 +37,12 @@ class StartAction
         $db_prefix = (string) ($_POST['db_prefix'] ?? 'wp_');
         $db_prefix = preg_replace('/[^a-zA-Z0-9_]/', '', $db_prefix) ?: 'wp_';
 
+        // Step 2's "Delete existing wp-content before restoring" checkbox — a
+        // single boolean, unlike plugins_to_disable below, so no JSON decode
+        // is needed. Only meaningful when core_exists (below), since that's
+        // the only case where wp-content could already have anything in it.
+        $destructive_import = !empty($_POST['destructive_import']);
+
         // If wp-config.php exists, override DB settings from it
         $wp_config_exists = Environment::wpConfigExists();
         if ($wp_config_exists) {
@@ -66,6 +72,32 @@ class StartAction
         $db_source_url = Manifest::readSourceUrlFromBackup($real_zip, $sql_dir, $src_prefix);
         $aux_source_url = ($db_source_url !== '' && $db_source_url !== $source_url) ? $db_source_url : '';
         $tables = $manifest['full_backup']['tables'] ?? [];
+
+        // Preflight: confirm every table the manifest claims to include actually has a
+        // SQL file in the ZIP, before starting the restore — rather than discovering a
+        // missing table mid-tick (TickSqlAction's getStream()===false skip) or, worse,
+        // only after all tables report done, via an unrelated query against a table that
+        // never got imported. Catches an incomplete/corrupt package immediately with a
+        // clear message instead of a late, confusing failure.
+        $missing_tables = [];
+        if (!empty($tables)) {
+            $zip = new \ZipArchive();
+            if ($zip->open($real_zip) === true) {
+                foreach ($tables as $table) {
+                    if ($zip->locateName($sql_dir . $table . '.sql') === false) {
+                        $missing_tables[] = $table;
+                    }
+                }
+                $zip->close();
+            }
+        }
+        if (!empty($missing_tables)) {
+            throw new \Exception(
+                'This backup package is incomplete — missing SQL for: ' . implode(', ', $missing_tables)
+                . '. Re-export from the source site and try again.'
+            );
+        }
+
         $core_exists = Environment::wpCoreExists();
         $core_in_zip = !$core_exists && !empty($manifest['full_backup']['include_core']);
 
@@ -81,7 +113,7 @@ class StartAction
 
         // Determine first files phase
         if ($core_exists) {
-            $files_phase = 'content';
+            $files_phase = $destructive_import ? 'wipe' : 'content';
         } elseif ($core_in_zip) {
             $files_phase = 'core';
         } else {
@@ -117,6 +149,7 @@ class StartAction
             'tmp_dir'          => $tmp_dir,
             'plugins_to_disable' => $plugins_to_disable,
             'maintenance_enabled' => $maintenance_enabled,
+            'destructive_import' => $destructive_import,
         ];
 
         State::write($state);

@@ -32,19 +32,21 @@ class SelectiveQueryBuilder
     /**
      * Query for wp_posts rows matching selected post types, offset-paginated.
      *
-     * @param string[] $post_types
-     * @param int[]    $page_ids    Pro only: when non-empty and 'page' is among
-     *                              $post_types, constrains 'page' rows to this
-     *                              specific ID list while every other bundled
-     *                              type (nav_menu_item, Divi et_* templates, ACF
-     *                              config posts, wp_global_styles, etc.) stays
+     * @param string[]             $post_types
+     * @param array<string,int[]>  $post_ids_by_type  Pro only: for any post type
+     *                              present here with a non-empty ID list,
+     *                              constrains that type's rows to exactly those
+     *                              IDs while every other selected/bundled type
+     *                              (nav_menu_item, Divi et_* templates, ACF
+     *                              config posts, wp_global_styles, other post
+     *                              types not present in this map, etc.) stays
      *                              fully included, unfiltered. Empty = today's
-     *                              behavior, every page of the checked type(s).
+     *                              behavior, every row of every checked type.
      */
-    public function postsQuery(array $post_types, int $offset, int $chunk, array $page_ids = []): string
+    public function postsQuery(array $post_types, int $offset, int $chunk, array $post_ids_by_type = []): string
     {
         global $wpdb;
-        [$where, $params] = $this->postsWhereParams($post_types, $page_ids);
+        [$where, $params] = $this->postsWhereParams($post_types, $post_ids_by_type);
 
         return $wpdb->prepare(
             "SELECT * FROM %i WHERE $where LIMIT %d, %d",
@@ -55,15 +57,15 @@ class SelectiveQueryBuilder
     /**
      * Row-count companion to postsQuery(), sharing the exact same WHERE clause
      * so exportPosts()'s 'done' tick-completion check stays consistent with
-     * however page_ids may have narrowed the actual result set.
+     * however post_ids_by_type may have narrowed the actual result set.
      *
-     * @param string[] $post_types
-     * @param int[]    $page_ids
+     * @param string[]             $post_types
+     * @param array<string,int[]>  $post_ids_by_type
      */
-    public function postsCountQuery(array $post_types, array $page_ids = []): string
+    public function postsCountQuery(array $post_types, array $post_ids_by_type = []): string
     {
         global $wpdb;
-        [$where, $params] = $this->postsWhereParams($post_types, $page_ids);
+        [$where, $params] = $this->postsWhereParams($post_types, $post_ids_by_type);
 
         return $wpdb->prepare(
             "SELECT COUNT(*) FROM %i WHERE $where",
@@ -72,36 +74,51 @@ class SelectiveQueryBuilder
     }
 
     /**
-     * @param string[] $post_types
-     * @param int[]    $page_ids
+     * @param string[]             $post_types
+     * @param array<string,int[]>  $post_ids_by_type
      * @return array{0: string, 1: array} [$where_sql, $params_for_wpdb_prepare]
      */
-    private function postsWhereParams(array $post_types, array $page_ids): array
+    private function postsWhereParams(array $post_types, array $post_ids_by_type): array
     {
         $statuses = "'publish','draft','future','private','inherit'";
 
-        if (!empty($page_ids) && in_array('page', $post_types, true)) {
-            $other_types        = array_values(array_diff($post_types, ['page']));
-            $page_placeholders  = implode(',', array_fill(0, count($page_ids), '%d'));
-            $page_clause        = "(`post_type` = 'page' AND `ID` IN ($page_placeholders))";
+        $narrowed_types = array_values(array_filter(
+            array_intersect(array_keys($post_ids_by_type), $post_types),
+            fn(string $t): bool => !empty($post_ids_by_type[$t])
+        ));
 
-            if (empty($other_types)) {
-                $where  = "$page_clause AND `post_status` IN ($statuses)";
-                $params = $page_ids;
-            } else {
-                $type_placeholders = implode(',', array_fill(0, count($other_types), '%s'));
-                $where  = "($page_clause OR `post_type` IN ($type_placeholders)) AND `post_status` IN ($statuses)";
-                $params = array_merge($page_ids, $other_types);
-            }
-
-            return [$where, $params];
+        if (empty($narrowed_types)) {
+            $placeholders = implode(',', array_fill(0, count($post_types), '%s'));
+            return [
+                "`post_type` IN ($placeholders) AND `post_status` IN ($statuses)",
+                $post_types,
+            ];
         }
 
-        $placeholders = implode(',', array_fill(0, count($post_types), '%s'));
-        return [
-            "`post_type` IN ($placeholders) AND `post_status` IN ($statuses)",
-            $post_types,
-        ];
+        $unnarrowed_types = array_values(array_diff($post_types, $narrowed_types));
+        $clauses = [];
+        $params  = [];
+
+        foreach ($narrowed_types as $type) {
+            $ids = array_values($post_ids_by_type[$type]);
+            $id_placeholders = implode(',', array_fill(0, count($ids), '%d'));
+            $clauses[] = "(`post_type` = %s AND `ID` IN ($id_placeholders))";
+            $params[]  = $type;
+            foreach ($ids as $id) {
+                $params[] = $id;
+            }
+        }
+
+        if (!empty($unnarrowed_types)) {
+            $type_placeholders = implode(',', array_fill(0, count($unnarrowed_types), '%s'));
+            $clauses[] = "`post_type` IN ($type_placeholders)";
+            foreach ($unnarrowed_types as $t) {
+                $params[] = $t;
+            }
+        }
+
+        $where = '(' . implode(' OR ', $clauses) . ") AND `post_status` IN ($statuses)";
+        return [$where, $params];
     }
 
     /**

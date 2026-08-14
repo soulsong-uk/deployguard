@@ -30,7 +30,11 @@ defined('ABSPATH') || exit; ?>
 
     <div id="deployguard-pkg-wrap" style="display:none">
         <div class="tablenav top">
-            <div class="alignleft actions bulkactions">
+            <div class="alignleft actions bulkactions" style="display:flex;align-items:center;gap:10px">
+                <label style="display:inline-flex;align-items:center;gap:4px;margin:0">
+                    <input type="checkbox" id="deployguard-cb-all" style="margin:0" />
+                    <?php esc_html_e('Select All', 'deployguard'); ?>
+                </label>
                 <select id="deployguard-bulk-action">
                     <option value=""><?php esc_html_e('Bulk Actions', 'deployguard'); ?></option>
                     <option value="delete"><?php esc_html_e('Delete', 'deployguard'); ?></option>
@@ -47,19 +51,53 @@ defined('ABSPATH') || exit; ?>
             <br class="clear">
         </div>
 
-        <div class="deployguard-list" id="deployguard-packages-table">
-            <div class="deployguard-list-header">
-                <div class="deployguard-col deployguard-col-cb">
-                    <input type="checkbox" id="deployguard-cb-all" />
+        <!-- Manual and Automatic packages each get their own bracketed card,
+             including their own "select all" scoped to just that group — see
+             #deployguard-cb-all above for the one that spans both. Either
+             card is hidden entirely by packages.js when its group is empty,
+             matching the previous behaviour of simply omitting that group's
+             header row. -->
+        <div class="deployguard-card" id="deployguard-packages-manual-card" style="display:none">
+            <div class="deployguard-section">
+                <p class="deployguard-option-section"><?php esc_html_e('Manual Exports & Backups', 'deployguard'); ?></p>
+                <div class="deployguard-list" id="deployguard-packages-table-manual">
+                    <div class="deployguard-list-header">
+                        <div class="deployguard-col deployguard-col-cb">
+                            <input type="checkbox" id="deployguard-cb-all-manual" />
+                        </div>
+                        <div class="deployguard-col deployguard-col-name"><?php esc_html_e('Name', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size"><?php esc_html_e('Size', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                    </div>
+                    <div id="deployguard-packages-tbody-manual"></div>
                 </div>
-                <div class="deployguard-col deployguard-col-name"><?php esc_html_e('Name', 'deployguard'); ?></div>
-                <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                <div class="deployguard-col deployguard-col-size"><?php esc_html_e('Size', 'deployguard'); ?></div>
-                <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                <div class="deployguard-col deployguard-col-downloads"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
-                <div class="deployguard-col deployguard-col-actions"><?php esc_html_e('Actions', 'deployguard'); ?></div>
             </div>
-            <div id="deployguard-packages-tbody"></div>
+        </div>
+
+        <div class="deployguard-card" id="deployguard-packages-auto-card" style="display:none;margin-top:20px">
+            <div class="deployguard-section">
+                <p class="deployguard-option-section">
+                    <?php esc_html_e('Automatic Backups', 'deployguard'); ?>
+                    <span id="deployguard-auto-retention-note" class="deployguard-pkg-group-note"></span>
+                </p>
+                <div class="deployguard-list" id="deployguard-packages-table-auto">
+                    <div class="deployguard-list-header">
+                        <div class="deployguard-col deployguard-col-cb">
+                            <input type="checkbox" id="deployguard-cb-all-auto" />
+                        </div>
+                        <div class="deployguard-col deployguard-col-name"><?php esc_html_e('Name', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size"><?php esc_html_e('Size', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                    </div>
+                    <div id="deployguard-packages-tbody-auto"></div>
+                </div>
+            </div>
         </div>
 
         <div class="tablenav bottom">

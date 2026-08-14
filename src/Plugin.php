@@ -16,6 +16,7 @@ use DeployGuard\Admin\Ajax\ImportHistoryAjax;
 use DeployGuard\Admin\Ajax\PackageAjax;
 use DeployGuard\Admin\Ajax\ReinstallAjax;
 use DeployGuard\Admin\Ajax\SafeUpdateAjax;
+use DeployGuard\Export\DeployTracker;
 use DeployGuard\AutoBackup\AutoBackupHooks;
 use DeployGuard\AutoUpdate\AutoUpdateHooks;
 use DeployGuard\Import\ImportCleanupHooks;
@@ -139,6 +140,16 @@ class Plugin
 
         if (!wp_next_scheduled(ImportCleanupHooks::CRON_HOOK)) {
             wp_schedule_event(time(), 'hourly', ImportCleanupHooks::CRON_HOOK);
+        }
+
+        // Seed the deploy change-tracker on a genuinely first-ever activation
+        // only — the existence check (not just "is this activate() running")
+        // stops a plain deactivate/reactivate cycle from silently wiping real
+        // tracking history that already exists. Pro only (see DeployTracker::
+        // isEnabled()) — a Free/wporg install would never see or use this
+        // data, so there's no point writing it.
+        if (Tier::isPro() && get_option('deployguard_deploy_tracker', null) === null) {
+            (new DeployTracker())->resetAll();
         }
     }
 

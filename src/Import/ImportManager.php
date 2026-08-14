@@ -181,8 +181,25 @@ class ImportManager
                 wp_mkdir_p($tmp_dir);
 
                 $reader = new PackageReader($job->package_path);
+                $extract_errors = [];
                 foreach ($all_tables as $table) {
-                    $reader->extractSqlFile('sql/tables/' . $table . '.sql', $tmp_dir . '/' . $table . '.sql');
+                    $ok = $reader->extractSqlFile('sql/tables/' . $table . '.sql', $tmp_dir . '/' . $table . '.sql');
+                    if (!$ok) {
+                        $extract_errors[] = $table;
+                    }
+                }
+                // Unlike the selective branch below (which only logs and continues —
+                // missing options.sql/posts.sql etc. there are non-fatal), a Full Restore
+                // is all-or-nothing: proceeding with a partial $all_tables set would let
+                // TableSwapper::swap() drop a live table (e.g. wp_options) and rename in a
+                // tmp table that was never actually populated. Fail here, before next_tick
+                // is ever set to restore_table, with a clear message instead of surfacing
+                // deep into the tick loop or via TableSwapper's own generic SQL error.
+                if (!empty($extract_errors)) {
+                    throw new \Exception(
+                        'This backup package is incomplete — missing SQL for: ' . implode(', ', $extract_errors)
+                        . '. Re-export from the source site and try again.'
+                    );
                 }
 
                 $state->set([
@@ -288,9 +305,58 @@ class ImportManager
             // Unified restore ticks
             case 'restore_backup_scan':  return $this->tickRestoreBackupScan($state, $data, $mode);
             case 'restore_backup_batch': return $this->tickRestoreBackupBatch($state, $data, $mode);
-            case 'done':                 return $this->tickDone($state, $state->id(), $job);
+            case 'done':
+                $this->recordBackupRestoreHistory($data, $mode);
+                return $this->tickDone($state, $state->id(), $job);
         }
         return ['error' => 'Unknown backup restore tick: ' . $tick, 'done' => true];
+    }
+
+    /**
+     * Records a Plugin/Theme/Core Backup restore into Import History. These
+     * never touch TableSwapper::swap()/upsert() (pure file copies, no database
+     * change), so unlike Full Restore/Selective — which TableSwapper itself
+     * records — they had no history entry at all before this. Recorded as
+     * already 'restored' (not 'pending'): there's no accept/rollback decision
+     * to make for a file-only restore, unlike a database change.
+     *
+     * @param array  $data Full import state — needs manifest for subject names
+     *                     (plugin/theme names, core directories).
+     * @param string $mode 'plugin_backup'|'theme_backup'|'core_backup'.
+     */
+    private function recordBackupRestoreHistory(array $data, string $mode): void
+    {
+        $manifest = $data['manifest'] ?? [];
+        $subjects = [];
+
+        switch ($mode) {
+            case 'plugin_backup':
+                foreach (($manifest['plugin_backup']['plugins'] ?? []) as $p) {
+                    $subjects[] = is_array($p) ? ($p['name'] ?? $p['slug'] ?? '') : (string) $p;
+                }
+                break;
+            case 'theme_backup':
+                foreach (($manifest['theme_backup']['themes'] ?? []) as $t) {
+                    $subjects[] = is_array($t) ? ($t['name'] ?? $t['slug'] ?? '') : (string) $t;
+                }
+                break;
+            case 'core_backup':
+                $subjects = ($manifest['core_backup']['dirs'] ?? []) ?: ['wp-admin', 'wp-includes'];
+                break;
+        }
+        $subjects = array_values(array_filter($subjects));
+
+        ImportHistory::record(
+            gmdate('YmdHis'),
+            time(),
+            $mode,
+            [],
+            'restored',
+            time(),
+            __('Files restored — no database changes were made.', 'deployguard'),
+            $subjects,
+            basename((string) ($data['job']['package_path'] ?? ''))
+        );
     }
 
     private function backupPrefixDest(string $mode): array
@@ -707,13 +773,87 @@ class ImportManager
     private function tickRestoreSwapPreview(ImportState $state, array $data): array
     {
         $short_tables = $data['short_tables'] ?? [];
+        $package_path = $data['job']['package_path'] ?? '';
+        $manifest     = $data['manifest'] ?? [];
+
+        $plugin_names = $manifest['full_backup']['plugin_names'] ?? [];
+
         return [
-            'tick'         => 'preview',
-            'preview_mode' => 'full_restore',
-            'table_count'  => count(array_unique(array_values($short_tables))),
-            'done'         => false,
-            'progress'     => 90,
+            'tick'                    => 'preview',
+            'preview_mode'            => 'full_restore',
+            'table_count'             => count(array_unique(array_values($short_tables))),
+            'package_size'            => $package_path ? (int) @filesize($package_path) : 0,
+            'active_plugins'          => $this->activePluginsForFullRestoreChecklist($data),
+            // Mirrors the standalone installer's identical upsell: a free-tier
+            // package never populates full_backup.plugin_names, so the wizard
+            // shows a "Pro feature" note instead of silently omitting the
+            // checklist section (see activePluginsForFullRestoreChecklist()).
+            'plugin_checklist_locked' => empty($manifest['is_pro']) && !empty($plugin_names),
+            'done'                    => false,
+            'progress'                => 90,
         ];
+    }
+
+    /**
+     * Lets the Full Restore preview screen offer a "disable after restore"
+     * checklist, mirroring the standalone installer's identical Preflight-step
+     * feature (resources/installer/src/Manifest.php::readActivePluginsFromBackup()) —
+     * but this runs inside a fully booted WordPress, after every table has
+     * already been staged into deployguard_tmp_* tables (see tickRestoreTable()),
+     * so unlike the installer (which has to tokenize raw SQL text before
+     * WordPress even exists) this can just read the already-correctly-
+     * unserialized value straight out of the tmp options table.
+     *
+     * Pro-gated: manifest.full_backup.plugin_names (slug => display Name) is
+     * only populated by a Pro-tier export (see ManifestBuilder::build()), and
+     * is the authoritative record of which plugin folders this specific
+     * package actually contains — active_plugins alone just reflects the
+     * source DB's state, not what got bundled, so each candidate is only kept
+     * if its slug also appears in plugin_names.
+     *
+     * @return array<int,array{file:string,name:string}>
+     */
+    private function activePluginsForFullRestoreChecklist(array $data): array
+    {
+        global $wpdb;
+
+        $manifest = $data['manifest'] ?? [];
+        if (($manifest['mode'] ?? '') !== 'full_backup' || empty($manifest['is_pro'])) {
+            return [];
+        }
+
+        $plugin_names = $manifest['full_backup']['plugin_names'] ?? [];
+        if (empty($plugin_names)) {
+            return [];
+        }
+
+        $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'options';
+        $raw = $wpdb->get_var($wpdb->prepare(
+            'SELECT option_value FROM %i WHERE option_name = %s LIMIT 1',
+            $tmp_table,
+            'active_plugins'
+        ));
+        if ($raw === null) {
+            return [];
+        }
+
+        $plugins = @unserialize((string) $raw);
+        if (!is_array($plugins)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($plugins as $p) {
+            if (!is_string($p) || !preg_match('#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#', $p)) {
+                continue;
+            }
+            $slug = strpos($p, '/') !== false ? strtok($p, '/') : basename($p, '.php');
+            if ($slug !== '' && $slug !== false && isset($plugin_names[$slug])) {
+                $result[] = ['file' => $p, 'name' => $plugin_names[$slug]];
+            }
+        }
+
+        return $result;
     }
 
     // =========================================================================
@@ -934,6 +1074,18 @@ class ImportManager
             if (!empty($partial_slugs)) {
                 $state_patch['term_slug_map'] = $this->mergeTaxonomyMap($data['term_slug_map'] ?? [], $partial_slugs);
             }
+
+            // Accumulate ambiguous term-ID-collision rows across every terms tick, for
+            // the Preview screen's per-term "Update / Replace" decision — the term
+            // side of $ambiguous_matches above. See mergeNewTerms()'s docblock for why
+            // this needs a deeper merge than mergeTaxonomyMap() (a term_taxonomy_id
+            // collision recorded later, in the term_taxonomy tick below, must combine
+            // into the SAME entry a term_id collision already created here, not
+            // overwrite it).
+            $partial_new_terms = $importer->getNewTerms();
+            if (!empty($partial_new_terms)) {
+                $state_patch['term_collisions'] = $this->mergeNewTerms($data['term_collisions'] ?? [], $partial_new_terms);
+            }
         }
 
         // After each term_taxonomy chunk: accumulate the source→dest term_taxonomy_id remap
@@ -944,6 +1096,16 @@ class ImportManager
             $partial_tt = $importer->getTermTaxonomyRemap();
             if (!empty($partial_tt)) {
                 $state_patch['tt_id_remap'] = ($data['tt_id_remap'] ?? []) + $partial_tt;
+            }
+
+            // Same accumulation as the terms tick above — a term_taxonomy_id collision
+            // recorded here merges into the same per-term entry a term_id collision
+            // may have already created during the terms tick (terms.sql always runs
+            // to completion before term_taxonomy.sql begins, so that entry — if any —
+            // already exists in $data['term_collisions'] by the time this runs).
+            $partial_new_terms = $importer->getNewTerms();
+            if (!empty($partial_new_terms)) {
+                $state_patch['term_collisions'] = $this->mergeNewTerms($data['term_collisions'] ?? [], $partial_new_terms);
             }
         }
 
@@ -1407,6 +1569,18 @@ class ImportManager
             ]);
         }
 
+        // Flatten term_collisions ([taxonomy][source_term_id] => diagnostic, needed
+        // in that nested shape so mergeNewTerms() can combine a term_id collision and
+        // an independent term_taxonomy_id collision into one entry across ticks) into
+        // a plain list for the client — each entry already self-describes its
+        // taxonomy/source_term_id, matching how ambiguous_matches is a flat list too.
+        $ambiguous_term_matches = [];
+        foreach ($data['term_collisions'] ?? [] as $entries) {
+            foreach ($entries as $entry) {
+                $ambiguous_term_matches[] = $entry;
+            }
+        }
+
         return [
             'tick'              => 'preview',
             'preview_mode'      => 'selective',
@@ -1418,6 +1592,11 @@ class ImportManager
             // in place) or genuinely new content (create as a separate page, the default
             // if nothing is chosen). See applyAmbiguousMatchDecisions().
             'ambiguous_matches' => array_values($data['ambiguous_matches'] ?? []),
+            // Same idea, for terms (categories, tags, nav_menu, any taxonomy) whose
+            // term_id/term_taxonomy_id collided with unrelated live content — default
+            // is "Update" (a safe, freshly-allocated id, already applied); "Replace"
+            // is an explicit opt-in. See applyAmbiguousTermMatchDecisions().
+            'ambiguous_term_matches' => $ambiguous_term_matches,
             'done'              => false,
             'progress'          => 95,
         ];
@@ -1514,6 +1693,104 @@ class ImportManager
                     $source_id, $fresh_id
                 ));
             }
+        }
+    }
+
+    /**
+     * Applies the Preview screen's per-term "Replace" decisions for ambiguous term
+     * ID collisions (see ConflictResolver::resolveTerm()/resolveTermTaxonomy()'s
+     * collision branches and tickSwapPreview()'s ambiguous_term_matches). The tick
+     * loop's default outcome for every such term is already "Update" (safe) — a
+     * fresh, guaranteed-free id was allocated (ConflictResolver::
+     * allocateFreeTermId()/allocateFreeTermTaxonomyId()) and every reference to it
+     * (term_relationships.term_taxonomy_id, via remapTmpTermRelationships() already
+     * called during the term_relationships tick) already correctly follows that
+     * fresh id.
+     *
+     * For each term the user chose "Replace" for, this reverses whichever of
+     * term_id/term_taxonomy_id actually collided for that term back to the
+     * original source id, then physically moves the tmp terms/term_taxonomy rows
+     * back to the source ids — so the later upsert()/REPLACE INTO merge overwrites
+     * the destination's colliding term in place, exactly as if no collision had
+     * ever been detected. A term_id is one global sequence shared by every
+     * taxonomy, so this can overwrite content in a completely different, unrelated
+     * taxonomy — the Preview screen warns about this explicitly before the user
+     * opts in (see assets/js/import-wizard.js's renderAmbiguousTermMatches()).
+     *
+     * Must run BEFORE TableSwapper::upsert() reads the tmp tables (see swap()'s call site).
+     *
+     * @param string   $job_id
+     * @param array    $data             Full import state — needs term_collisions
+     *                                    (accumulated during the terms/term_taxonomy
+     *                                    ticks, see tickSql()).
+     * @param string[] $merge_term_keys  "{taxonomy}:{source_term_id}" keys the user
+     *                                    chose "Replace" for.
+     */
+    private function applyAmbiguousTermMatchDecisions(string $job_id, array $data, array $merge_term_keys): void
+    {
+        if (empty($merge_term_keys)) {
+            return;
+        }
+
+        $collisions = $data['term_collisions'] ?? [];
+
+        global $wpdb;
+        $tmp_terms = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'terms';
+        $tmp_tt    = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'term_taxonomy';
+
+        $flip_tt = [];
+
+        foreach ($merge_term_keys as $key) {
+            $key = (string) $key;
+            $sep = strrpos($key, ':');
+            if ($sep === false) {
+                continue;
+            }
+            $taxonomy  = substr($key, 0, $sep);
+            $source_id = (int) substr($key, $sep + 1);
+
+            // Never trust arbitrary client-submitted taxonomy/id pairs for something
+            // this consequential — only ever act on an entry THIS import's own
+            // ConflictResolver actually flagged as an ambiguous collision.
+            $entry = $collisions[$taxonomy][$source_id] ?? null;
+            if (!$entry) {
+                continue;
+            }
+
+            $assigned_term_id = (int) ($entry['assigned_term_id'] ?? 0);
+            $term_id_collided = $assigned_term_id && $assigned_term_id !== $source_id;
+            if ($term_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_terms}'")) {
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE `{$tmp_terms}` SET term_id = %d WHERE term_id = %d",
+                    $source_id, $assigned_term_id
+                ));
+            }
+
+            $assigned_tt_id = (int) ($entry['assigned_tt_id'] ?? 0);
+            $source_tt_id   = (int) ($entry['source_tt_id'] ?? 0);
+            $tt_id_collided = $assigned_tt_id && $source_tt_id && $assigned_tt_id !== $source_tt_id;
+
+            if ($tt_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_tt}'")) {
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE `{$tmp_tt}` SET term_id = %d, term_taxonomy_id = %d WHERE term_taxonomy_id = %d",
+                    $source_id, $source_tt_id, $assigned_tt_id
+                ));
+                $flip_tt[$assigned_tt_id] = $source_tt_id;
+            } elseif ($term_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_tt}'")) {
+                // term_id collided but term_taxonomy_id didn't — the term_taxonomy row
+                // still needs its term_id FK corrected back to the source, even though
+                // its own term_taxonomy_id was never reassigned. Scoped by taxonomy too,
+                // in case of the rare pre-4.3 shared-term case (same term_id, multiple
+                // taxonomies) — see resolveTermUnknownTaxonomy()'s docblock.
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE `{$tmp_tt}` SET term_id = %d WHERE term_id = %d AND taxonomy = %s",
+                    $source_id, $assigned_term_id, $taxonomy
+                ));
+            }
+        }
+
+        if (!empty($flip_tt)) {
+            $this->remapTmpTermRelationships($job_id, [], $flip_tt);
         }
     }
 
@@ -1666,14 +1943,17 @@ class ImportManager
     // =========================================================================
 
     /**
-     * @param int[] $merge_source_ids Ambiguous-match source_ids (see
-     *              ImportManager::checkMenuItemReferences()'s sibling
-     *              applyAmbiguousMatchDecisions()) the user chose "update in place" for,
-     *              from the Preview screen — i.e. overwrite the existing destination page
-     *              rather than create the renamed copy as a separate new page (the
-     *              default for anything not listed here).
+     * @param int[]    $merge_source_ids Ambiguous-match source_ids (see
+     *                 ImportManager::checkMenuItemReferences()'s sibling
+     *                 applyAmbiguousMatchDecisions()) the user chose "update in place" for,
+     *                 from the Preview screen — i.e. overwrite the existing destination page
+     *                 rather than create the renamed copy as a separate new page (the
+     *                 default for anything not listed here).
+     * @param string[] $merge_term_keys "{taxonomy}:{source_term_id}" keys (see
+     *                 applyAmbiguousTermMatchDecisions()) the user chose "Replace" for —
+     *                 same idea as $merge_source_ids, for terms instead of posts.
      */
-    public function swap(string $job_id, array $merge_source_ids = []): array
+    public function swap(string $job_id, array $merge_source_ids = [], array $merge_term_keys = [], array $plugins_to_disable = []): array
     {
         $state = ImportState::load($job_id);
         $data  = $state->get();
@@ -1695,19 +1975,74 @@ class ImportManager
             $swapper = new TableSwapper();
 
             if ($job->full_restore) {
+                // A Full Restore replaces wp_options wholesale along with every other
+                // table (by design — see the Import Wizard's own "replaces ALL site
+                // content" warning) — which would otherwise silently wipe this
+                // destination site's own deployguard_import_history back to whatever
+                // the SOURCE site's history said (usually empty/irrelevant), losing
+                // the audit trail of what's actually happened here. Snapshot before,
+                // restore after, mirroring restoreMenuSettings()'s identical pattern
+                // below for nav_menu_locations/auto_add — deliberately scoped to just
+                // this one option; every other DeployGuard-internal option (Settings,
+                // auto-backup config, etc.) still follows the source snapshot, since
+                // a Full Restore genuinely replacing "everything" is otherwise the point.
+                $pre_swap_history = get_option('deployguard_import_history', []);
+
                 $short_tables = array_unique(array_values($data['short_tables'] ?? []));
                 $result       = $swapper->swap($short_tables);
+
+                // TableSwapper::swap() itself already called ImportHistory::record()
+                // for THIS run — but wp_options had already been wholesale replaced by
+                // the RENAME TABLE swap above by the time it ran, so that new entry got
+                // prepended onto the SOURCE site's own (foreign) history, not this
+                // destination's. Recover it (always first — record() uses
+                // array_unshift()) and re-prepend it onto the real, destination-owned
+                // history snapshotted above, instead of either losing that new entry
+                // (a blind overwrite) or leaving the source's foreign entries in place.
+                $post_swap_history = get_option('deployguard_import_history', []);
+                $new_entry         = $post_swap_history[0] ?? null;
+                $restored_history  = $pre_swap_history;
+                if (is_array($new_entry) && isset($new_entry['id'])) {
+                    // Package filename, for the Import History list — TableSwapper::swap()
+                    // has no way to know it (that's ImportManager/$data['job'] context only).
+                    $new_entry['package_name'] = basename((string) ($data['job']['package_path'] ?? ''));
+                    $restored_history = array_values(array_filter($restored_history, function (array $e) use ($new_entry): bool {
+                        return ($e['id'] ?? '') !== $new_entry['id'];
+                    }));
+                    array_unshift($restored_history, $new_entry);
+                }
+                update_option('deployguard_import_history', array_slice($restored_history, 0, ImportHistory::CAP), false);
+
+                // Ticked on the "Ready to Apply Full Restore" preview screen (see
+                // activePluginsForFullRestoreChecklist()) — active_plugins is only
+                // genuinely live once the RENAME TABLE swap above has completed, so
+                // this must run after $swapper->swap(), never before. Only acted on
+                // once the swap itself actually succeeded.
+                if (empty($result['error']) && !empty($plugins_to_disable)) {
+                    $this->disablePluginsAfterFullRestore($plugins_to_disable);
+                }
             } else {
                 // Must run BEFORE upsert() below merges tmp tables into live — corrects
                 // any ambiguous-match rows the user chose to merge back into their
                 // original page rather than leave as the default new-page outcome.
                 $this->applyAmbiguousMatchDecisions($job_id, $data, $merge_source_ids);
+                $this->applyAmbiguousTermMatchDecisions($job_id, $data, $merge_term_keys);
 
                 // Selective deploy: merge only the exported rows into live tables.
                 // Options were already UPSERTed directly; exclude them from the row merge too.
                 $tables = array_values(array_unique(array_column(array_values(self::SQL_FILES), 1)));
                 $tables = array_values(array_filter($tables, fn($t) => $t !== 'options'));
                 $result = $swapper->upsert($tables);
+
+                // Same reasoning as the full_restore branch above: TableSwapper::upsert()
+                // already called ImportHistory::record() for this run but has no way to
+                // know the package filename — patch it in now that we do.
+                if (!empty($result['backup_timestamp'])) {
+                    ImportHistory::attachPackageName(
+                        $result['backup_timestamp'],
+                        basename((string) ($data['job']['package_path'] ?? ''))
+                    );
+                }
             }
 
             if (!empty($result['error'])) {
@@ -1758,6 +2093,30 @@ class ImportManager
             // polls again after this call, success or error) — clear the
             // continuous front-end flag here too.
             MaintenanceMode::endRestore();
+        }
+    }
+
+    /**
+     * Removes the ticked plugins from the just-restored active_plugins option —
+     * the in-admin equivalent of the standalone installer's identical
+     * TickSqlAction.php step. Unlike the installer (which runs before
+     * WordPress boots and has to hand-write the option's SQL UPDATE itself),
+     * this runs inside a fully live WordPress straight after the RENAME TABLE
+     * swap has made active_plugins live, so a plain get_option()/update_option()
+     * pair is enough — no raw SQL or manual unserialize needed.
+     *
+     * @param array<int,string> $plugins_to_disable plugin file paths, e.g. 'wordfence/wordfence.php'
+     */
+    private function disablePluginsAfterFullRestore(array $plugins_to_disable): void
+    {
+        $active = get_option('active_plugins', []);
+        if (!is_array($active)) {
+            return;
+        }
+
+        $filtered = array_values(array_diff($active, $plugins_to_disable));
+        if ($filtered !== array_values($active)) {
+            update_option('active_plugins', $filtered);
         }
     }
 
@@ -1876,6 +2235,32 @@ class ImportManager
     }
 
     /**
+     * Discards an import that finished ticking (package extracted, tmp tables
+     * populated) but was never confirmed — the preview/"awaiting a decision"
+     * window, before swap()/upsert() have touched anything live. Distinct from
+     * rollback(): rollback() reverts already-applied live changes by swapping a
+     * backup back in; cancel() simply throws away staged data that was never
+     * applied at all, so there's nothing to revert on the live site.
+     *
+     * Previously this window had no on-demand cleanup at all — navigating away
+     * left deployguard_tmp_* tables and the tmp directory to be swept only by
+     * the hourly cron, hours to 24h+ later (see ImportCleanupHooks).
+     */
+    public function cancel(string $job_id): void
+    {
+        // Reuses the exact same immediate, no-age-gate table drop ExportManager
+        // already relies on before a Full Backup — its gate condition
+        // (deployguard_last_backup_timestamp empty) is guaranteed true here,
+        // since that option is only ever set inside TableSwapper::swap()/
+        // upsert(), neither of which has run yet at this point in the flow.
+        (new ImportCleanupHooks())->sweepIfNoPendingRollback();
+
+        Fs::delete($this->tmpDir($job_id), true);
+
+        ImportState::load($job_id)->delete();
+    }
+
+    /**
      * Finalize the pending import: drop its rollback backup and snapshot options,
      * keeping the imported data as final. Mirrors rollback()'s TableSwapper delegation.
      */
@@ -1938,17 +2323,29 @@ class ImportManager
             return;
         }
         global $wpdb;
-        $placeholders = implode(',', array_fill(0, count($option_names), '%s'));
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT option_name, option_value FROM `{$wpdb->options}` WHERE option_name IN ({$placeholders})",
-                ...$option_names
-            ),
-            ARRAY_A
-        );
         $snapshot = [];
-        foreach ($rows as $row) {
-            $snapshot[$row['option_name']] = $row['option_value'];
+        // Chunked rather than one query with a placeholder per option name: a large
+        // Selective export (WordPress Settings + Plugin + Other Settings combined) can carry
+        // several thousand option names, and a single IN() with that many %s placeholders is a
+        // realistic candidate to fail outright (packet size/memory/IN()-clause limits). That
+        // failure was silent — get_results() on error just returns nothing, so the snapshot
+        // saved as empty, and rollback()'s `!empty($snapshot)` guard then skipped restoring any
+        // options at all, even though the rest of the rollback (posts/postmeta/etc.) succeeded.
+        foreach (array_chunk($option_names, 300) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '%s'));
+            $rows = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT option_name, option_value FROM `{$wpdb->options}` WHERE option_name IN ({$placeholders})",
+                    ...$chunk
+                ),
+                ARRAY_A
+            );
+            if (!empty($wpdb->last_error)) {
+                error_log('DeployGuard: snapshotOptions() chunk failed: ' . $wpdb->last_error);
+            }
+            foreach ($rows as $row) {
+                $snapshot[$row['option_name']] = $row['option_value'];
+            }
         }
         update_option('deployguard_opts_pre_import', $snapshot, false);
     }
@@ -2080,28 +2477,43 @@ class ImportManager
             return;
         }
 
-        // Two-phase remap via negative placeholders: applying `UPDATE ... WHERE post_id
-        // = source` one pair at a time is unsafe when remap entries chain (e.g. one
-        // entry's source_id happens to equal a different entry's dest_id) — an earlier
-        // update's result could get caught and re-rewritten by a later update's WHERE
-        // clause. Real post IDs are always positive, so a negative placeholder can never
-        // collide with a genuine source or destination ID in either phase.
-        $placeholder    = 0;
-        $placeholder_of = [];
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_id', $id_remap));
+    }
+
+    /**
+     * Builds a single `UPDATE table SET col = CASE col WHEN a THEN b ... END WHERE col
+     * IN (...)` statement for an id_remap pass. MySQL evaluates the CASE expression
+     * against each row's own pre-update value, so this correctly handles chained remaps
+     * (one entry's dest_id equal to a different entry's source_id) in a single query —
+     * no intermediate placeholder needed.
+     *
+     * Replaced the previous two-phase "swap to a negative placeholder, then to the real
+     * destination id" approach, which relied on a negative sentinel never colliding with
+     * a real id. That's true for the id itself, but every column this remaps
+     * (wp_postmeta.post_id, wp_termmeta.term_id, wp_posts.post_parent,
+     * wp_term_relationships.object_id/term_taxonomy_id) is `bigint UNSIGNED` in
+     * WordPress's own core schema — outside strict SQL mode (common on shared/NAS-hosted
+     * MySQL/MariaDB), `UPDATE ... SET col = -1` silently clamps to 0 instead of erroring.
+     * Confirmed live via diagnostic logging: phase one reported rows_affected=24, phase
+     * two (immediately after, querying for that same placeholder) reported
+     * rows_affected=0 — every affected row was silently stranded at 0, never reaching
+     * either its old or its real destination id. This is why a page created via the
+     * "create as new page" collision path (a fresh, reassigned id) could end up with
+     * none of its own postmeta.
+     *
+     * @param array<int,int> $id_remap source id => dest id pairs
+     */
+    private function buildRemapCaseUpdate(string $tmp_table, string $column, array $id_remap): string
+    {
+        $case_parts = [];
+        $ids        = [];
         foreach ($id_remap as $source_id => $dest_id) {
-            $placeholder--;
-            $placeholder_of[$source_id] = $placeholder;
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET post_id = %d WHERE post_id = %d",
-                $placeholder, (int) $source_id
-            ));
+            $case_parts[] = sprintf('WHEN %d THEN %d', (int) $source_id, (int) $dest_id);
+            $ids[]        = (int) $source_id;
         }
-        foreach ($id_remap as $source_id => $dest_id) {
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET post_id = %d WHERE post_id = %d",
-                (int) $dest_id, $placeholder_of[$source_id]
-            ));
-        }
+        $case = "CASE `{$column}` " . implode(' ', $case_parts) . " ELSE `{$column}` END";
+        $in   = implode(',', $ids);
+        return "UPDATE `{$tmp_table}` SET `{$column}` = {$case} WHERE `{$column}` IN ({$in})";
     }
 
     /**
@@ -2126,24 +2538,10 @@ class ImportManager
             return;
         }
 
-        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
-        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
-        $placeholder    = 0;
-        $placeholder_of = [];
-        foreach ($id_remap as $source_id => $dest_id) {
-            $placeholder--;
-            $placeholder_of[$source_id] = $placeholder;
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET term_id = %d WHERE term_id = %d",
-                $placeholder, (int) $source_id
-            ));
-        }
-        foreach ($id_remap as $source_id => $dest_id) {
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET term_id = %d WHERE term_id = %d",
-                (int) $dest_id, $placeholder_of[$source_id]
-            ));
-        }
+        // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE, not the
+        // previous two-phase negative-placeholder swap, which silently broke on this
+        // column: wp_termmeta.term_id is `bigint UNSIGNED`.
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_id', $id_remap));
     }
 
     /**
@@ -2167,24 +2565,10 @@ class ImportManager
             return;
         }
 
-        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
-        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
-        $placeholder    = 0;
-        $placeholder_of = [];
-        foreach ($id_remap as $source_id => $dest_id) {
-            $placeholder--;
-            $placeholder_of[$source_id] = $placeholder;
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET post_parent = %d WHERE post_parent = %d",
-                $placeholder, (int) $source_id
-            ));
-        }
-        foreach ($id_remap as $source_id => $dest_id) {
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET post_parent = %d WHERE post_parent = %d",
-                (int) $dest_id, $placeholder_of[$source_id]
-            ));
-        }
+        // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE, not the
+        // previous two-phase negative-placeholder swap, which silently broke on this
+        // column: wp_posts.post_parent is `bigint UNSIGNED`.
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_parent', $id_remap));
     }
 
     /**
@@ -2411,45 +2795,18 @@ class ImportManager
         if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
             return;
         }
-        // Two-phase remap via negative placeholders for both columns — see
-        // remapTmpPostmeta() for why sequential per-pair UPDATEs are unsafe when remap
-        // entries chain. This is exactly what produced a real cross-wiring bug: two
-        // themes' wp_global_styles term_relationships got swapped because one theme's
-        // source term_taxonomy_id happened to equal the OTHER theme's destination
-        // term_taxonomy_id, so the second UPDATE in the naive loop caught and rewrote
-        // rows the first UPDATE had just written.
-        $placeholder = 0;
-
-        $obj_placeholder_of = [];
-        foreach ($id_remap as $source_id => $dest_id) {
-            $placeholder--;
-            $obj_placeholder_of[$source_id] = $placeholder;
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET object_id = %d WHERE object_id = %d",
-                $placeholder, (int) $source_id
-            ));
+        // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE per column,
+        // not the previous two-phase negative-placeholder swap, which silently broke on
+        // both these columns: wp_term_relationships.object_id and .term_taxonomy_id are
+        // both `bigint UNSIGNED`. Each column's CASE is independent (they never interact),
+        // so the "two themes' term_relationships got cross-wired" chaining hazard the old
+        // per-pair loop was vulnerable to doesn't apply here either — CASE evaluates every
+        // row against its own pre-update value in one pass, regardless of column.
+        if (!empty($id_remap)) {
+            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'object_id', $id_remap));
         }
-        foreach ($id_remap as $source_id => $dest_id) {
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET object_id = %d WHERE object_id = %d",
-                (int) $dest_id, $obj_placeholder_of[$source_id]
-            ));
-        }
-
-        $tt_placeholder_of = [];
-        foreach ($tt_remap as $source_tt_id => $dest_tt_id) {
-            $placeholder--;
-            $tt_placeholder_of[$source_tt_id] = $placeholder;
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET term_taxonomy_id = %d WHERE term_taxonomy_id = %d",
-                $placeholder, (int) $source_tt_id
-            ));
-        }
-        foreach ($tt_remap as $source_tt_id => $dest_tt_id) {
-            $wpdb->query($wpdb->prepare(
-                "UPDATE `{$tmp_table}` SET term_taxonomy_id = %d WHERE term_taxonomy_id = %d",
-                (int) $dest_tt_id, $tt_placeholder_of[$source_tt_id]
-            ));
+        if (!empty($tt_remap)) {
+            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_taxonomy_id', $tt_remap));
         }
     }
 
@@ -2470,6 +2827,33 @@ class ImportManager
     {
         foreach ($partial as $taxonomy => $entries) {
             $existing[$taxonomy] = ($existing[$taxonomy] ?? []) + $entries;
+        }
+        return $existing;
+    }
+
+    /**
+     * Merges partial ambiguous-term-collision diagnostic entries (SqlImporter::
+     * getNewTerms(), via ConflictResolver::getNewTerms()) into an existing
+     * accumulator. Unlike mergeTaxonomyMap() above (which only needs a shallow
+     * per-taxonomy union), an entry for the same [taxonomy][source_term_id] must be
+     * combined field-by-field, not replaced wholesale — resolveTerm() (terms tick)
+     * and resolveTermTaxonomy() (term_taxonomy tick) populate different fields of
+     * the SAME entry for a term whose term_id AND term_taxonomy_id both collided,
+     * and a later tick's partial must not clobber fields an earlier tick already set.
+     *
+     * @param array<string,array<int,array>> $existing
+     * @param array<string,array<int,array>> $partial
+     * @return array<string,array<int,array>>
+     */
+    private function mergeNewTerms(array $existing, array $partial): array
+    {
+        foreach ($partial as $taxonomy => $entries) {
+            foreach ($entries as $source_id => $entry) {
+                $existing[$taxonomy][$source_id] = array_merge(
+                    $existing[$taxonomy][$source_id] ?? [],
+                    $entry
+                );
+            }
         }
         return $existing;
     }

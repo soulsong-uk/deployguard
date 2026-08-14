@@ -1,0 +1,423 @@
+/*
+ * DeployGuard — centralized user-facing copy for the admin JS files.
+ * Every string shown to a user anywhere in export-wizard.js, import-wizard.js,
+ * packages.js, import-history.js, and safe-update.js lives here instead of
+ * inline in those files, so all of it can be found and edited in one place.
+ * Plain, unbundled JS (no build step — see CLAUDE.md) exposing a single
+ * global, enqueued before every file that reads from it (see
+ * AdminMenu::enqueueAssets() / SafeUpdateAdmin::enqueueAssets()).
+ *
+ * Static copy is a plain string; copy built from a dynamic value (a count, a
+ * filename, etc.) is a small function each call site calls with that value,
+ * instead of rebuilding the sentence inline at the call site.
+ */
+window.DeployGuardStrings = {
+
+    packages: {
+        errorUnknown: 'Unknown error',
+        errorNetwork: 'Network error',
+        typeLabels: {
+            plugin_backup: 'Plugin',
+            theme_backup:  'Theme',
+            full_backup:   'Full Backup',
+            selective:     'Content',
+            core_backup:   'WP Core',
+        },
+        autoBadgeTitle: 'Created automatically before an update',
+        autoBadgeText: 'Auto',
+        installerLinkTitle: 'Standalone installer for restoring this package on a new server',
+        installerLinkText: 'Installer',
+        copyInstallerTitle: 'Copy installer filename to clipboard',
+        copyButtonText: 'Copy',
+        exportButtonText: 'Export',
+        restoreButtonText: 'Restore',
+        columnType: 'Type',
+        columnSize: 'Size',
+        columnCreated: 'Created',
+        columnDownloads: 'Downloads',
+        columnActions: 'Actions',
+        groupManual: 'Manual Exports & Backups',
+        groupAutomatic: 'Automatic Backups',
+        autoRetentionNote: function (days) {
+            return 'Deleted automatically after ' + days + ' day' + (days === 1 ? '' : 's') + ' (the most recent for each item is always kept)';
+        },
+        copiedFlash: 'Copied!',
+        copyFailedFlash: 'Failed',
+        confirmDelete: function (label) {
+            return 'Delete ' + label + '? This cannot be undone.';
+        },
+        deleteLabelSingle: function (filename) {
+            return '"' + filename + '"';
+        },
+        deleteLabelMultiple: function (count) {
+            return count + ' packages';
+        },
+        deletedNotice: function (list) {
+            return 'Deleted: ' + list;
+        },
+        deleteErrorsNotice: function (list) {
+            return 'Some files could not be deleted: ' + list;
+        },
+        loadFailedError: function (err) {
+            return 'Failed to load packages: ' + err;
+        },
+    },
+
+    importHistory: {
+        errorUnknown: 'Unknown error',
+        errorNetwork: 'Network error',
+        // Matches PackageAjax/ExportManager's package-type vocabulary exactly (see
+        // packages.js's own TYPE_LABELS) — swap/upsert are aliased to the same
+        // Full Backup/Content labels used there, for entries recorded before
+        // Plugin/Theme/Core Backup restores started being tracked here too (see
+        // ImportManager::recordBackupRestoreHistory()); those already store the
+        // real type string directly, no aliasing needed.
+        typeLabels: {
+            swap:          'Full Backup',
+            upsert:        'Content',
+            plugin_backup: 'Plugin',
+            theme_backup:  'Theme',
+            core_backup:   'WP Core',
+        },
+        statusLabels: {
+            pending:     'Pending',
+            accepted:    'Accepted',
+            rolled_back: 'Rolled Back',
+            expired:     'Auto-accepted',
+            superseded:  'Superseded',
+            restored:    'Restored',
+        },
+        loadFailedError: function (err) {
+            return 'Failed to load imports: ' + err;
+        },
+        acceptButtonText: 'Accept',
+        rollbackButtonText: 'Rollback',
+        columnCreated: 'Created',
+        columnType: 'Type',
+        columnSummary: 'Summary',
+        columnStatus: 'Status',
+        columnResolution: 'Actions / Resolution',
+        closeButtonText: 'Close',
+        tableSingular: 'table',
+        tablePlural: 'tables',
+        pluginSingular: 'plugin',
+        pluginPlural: 'plugins',
+        themeSingular: 'theme',
+        themePlural: 'themes',
+        noDetails: '—',
+        confirmAccept: 'Accept this import? This finalizes it and removes the rollback backup.',
+        acceptedNotice: 'Import accepted.',
+        confirmRollback: 'Are you sure you want to rollback? This reverts the database changes from this import. Files already written to disk (media, plugin, or theme files, if any) are not affected and will remain as imported.',
+        // Same wording as importWizard's rollbackCompleteAlert below — matched
+        // deliberately so the two Rollback buttons (here and on the Import
+        // Wizard's own Step 4) give identical feedback.
+        rollbackCompleteAlert: 'Rollback complete. The database changes from this import have been reverted. Files already written to disk, if any, are not affected.',
+        confirmDeleteHistory: function (count) {
+            return 'Delete ' + count + ' history ' + (count === 1 ? 'entry' : 'entries') + '? This only removes the log entry — no site data is changed either way. This cannot be undone.';
+        },
+        deletedHistoryNotice: 'Deleted the selected history entries.',
+        noneSelectedError: 'Select at least one entry first.',
+    },
+
+    importWizard: {
+        errorUnknown: 'Unknown error',
+        errorNetwork: 'Network error',
+        beforeUnloadWarning: 'A restore is running or an import decision is pending. Leaving now may interrupt it or leave changes unresolved.',
+        uploadHttpError: function (status) {
+            return 'Server returned HTTP ' + status + '. The file may exceed your server\'s upload size limit (check PHP upload_max_filesize / post_max_size).';
+        },
+        restoringFromNote: function (filename) {
+            return 'Restoring from: ' + filename;
+        },
+        pleaseSelectFile: 'Please select a file.',
+
+        labelSourceSite: 'Source Site',
+        labelWpVersion: 'WP Version',
+        labelPackageMode: 'Package Mode',
+        modeLabels: {
+            plugin: 'Plugin Backup',
+            theme: 'Theme Backup',
+            core: 'Core Backup',
+            full: 'Full Backup',
+            selective: 'Selective Deploy',
+        },
+        labelPlugins: 'Plugins',
+        noPluginsRecorded: 'No plugins recorded.',
+        labelThemes: 'Themes',
+        noThemesRecorded: 'No themes recorded.',
+        labelDirectories: 'Directories',
+        labelTables: 'Tables',
+        tablesCount: function (n) { return n + ' database tables'; },
+        labelFiles: 'Files',
+        filesRow: function (includeCore) {
+            return 'wp-content directory' + (includeCore ? ' + WordPress core' : '');
+        },
+        labelPostTypes: 'Post Types',
+        labelPosts: 'Posts',
+        labelMenus: 'Menus',
+        labelMediaFiles: 'Media Files',
+        labelSettings: 'Settings',
+        settingsCount: function (n) { return n + ' option(s)'; },
+        labelPluginFiles: 'Plugin Files',
+        labelThemeFiles: 'Theme Files',
+        labelContent: 'Content',
+        noContentSelected: 'No content selected.',
+        yes: 'Yes',
+
+        urlMismatchNotice: function (sourceHtml, destHtml) {
+            return '<strong>URL mismatch detected.</strong> Source: <code>' + sourceHtml + '</code> → Destination: <code>' + destHtml + '</code>. URLs will be replaced automatically.';
+        },
+        potentialConflictsHeading: 'Potential conflicts:',
+        fullBackupNotice: '<strong>Full backup detected.</strong> Restoring this package will replace ALL site content including users and orders.',
+        pluginBackupNotice: '<strong>Plugin backup detected.</strong> Only the backed-up plugin directories will be overwritten. No database changes will be made.',
+        themeBackupNotice: '<strong>Theme backup detected.</strong> Only the backed-up theme directories will be overwritten. No database changes will be made.',
+        coreBackupNotice: '<strong>Core backup detected.</strong> Only wp-admin and wp-includes will be overwritten. No database changes will be made.',
+        restoreBlockedNotice: '<strong>Restore blocked.</strong> Fix the errors listed in the compatibility table before proceeding.',
+
+        restoreCompatibilityHeading: 'Restore Compatibility',
+        noPluginInfo: 'No plugin information found in this package.',
+        columnPlugin: 'Plugin',
+        columnInstalledImport: 'Installed → Import',
+        selectAll: 'Select all',
+        themesWillBeRestored: 'The following themes will be restored:',
+        columnTheme: 'Theme',
+        noThemeInfo: 'No theme information found in this package.',
+        directoriesWillBeRestored: function (dirsHtml) {
+            return 'The following directories will be restored: <code>' + dirsHtml + '</code>';
+        },
+
+        restoredItem: function (name) { return 'Restored: ' + name; },
+        pluginFilesRestored: 'Plugin files restored.',
+        pluginFilesRestoredTitle: 'Plugin Files Restored!',
+        pluginFilesRestoredText: 'Plugin files have been restored. No database changes were made — rollback is not applicable.',
+        restoredTheme: function (slug) { return 'Restored theme: ' + slug; },
+        themeFilesRestoredTitle: 'Theme Files Restored!',
+        themeFilesRestoredText: 'Theme files have been restored. No database changes were made.',
+        coreRestoredTitle: 'WordPress Core Restored!',
+        coreRestoredText: 'Core files have been restored. No database changes were made.',
+        importCompleteTitle: 'Import Complete!',
+        settingsAppliedDirectlyText: 'Settings were applied directly to the database — there was no other content to preview first. Rollback can still undo just this settings change.',
+        nothingToReviewText: 'No content required a database change, so nothing needed review — rollback is not applicable.',
+        completeLabel: 'Complete',
+
+        navMenusLabel: 'Navigation Menus',
+        ambiguousIntro: '<strong>Some imported pages share an ID with different existing pages</strong> — this usually means a page was copied and reworked into new content. Choose how to handle each one:',
+        columnIncoming: 'Incoming',
+        columnCurrentlyOnSite: 'Currently on this site',
+        columnChoice: 'Choice',
+        untitled: '(untitled)',
+        createAsNewPage: 'Create as new page',
+        updateInPlace: function (title) { return 'Update "' + title + '" in place'; },
+
+        stagedTables: function (count) {
+            return 'Staged: <strong>' + count + ' tables</strong> ready to replace live data.';
+        },
+        largePackageAdvisory: function (sizeText) {
+            return 'This package is ' + sizeText + '. For very large sites, restoring via the standalone installer (download it from the Packages page) can be more resilient than this in-admin restore if your host has a short execution time limit.';
+        },
+        mediaFilesLine: 'Media files',
+        pluginFilesLine: function (list) { return 'Plugin files: ' + list; },
+        themeFilesLine: function (list) { return 'Theme files: ' + list; },
+        alreadyWrittenToDiskNote: function (lines) {
+            return '<strong>Already written to disk this import:</strong> ' + lines + ' — these are not affected by Confirm &amp; Apply below.';
+        },
+        settingsLine: function (n) { return 'Settings: ' + n + ' option(s)'; },
+        importedHeading: 'Imported:',
+        deployedLabel: 'Deployed!',
+        confirmFullRestore: 'Are you absolutely sure? This will replace ALL database tables and files on the live site.',
+        restoreCompleteLabel: 'Restore complete!',
+        fullRestorePluginsLockedNotice: 'Disabling plugins immediately after a Full Restore is a DeployGuard Pro feature — this package was created by a free-tier site.',
+        confirmAccept: 'Accept this import? This finalizes it and removes the rollback backup.',
+        acceptedAlert: 'Import accepted. The rollback backup has been removed.',
+        confirmRollback: 'Are you sure you want to rollback? This reverts the database changes from this import. Files already written to disk (media, plugin, or theme files, if any) are not affected and will remain as imported.',
+        rollbackCompleteAlert: 'Rollback complete. The database changes from this import have been reverted. Files already written to disk, if any, are not affected.',
+        confirmCancelImport: 'Cancel this import? Nothing on the live site will be changed — all staged data will be discarded.',
+        cancelImportFailedError: function (err) {
+            return 'Could not cancel this import: ' + err;
+        },
+
+        notInstalledArrow: function (importVersion) { return 'not installed → ' + importVersion; },
+        versionArrow: function (current, importVersion) { return current + ' → ' + importVersion; },
+        verboseToggleFailedError: function (err) {
+            return 'Could not update Verbose Logging: ' + err;
+        },
+
+        ambiguousTermsIntro: '<strong>Some imported categories, tags, or other terms share an ID with different existing content</strong> — a term ID is shared across every taxonomy on this site, so this can affect content of a completely different type (e.g. a tag colliding with a category). Choose how to handle each one:',
+        inTaxonomy: function (taxonomy) { return '(' + taxonomy + ')'; },
+        updateChoiceLabel: 'Update (recommended — keeps a separate, safe ID)',
+        replaceChoiceLabel: function (liveDisplay) { return 'Replace ' + liveDisplay + ' with this term'; },
+    },
+
+    safeUpdate: {
+        beforeUnloadWarning: 'A backup is still running. Leaving now will interrupt it.',
+        modalTitle: 'Safe Update',
+        closeButton: 'Close',
+        preparing: 'Preparing…',
+        requestFailed: function (message) { return 'Request failed: ' + message; },
+        backupFailedStatus: 'Backup failed.',
+        noChangesMadeLog: 'No changes were made. Use the standard Update button to update without a backup.',
+        backupCompleteStatus: 'Backup complete.',
+        backupSavedLog: 'Backup saved. Applying update…',
+        tickError: 'Tick error.',
+        initFailed: 'Init failed.',
+        noJobIdReturned: 'No job ID returned.',
+        backingUpStatus: 'Backing up…',
+        initialisingStatus: 'Initialising…',
+        proLockedAlert: function (actionLabel) {
+            return actionLabel + ' is a DeployGuard Pro feature. See DeployGuard → Settings → Upgrade.';
+        },
+        proSuffix: function (label) { return label + ' (Pro)'; },
+        safeBackupCheckboxLabel: ' Safe Backup',
+
+        safeUpdateActionLabel: 'Safe Update',
+        safeUpdatePluginsButton: 'Safe Update Plugins',
+        selectPluginToUpdate: 'Please select at least one plugin to update.',
+        backingUpPlugin: function (slug) { return 'Backing up ' + slug + '…'; },
+        backingUpPluginsCount: function (n) { return 'Backing up ' + n + ' plugins…'; },
+
+        safeUpdateThemesButton: 'Safe Update Themes',
+        selectThemeToUpdate: 'Please select at least one theme to update.',
+        backingUpTheme: function (slug) { return 'Backing up theme ' + slug + '…'; },
+        backingUpThemesCount: function (n) { return 'Backing up ' + n + ' themes…'; },
+
+        safeUpdateWordPressButton: 'Safe Update WordPress',
+        backingUpCore: 'Backing up WordPress core…',
+
+        reinstallingSlug: function (slug) { return 'Reinstalling ' + slug + '…'; },
+        reinstallFailedLog: 'Reinstall failed.',
+        reinstallLabel: 'Reinstall',
+        pluginReinstallActionLabel: 'Plugin Reinstall',
+        doneReloadingStatus: 'Done. Reloading…',
+        reinstallFailedStatus: 'Reinstall failed.',
+        reinstallingBatch: function (n) { return 'Reinstalling ' + n + ' plugin' + (n > 1 ? 's' : '') + '…'; },
+        doneCounts: function (succeeded, failed) {
+            return 'Done: ' + succeeded + ' succeeded, ' + failed + ' failed.';
+        },
+        processingItem: function (slug, idx, total) {
+            return 'Processing ' + slug + ' (' + idx + '/' + total + ')…';
+        },
+        selectPluginToReinstall: 'Please select at least one WordPress.org-hosted plugin to reinstall.',
+
+        attachFailureNotice: '<p>DeployGuard: the Safe Update / Reinstall UI did not attach to this page as expected — WordPress admin markup may have changed. Safe Update, Reinstall, and related backup-before-update protections may not be available here.</p>',
+    },
+
+    exportWizard: {
+        errorUnknown: 'Unknown error',
+        errorNetwork: 'Network error',
+        beforeUnloadWarning: 'A backup is still running. Leaving now will interrupt it.',
+        singlePageViewButton: 'Single-page view',
+        stepByStepWizardButton: 'Step-by-step wizard',
+
+        notIncluded: 'Not included',
+        noneSelected: 'None selected',
+        none: 'None',
+        noneFound: 'None found',
+        labelContent: 'Content',
+        labelNavigation: 'Navigation',
+        labelMedia: 'Media',
+        labelFiles: 'Files',
+        labelSettings: 'Settings',
+        labelExcludedExtensions: 'Excluded Extensions',
+        wizardStepLabels: {
+            content: 'Content',
+            navigation: 'Navigation',
+            media: 'Media',
+            files: 'Files',
+            settings: 'Settings',
+            review: 'Review',
+        },
+        wpRootSectionLabel: 'WordPress root/',
+        selectSpecificPages: 'Select specific pages…',
+        hideSpecificPages: 'Hide page selection',
+        pagesWithNames: function (names) { return 'Pages (' + names + ')'; },
+
+        changesFirstRun: 'DeployGuard hasn’t tracked a deploy from this site yet. Once this export finishes, it’ll remember what was included so next time it can show you exactly what’s changed.',
+        changesNothingChanged: 'Nothing appears to have changed since your last deploy.',
+        changesSinceLastDeploy: 'Since your last deploy:',
+        changesMenuLabel: 'Navigation Menu changed',
+        changesMediaLabel: function (n) { return n + ' media file' + (n === 1 ? '' : 's') + ' added'; },
+        changesPluginsLabel: function (n) { return n + ' plugin' + (n === 1 ? '' : 's') + ' changed'; },
+        changesThemesLabel: function (n) { return n + ' theme' + (n === 1 ? '' : 's') + ' changed'; },
+        includeRelatedMediaLabel: 'Also include related media',
+        selectTheseChanges: 'Select these',
+        undoTrackingUpdate: 'Undo last tracking update',
+        undoTrackingConfirm: 'This restores the change tracker to what it was before your last export. Continue?',
+        undoTrackingFailedError: 'Could not undo the tracking update.',
+
+        trackingUnavailable: 'Tracking Deploy requires DeployGuard Pro with Change Tracking enabled.',
+        noTitle: '(no title)',
+        trackingPagesHeading: function (n) { return n + ' page' + (n === 1 ? '' : 's') + ' changed:'; },
+        trackingTypeChanged: function (count, label) { return count + ' ' + label + ' changed'; },
+        trackingSettingsChanged: function (label) { return label + ' changed'; },
+        resetBaselineButton: 'Reset Current Export Baseline',
+        resetBaselineExplanation: 'Already deployed everything above some other way? Reset the baseline instead of exporting it again.',
+        resetBaselineConfirm: 'Reset the export baseline? DeployGuard will forget what\'s already been deployed — every post type, media file, menu, and setting will show as "changed" the next time you open this page, until you deploy again. This only affects DeployGuard\'s own tracking data; nothing on this site or any destination site is changed or deleted.',
+        resetBaselineFailedError: 'Could not reset the tracking baseline.',
+        resetSelectedButton: 'Reset Selected',
+        resetSelectedConfirm: 'Mark only the currently checked items as up to date, without exporting anything? Unchecked items will keep showing as changed.',
+        tooltipMoreInfo: 'More info',
+        // Settings-group label/short_description/description text is NOT here —
+        // it's localized from OptionsWhitelist::getGroups() into
+        // window.deployguard.option_groups_info (see AdminMenu.php), the single
+        // source of truth also used by Selective Deploy's PHP-rendered tooltips.
+        // Edit that file's group definitions, not this one, for that text.
+        navigationMenusValue: 'Navigation menus',
+        allUploads: 'All uploads',
+        filesForSelectedPostsOnly: 'Files for selected posts only',
+        themeFilesWithNames: function (names) { return 'Theme files (' + names + ')'; },
+        themeFilesNoneSelected: 'Theme files (none selected)',
+        themeFilesAllThemes: 'Theme files (all themes)',
+        pluginFilesValue: 'Plugin files',
+        selectAtLeastOneToExport: 'Please go back and select at least one item to export.',
+        rootFolderHint: '(WordPress\'s own wp-admin/wp-includes are controlled by "Include WordPress Core Files" above, not listed here)',
+        couldNotLoadFolderList: 'Could not load folder list.',
+        excludeFolderPlaceholder: 'e.g. uploads/client-files',
+
+        labelDatabase: 'Database',
+        allTablesValue: 'All tables',
+        databaseOnlyFilesValue: 'Not included (Database Only)',
+        labelWpCoreFiles: 'WordPress core files',
+        wpCoreFilesIncludedValue: 'Included (wp-admin, wp-includes, index.php, wp-config.php, and the rest of the WordPress root)',
+        labelWpContent: 'wp-content/',
+        labelOtherRootFolders: 'Other WordPress-root folders',
+        labelExcludedFolders: 'Excluded folders',
+
+        selectAtLeastOneItemError: 'Please select at least one item to export.',
+        relatedMediaModeError: 'The "Files for selected posts only" mode requires at least one post type, Navigation Menus, or Settings group to be selected.',
+        selectThemeOrUncheckError: 'Please select at least one theme, or uncheck Theme Files.',
+        selectPageOrUncheckError: 'Please select at least one page, or uncheck Pages.',
+        selectThemeToBackup: 'Please select at least one theme to back up.',
+
+        filesApprox: function (bytesFormatted) { return 'Files: ~<strong>' + bytesFormatted + '</strong>'; },
+        whatWillBeExportedHeading: 'What will be exported',
+        columnTable: 'Table',
+        columnRows: 'Rows',
+        columnPostType: 'Post Type',
+        columnCount: 'Count',
+        tablesRowsSummary: function (tableCount, totalRows) {
+            return '<strong>' + tableCount + ' tables</strong>, ' + totalRows + ' total rows.';
+        },
+        navigationMenusCount: function (n) { return 'Navigation menus: <strong>' + n + '</strong>'; },
+        settingsToExportCount: function (n) { return 'Settings to export: <strong>' + n + '</strong>'; },
+        groupCountFound: function (n) { return ' (' + n + ' found)'; },
+
+        selectUpdatesButton: function (n) { return 'Select plugins with updates (' + n + ')'; },
+        selectAllButton: 'Select all',
+        selectNoneButton: 'Select none',
+        proPluginPickerNotice: 'Selecting individual plugins to back up is a DeployGuard Pro feature. ',
+        upgradeToProLink: 'Upgrade to Pro',
+        columnBackup: 'Backup?',
+        columnPlugin: 'Plugin',
+        columnCurrentVersion: 'Current Version',
+        columnUpdateAvailable: 'Update Available',
+        columnSize: 'Size',
+        upToDate: 'Up to date',
+        selectPluginToBackup: 'Please select at least one plugin to back up.',
+        doneLog: 'Done!',
+        downloadLinkText: function (name, sizeFormatted) { return 'Download ' + name + ' (' + sizeFormatted + ')'; },
+        verboseToggleFailedError: function (err) {
+            return 'Could not update Verbose Logging: ' + err;
+        },
+    },
+
+};

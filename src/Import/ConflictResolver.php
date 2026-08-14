@@ -88,6 +88,21 @@ class ConflictResolver
     // Diagnostic: rows seen as "new" (no slug match in live).
     private array $new_posts = [];
 
+    // Diagnostic: term rows whose term_id and/or term_taxonomy_id collided with an
+    // unrelated live term, offered as an "Update vs Replace" choice on the Preview
+    // screen (see ImportManager::applyAmbiguousTermMatchDecisions()) — mirrors
+    // $new_posts's id_collision case. Keyed [taxonomy][source_term_id] so a term_id
+    // collision (resolveTerm()) and an independent term_taxonomy_id collision for
+    // the same term (resolveTermTaxonomy(), which runs later against the same
+    // taxonomy/source_term_id) merge into one combined decision rather than two.
+    private array $new_terms = [];
+
+    // Cache of live term name/slug/taxonomy lookups by term_id, for the ambiguous-term
+    // Preview display — see getLiveTermInfo(). NOT taxonomy-scoped: a term_id is one
+    // global sequence shared by every taxonomy, so the live term occupying a colliding
+    // id can belong to any taxonomy at all — the UI needs to show exactly which one.
+    private array $live_term_info_cache = [];
+
     // Cache of live term slugs, scoped per taxonomy: [taxonomy => [slug => term_id]]
     private array $live_term_slugs = [];
 
@@ -178,6 +193,25 @@ class ConflictResolver
     }
 
     /**
+     * Called by SqlImporter when a posts INSERT it expected to succeed (for a row
+     * overwriteBySlug() nulled the ID for) instead fails. Without this, the single-slot
+     * $pending_insert_id_source (see its own docblock) would stay set and get wrongly
+     * consumed by whichever LATER row's captureAssignedId() call happens to run next —
+     * mapping that unrelated row's real insert ID against THIS row's source_id in
+     * $id_remap, silently corrupting postmeta/_thumbnail_id/_menu_item_object_id fixups
+     * for both rows. This row's own remap need is simply lost (it never got inserted),
+     * which is logged here so it isn't silent too.
+     */
+    public function abandonPendingCapture(): void
+    {
+        if ($this->pending_insert_id_source === null) {
+            return;
+        }
+        error_log('[DEPLOYGUARD] Abandoning pending ID capture for source_id=' . $this->pending_insert_id_source . ' — its INSERT failed, so no id_remap entry was recorded for it.');
+        $this->pending_insert_id_source = null;
+    }
+
+    /**
      * Full set of term_id values present anywhere in the package's term_taxonomy.sql
      * (i.e. every term the package will try to insert, whether or not it ends up
      * colliding) — must be known before any collision can be safely resolved. See the
@@ -226,6 +260,19 @@ class ConflictResolver
     public function getNewPosts(): array
     {
         return $this->new_posts;
+    }
+
+    /**
+     * Returns [taxonomy => [source_term_id => diagnostic]] accumulated during
+     * resolveTerm()/resolveTermTaxonomy() this instance's lifetime — the term-side
+     * equivalent of getNewPosts(). ImportManager accumulates this across ticks for
+     * the Preview screen's ambiguous_term_matches.
+     *
+     * @return array<string,array<int,array>>
+     */
+    public function getNewTerms(): array
+    {
+        return $this->new_terms;
     }
 
     /**
@@ -295,6 +342,13 @@ class ConflictResolver
         $live_info = null;
         if ($id_in_live) {
             $live_info = $this->getLiveRowInfo($source_id);
+            // Canary: should be impossible now that SqlImporter always calls
+            // abandonPendingCapture() on a failed posts INSERT (see that method's
+            // docblock) — if this ever fires, a prior row's pending capture leaked
+            // into this one and its id_remap entry may already be wrong.
+            if ($this->pending_insert_id_source !== null) {
+                error_log('[DEPLOYGUARD] overwriteBySlug(): pending_insert_id_source was already set (source_id=' . $this->pending_insert_id_source . ') when resolving source_id=' . $source_id . ' — a previous row\'s capture may have leaked.');
+            }
             $row['ID'] = null;
             // The auto-assigned ID isn't known until the INSERT actually runs — flag this
             // source_id as awaiting capture so captureAssignedId() can record the real final
@@ -353,6 +407,35 @@ class ConflictResolver
     }
 
     /**
+     * One-shot lookup of a live term's name/slug/taxonomy by term_id, for the
+     * ambiguous-term collision case — mirrors getLiveRowInfo() for posts. NOT
+     * taxonomy-scoped: a term_id is one global sequence shared by every taxonomy,
+     * so the live term occupying a colliding id can belong to any taxonomy at
+     * all — the Preview screen needs to show exactly which one so "Replace"
+     * isn't a blind choice.
+     *
+     * @return array{name:string,slug:string,taxonomy:string}|null
+     */
+    private function getLiveTermInfo(int $id): ?array
+    {
+        if (array_key_exists($id, $this->live_term_info_cache)) {
+            return $this->live_term_info_cache[$id];
+        }
+        global $wpdb;
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT t.name, t.slug, tt.taxonomy FROM `{$wpdb->prefix}terms` t
+                 INNER JOIN `{$wpdb->prefix}term_taxonomy` tt ON t.term_id = tt.term_id
+                 WHERE t.term_id = %d",
+                $id
+            ),
+            ARRAY_A
+        );
+        $this->live_term_info_cache[$id] = $row ?: null;
+        return $this->live_term_info_cache[$id];
+    }
+
+    /**
      * Resolve a single incoming wp_terms row against live data, scoped to its taxonomy (a
      * category slug can't match/collide with an unrelated tag or nav_menu of the same slug).
      *
@@ -390,12 +473,30 @@ class ConflictResolver
         if ($id_in_live) {
             // Source ID collides with an unrelated live term — allocate a genuinely
             // free one (see allocateFreeTermId()'s docblock for why this can't just be
-            // nulled and left to the tmp table's AUTO_INCREMENT).
+            // nulled and left to the tmp table's AUTO_INCREMENT). Recorded as an
+            // ambiguous match (getNewTerms()) so the Preview screen can offer an
+            // explicit "Replace" opt-in, mirroring posts' id_collision case in
+            // overwriteBySlug() — default outcome (no decision made) is this safe
+            // fresh-id allocation, never touching the destination's colliding term.
             $new_id = $this->allocateFreeTermId();
             $row['term_id'] = $new_id;
             if ($source_id) {
                 $this->term_id_remap[$taxonomy][$source_id] = $new_id;
             }
+            $live_info = $this->getLiveTermInfo($source_id);
+            $this->new_terms[$taxonomy][$source_id] = array_merge(
+                $this->new_terms[$taxonomy][$source_id] ?? [],
+                [
+                    'taxonomy'         => $taxonomy,
+                    'source_term_id'   => $source_id,
+                    'source_name'      => $row['name'] ?? '',
+                    'source_slug'      => $slug,
+                    'assigned_term_id' => $new_id,
+                    'live_name'        => $live_info['name'] ?? '',
+                    'live_slug'        => $live_info['slug'] ?? '',
+                    'live_taxonomy'    => $live_info['taxonomy'] ?? '',
+                ]
+            );
         } elseif ($slug !== '') {
             // Free ID kept as-is — final ID already known, record it now.
             $this->term_slug_map[$taxonomy][$slug] = $source_id;
@@ -454,12 +555,35 @@ class ConflictResolver
         $tt_id_in_live = $source_tt_id && $this->termTaxonomyIdExistsInLive($source_tt_id);
         if ($tt_id_in_live) {
             // Source term_taxonomy_id collides with an unrelated live row — allocate a
-            // genuinely free one, same reasoning as resolveTerm() above.
+            // genuinely free one, same reasoning as resolveTerm() above. Merged into
+            // the same ambiguous-match entry as any term_id collision already recorded
+            // for this term (they're independent checks, but the Preview screen offers
+            // one combined "Update vs Replace" decision per term) — created fresh here
+            // if term_id itself didn't collide but term_taxonomy_id independently did,
+            // in which case source_name/live_name are left blank (this run never saw
+            // the term's own name/slug, only its term_taxonomy row) — an accepted,
+            // rare-edge-case limitation rather than a bug.
             $new_tt_id = $this->allocateFreeTermTaxonomyId();
             $row['term_taxonomy_id'] = $new_tt_id;
             if ($source_tt_id) {
                 $this->tt_id_remap[$source_tt_id] = $new_tt_id;
             }
+            $this->new_terms[$taxonomy][$source_term_id] = array_merge(
+                $this->new_terms[$taxonomy][$source_term_id] ?? [
+                    'taxonomy'         => $taxonomy,
+                    'source_term_id'   => $source_term_id,
+                    'source_name'      => '',
+                    'source_slug'      => '',
+                    'assigned_term_id' => $final_term_id,
+                    'live_name'        => '',
+                    'live_slug'        => '',
+                    'live_taxonomy'    => '',
+                ],
+                [
+                    'assigned_tt_id' => $new_tt_id,
+                    'source_tt_id'   => $source_tt_id,
+                ]
+            );
         }
         return $row;
     }

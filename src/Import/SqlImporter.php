@@ -57,6 +57,18 @@ class SqlImporter
     // stall forever. Name-agnostic: no theme/plugin ever needs to be known here.
     const MAX_DIRECT_UPSERT_COMPLEXITY_PER_TICK = 3000;
 
+    // WordPress core's own table-prefix-embedded meta_key/option_name conventions —
+    // see WP_User::_init_caps()/update_user_level_from_caps()/the back_compat_keys
+    // constructor array, and WP_Roles::for_site() ($this->role_key), all confirmed
+    // against WordPress core source. A curated list of confirmed core keys, not a
+    // blanket "starts with the source prefix" rule — usermeta/options rows can
+    // legitimately have unrelated values that happen to start with the same text as
+    // a short prefix like "wp_", and this project's own history (OptionsWhitelist's
+    // autoload-driven rewrite, which replaced an earlier guess-by-prefix approach)
+    // already found that guessing broadly by prefix causes real false positives.
+    private const PREFIXED_USERMETA_SUFFIXES = ['capabilities', 'user_level', 'user-settings', 'user-settings-time'];
+    private const PREFIXED_OPTION_SUFFIXES   = ['user_roles'];
+
     private TableHelper    $helper;
     private UrlReplacer    $url_replacer;
     private ConflictResolver $conflict_resolver;
@@ -97,6 +109,12 @@ class SqlImporter
     public function getNewPosts(): array
     {
         return $this->conflict_resolver->getNewPosts();
+    }
+
+    /** @return array<string,array<int,array>> [taxonomy => [source_term_id => diagnostic]], accumulated this instance's lifetime. */
+    public function getNewTerms(): array
+    {
+        return $this->conflict_resolver->getNewTerms();
     }
 
     /** @return array<string,array<int,int>> [taxonomy => [source_term_id => dest_term_id]], accumulated this instance's lifetime. */
@@ -253,7 +271,7 @@ class SqlImporter
                         $skipped++;
                     }
                 } else {
-                    $stmt = $this->processStatement($buffer, $live_table, $tmp_table, $full_restore);
+                    $stmt = $this->processStatement($buffer, $live_table, $tmp_table, $full_restore, $source_prefix, $prefix);
                     if ($stmt) {
                         if (false !== $wpdb->query($stmt)) {
                             $rows++;
@@ -270,6 +288,13 @@ class SqlImporter
                             }
                         } else {
                             error_log('[DEPLOYGUARD] SQL import error: ' . $wpdb->last_error . ' | stmt: ' . substr($stmt, 0, 200));
+                            // A failed posts INSERT for a row overwriteBySlug() nulled the ID
+                            // for must not leave pending_insert_id_source dangling — see
+                            // abandonPendingCapture()'s docblock for why that would silently
+                            // corrupt a later, unrelated row's id_remap entry.
+                            if ($target_table === 'posts') {
+                                $this->conflict_resolver->abandonPendingCapture();
+                            }
                         }
                     }
                 }
@@ -376,12 +401,28 @@ class SqlImporter
     }
 
     /**
+     * If $key is exactly {$source_prefix}{one of $suffixes}, returns the same suffix
+     * re-prefixed with $dest_prefix instead. Otherwise returns $key unchanged. See
+     * PREFIXED_USERMETA_SUFFIXES/PREFIXED_OPTION_SUFFIXES's docblock for why this is
+     * an exact-match curated list rather than a generic strip-prefix rewrite.
+     */
+    private function remapPrefixedKey(string $key, string $source_prefix, string $dest_prefix, array $suffixes): string
+    {
+        foreach ($suffixes as $suffix) {
+            if ($key === $source_prefix . $suffix) {
+                return $dest_prefix . $suffix;
+            }
+        }
+        return $key;
+    }
+
+    /**
      * Process an INSERT statement: rewrite table name to temp, apply URL replacement,
      * author mapping, and conflict resolution.
      *
      * Returns the modified SQL statement, or null to skip.
      */
-    private function processStatement(string $stmt, string $source_table, string $tmp_table, bool $full_restore = false): ?string
+    private function processStatement(string $stmt, string $source_table, string $tmp_table, bool $full_restore = false, string $source_prefix = '', string $dest_prefix = ''): ?string
     {
         // Only handle INSERT INTO `source_table` statements
         $pattern = '/^INSERT INTO\s+`' . preg_quote($source_table, '/') . '`\s+VALUES\s*\((.+)\);$/si';
@@ -397,7 +438,12 @@ class SqlImporter
         $row = $this->parseValues($m[1], $source_table);
 
         if (null === $row) {
-            // Couldn't parse — use the stmt with just a table rename
+            // Couldn't parse — use the stmt with just a table rename. This entirely
+            // bypasses author mapping/conflict resolution/URL replacement below for this
+            // one row (it's inserted with its raw source ID unchanged), so it's logged —
+            // previously silent, making a real occurrence indistinguishable from "this
+            // row just never needed any of that."
+            error_log('[DEPLOYGUARD] parseValues() could not parse a row for ' . $source_table . ' — inserted unchanged, conflict resolution skipped. stmt: ' . substr($stmt, 0, 200));
             return str_replace(
                 'INSERT INTO `' . $source_table . '`',
                 'INSERT INTO `' . $tmp_table . '`',
@@ -407,6 +453,18 @@ class SqlImporter
 
         // Apply URL replacement (always — handles staging→live URL differences)
         $row = $this->url_replacer->replaceRow($row);
+
+        // Rewrite table-prefix-embedded meta_key/option_name values (see the class
+        // constants' docblock) — applies regardless of full_restore, unlike the
+        // conflict-resolution block below, since this is correctness for ANY
+        // cross-prefix import, not a collision-handling concern.
+        if ($source_prefix !== $dest_prefix && $source_prefix !== '') {
+            if (substr($source_table, -8) === 'usermeta' && isset($row['meta_key'])) {
+                $row['meta_key'] = $this->remapPrefixedKey((string) $row['meta_key'], $source_prefix, $dest_prefix, self::PREFIXED_USERMETA_SUFFIXES);
+            } elseif (substr($source_table, -7) === 'options' && isset($row['option_name'])) {
+                $row['option_name'] = $this->remapPrefixedKey((string) $row['option_name'], $source_prefix, $dest_prefix, self::PREFIXED_OPTION_SUFFIXES);
+            }
+        }
 
         // For full restore, preserve original IDs and authors as-is
         if (!$full_restore) {

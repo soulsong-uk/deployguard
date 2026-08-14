@@ -8,6 +8,7 @@ use DeployGuard\Sql\SelectiveQueryBuilder;
 use DeployGuard\Sql\ChunkedWriter;
 use DeployGuard\Sql\TableHelper;
 use DeployGuard\Options\OptionsWhitelist;
+use DeployGuard\Options\PluginOptionScanner;
 use DeployGuard\Import\TableSwapper;
 use DeployGuard\Replace\Replace;
 
@@ -84,10 +85,10 @@ class SqlExporter
      * Export wp_posts for the given post types into a temp SQL file.
      * Returns [ 'row_count' => int, 'post_ids' => int[], 'done' => bool ].
      *
-     * @param string[] $post_types
-     * @param int[]    $page_ids  Pro only: see SelectiveQueryBuilder::postsQuery().
+     * @param string[]             $post_types
+     * @param array<string,int[]>  $post_ids_by_type  Pro only: see SelectiveQueryBuilder::postsQuery().
      */
-    public function exportPosts(array $post_types, int $offset, string $tmp_path, array $page_ids = []): array
+    public function exportPosts(array $post_types, int $offset, string $tmp_path, array $post_ids_by_type = []): array
     {
         global $wpdb;
 
@@ -106,7 +107,7 @@ class SqlExporter
             return ['row_count' => 0, 'post_ids' => [], 'done' => true, 'total' => 0];
         }
 
-        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $page_ids);
+        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $post_ids_by_type);
         $rows  = $wpdb->get_results($sql, ARRAY_A);
         $count = 0;
 
@@ -120,7 +121,7 @@ class SqlExporter
 
         fclose($handle);
 
-        $total = (int) $wpdb->get_var($this->qb->postsCountQuery($post_types, $page_ids));
+        $total = (int) $wpdb->get_var($this->qb->postsCountQuery($post_types, $post_ids_by_type));
 
         return [
             'row_count' => $count,
@@ -536,10 +537,10 @@ class SqlExporter
         // won't appear in the rows above. Export it as a synthetic deployguard_customizer_css
         // option so the importer can apply it via direct SQL and fix custom_css_post_id.
         // Also triggered by the 'divi' group alone (independent of theme_mods_, which
-        // only travels via 'theme_plugins') since Divi's site-wide Custom CSS field
+        // only travels via 'theme_settings') since Divi's site-wide Custom CSS field
         // writes through this same Additional-CSS post, not an et_-prefixed option —
         // the Divi group should be a complete, self-contained export of Divi's
-        // settings without also requiring Theme & Plugin Settings to be ticked.
+        // settings without also requiring Theme Settings to be ticked.
         $has_theme_mods = (bool) array_filter($option_names, function (string $n): bool {
             return strncmp($n, 'theme_mods_', 11) === 0;
         });
@@ -575,25 +576,27 @@ class SqlExporter
      * Collect safe option names, optionally limited to specific groups.
      *
      * @param string[] $groups       Group slugs to include; empty = all groups.
-     * @param string[] $theme_slugs  Theme slug(s) to scope 'theme_plugins'' theme_mods_ to; empty = active theme.
+     * @param string[] $theme_slugs  Theme slug(s) to scope theme_mods_ to; empty = active theme.
      * @return string[]
      */
     public function getSafeOptionNames(array $groups = [], array $theme_slugs = []): array
     {
         [$all, $autoload_map] = $this->fetchOptionNamesWithAutoload();
-        return OptionsWhitelist::filter($all, $groups, $theme_slugs, $autoload_map);
+        $owner_map = PluginOptionScanner::discoverCached();
+        return OptionsWhitelist::filter($all, $groups, $theme_slugs, $autoload_map, $owner_map);
     }
 
     /**
      * Return safe option names keyed by group slug (used in scan step for UI display).
      *
      * @param string[] $groups       Group slugs to include; empty = all groups.
-     * @param string[] $theme_slugs  Theme slug(s) to scope 'theme_plugins'' theme_mods_ to; empty = active theme.
+     * @param string[] $theme_slugs  Theme slug(s) to scope theme_mods_ to; empty = active theme.
      * @return array<string, string[]>
      */
     public function getGroupedOptionNames(array $groups = [], array $theme_slugs = []): array
     {
         [$all, $autoload_map] = $this->fetchOptionNamesWithAutoload();
+        $owner_map  = PluginOptionScanner::discoverCached();
         $groups_def = OptionsWhitelist::getGroups();
         $result     = [];
 
@@ -605,7 +608,7 @@ class SqlExporter
             if (!isset($groups_def[$slug])) {
                 continue;
             }
-            $found = OptionsWhitelist::filter($all, [$slug], $theme_slugs, $autoload_map);
+            $found = OptionsWhitelist::filter($all, [$slug], $theme_slugs, $autoload_map, $owner_map);
             if (!empty($found)) {
                 $result[$slug] = $found;
             }
@@ -616,7 +619,7 @@ class SqlExporter
 
     /**
      * All wp_options names plus their autoload value, keyed for OptionsWhitelist's
-     * 'theme_plugins' catch-all (see OptionsWhitelist::filter()).
+     * 'plugin_settings' catch-all (see OptionsWhitelist::filter()).
      *
      * @return array{0: string[], 1: array<string,string>} [option names, name => autoload]
      */

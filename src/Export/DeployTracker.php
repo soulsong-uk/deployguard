@@ -1,0 +1,554 @@
+<?php
+
+namespace DeployGuard\Export;
+
+use DeployGuard\Licensing\Tier;
+use DeployGuard\Options\OptionsWhitelist;
+
+defined('ABSPATH') || exit;
+
+/**
+ * Tracks, per content category, when it was last included in a successful
+ * Selective Deploy export — so the Export Wizard can show "what's changed
+ * since then" and, on Pro, narrow the next export down to just those rows
+ * instead of a whole post type / settings group. One wp_options row, no new
+ * table (same storage approach as deployguard_opts_pre_import). Only
+ * Selective Deploy exports call updateAfterExport() — Plugin/Theme/Core
+ * Backup and Full Backup never touch this (see ExportManager::tickDone()).
+ *
+ * A category with no stored 'current' entry yet is treated as "everything in
+ * it has changed" — a useful first-run signal rather than an error state.
+ * 'previous' holds exactly one prior snapshot of 'current', giving a single
+ * level of undo for an export that was built but never actually reached its
+ * destination.
+ */
+class DeployTracker
+{
+    private const OPTION_KEY = 'deployguard_deploy_tracker';
+
+    // Settings groups worth hash-tracking, PLUS acf_config — acf_config carries
+    // no wp_options keys of its own (it only bundles ACF's post types into the
+    // export, see autoBundledPostTypes()), so it's always a no-op in the
+    // options-hash loops below, but it still needs to be here so resetAll()'s
+    // synthetic job includes it in option_groups, which is what makes
+    // updateAfterExport() actually baseline ACF's hidden post types.
+    private const SETTINGS_GROUPS = ['theme_settings', 'plugin_settings', 'wordpress_settings', 'widgets_menus', 'divi', 'acf_config'];
+
+    // Same skip list wizard.php uses to decide which post types get a
+    // checkbox at all — must stay in sync with templates/export/wizard.php's
+    // $skip array.
+    private const SKIP_POST_TYPES = [
+        'attachment', 'revision', 'nav_menu_item', 'custom_css', 'user_request', 'oembed_cache', 'wp_navigation',
+        'acf-field-group', 'acf-post-type', 'acf-taxonomy', 'acf-ui-options-page',
+    ];
+
+    // Defensive cap on how many changed-item rows (id/title) are returned per
+    // post type — avoids a pathological payload after a mass content edit.
+    // 'count' always reflects the true total even if 'items' is truncated.
+    private const MAX_ITEMS_PER_TYPE = 500;
+
+    private function getStored(): array
+    {
+        $value = get_option(self::OPTION_KEY, []);
+        return is_array($value) ? $value : [];
+    }
+
+    private function getCurrent(): array
+    {
+        return $this->getStored()['current'] ?? [];
+    }
+
+    public function hasPrevious(): bool
+    {
+        return !empty($this->getStored()['previous']);
+    }
+
+    /**
+     * Whether the whole change-tracking feature is enabled — Pro only (like
+     * Safe Update/Reinstall, its Settings → Features tab neighbors), gated
+     * further by the tab's "Enable Change Tracking" checkbox. Missing option
+     * = enabled, matching this project's established default-on convention
+     * for background features (see templates/settings/index.php's
+     * $safe_update_on/$reinstall_on) — but only once the Pro check passes.
+     */
+    public function isEnabled(): bool
+    {
+        if (!Tier::isPro()) {
+            return false;
+        }
+        $settings = (array) get_option('deployguard_deploy_tracking', []);
+        return !isset($settings['enabled']) ? true : (bool) $settings['enabled'];
+    }
+
+    /**
+     * Seed every trackable category's "last exported" point to right now —
+     * used on first plugin activation, when the Settings toggle is switched
+     * from off to on, and by the Settings page's manual "Reset current
+     * export baseline" button. Unlike updateAfterExport(), this always
+     * covers everything regardless of what any specific export job included.
+     */
+    public function resetAll(): void
+    {
+        $job = new ExportJob();
+        $job->post_types      = array_keys($this->exportablePostTypes());
+        $job->include_media   = true;
+        $job->include_menus   = true;
+        $job->option_groups   = self::SETTINGS_GROUPS;
+        $job->include_plugins = true;
+        $job->include_themes  = true;
+        $job->theme_slugs     = array_keys(wp_get_themes());
+        $this->updateAfterExport($job);
+    }
+
+    /**
+     * Diff the live site against the stored 'current' snapshot.
+     *
+     * @return array{
+     *     has_tracker: bool, has_previous: bool,
+     *     content: array<int, array{type:string,label:string,count:int,items:array<int,array{id:int,title:string}>}>,
+     *     media_count: int, menu_changed: bool,
+     *     settings: array<string, string[]>
+     * }
+     */
+    public function computeChanges(): array
+    {
+        if (!$this->isEnabled()) {
+            return ['enabled' => false];
+        }
+
+        global $wpdb;
+        $current = $this->getCurrent();
+
+        // Comparisons below use a literal UTC datetime string (gmdate()) rather
+        // than FROM_UNIXTIME(%d) — FROM_UNIXTIME() converts using MySQL's
+        // *server* timezone, not UTC, while post_modified_gmt is always UTC.
+        // Confirmed live: a real page edit was silently missed on a server
+        // running MySQL on system timezone +08, since FROM_UNIXTIME() shifted
+        // the comparison threshold 8 hours into the future. A plain string
+        // comparison against a DATETIME column applies no timezone conversion,
+        // so this is correct regardless of the DB server's configured timezone.
+        $content = [];
+        $tracked_types = [];
+        foreach ($this->exportablePostTypes() as $type => $label) {
+            $tracked_types[$type] = true;
+            $since = (int) ($current['content'][$type]['timestamp'] ?? 0);
+            $entry = $this->queryChangedPostsForType($type, $label, $since);
+            if ($entry !== null) {
+                $content[] = $entry;
+            }
+        }
+
+        // Post types that never appear in exportablePostTypes() (either genuinely
+        // show_ui => false, like acf-field/et_template, or deliberately excluded
+        // from the manual picker because they travel bundled with an option group
+        // instead, like acf-field-group) but that a real export still includes —
+        // see autoBundledPostTypes(). Skips anything already covered above so a
+        // type present in both (e.g. et_pb_layout, which is show_ui => true AND
+        // matches Divi's et_ bundling scan) is never double-counted.
+        foreach ($this->autoBundledPostTypes() as $types) {
+            foreach ($types as $type) {
+                if (isset($tracked_types[$type])) {
+                    continue;
+                }
+                $tracked_types[$type] = true;
+                $type_obj = get_post_type_object($type);
+                $label = ($type_obj && !empty($type_obj->label)) ? $type_obj->label : $type;
+                $since = (int) ($current['content'][$type]['timestamp'] ?? 0);
+                $entry = $this->queryChangedPostsForType($type, $label, $since);
+                if ($entry !== null) {
+                    $content[] = $entry;
+                }
+            }
+        }
+
+        // post_date_gmt (creation time), not post_modified_gmt — this reports
+        // genuinely NEW uploads since the last deploy, not "any attachment
+        // touched" (editing an existing attachment's alt text/metadata alone
+        // no longer counts).
+        $media_since = (int) ($current['media']['timestamp'] ?? 0);
+        $media_count = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM %i
+             WHERE post_type = 'attachment' AND post_status != 'trash'
+             AND post_date_gmt > %s",
+            $wpdb->posts,
+            gmdate('Y-m-d H:i:s', $media_since)
+        ));
+
+        $menu_since   = (int) ($current['menu']['timestamp'] ?? 0);
+        $menu_changed = (bool) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM %i
+             WHERE post_type = 'nav_menu_item' AND post_status != 'trash'
+             AND post_modified_gmt > %s",
+            $wpdb->posts,
+            gmdate('Y-m-d H:i:s', $menu_since)
+        ));
+
+        $settings_changed = [];
+        $exporter    = new SqlExporter();
+        $groups_def  = OptionsWhitelist::getGroups();
+        foreach (self::SETTINGS_GROUPS as $slug) {
+            if (!isset($groups_def[$slug])) {
+                continue; // e.g. 'divi'/'wordpress_settings' only exist when relevant/Pro
+            }
+            $names = $exporter->getGroupedOptionNames([$slug])[$slug] ?? [];
+            if ($slug === 'widgets_menus') {
+                $names = $this->filterOutEmptyWidgetShells($names);
+            }
+            if (empty($names)) {
+                continue;
+            }
+            $stored_hashes = $current['settings'][$slug]['hashes'] ?? [];
+            $changed_names = $this->diffOptionHashes($names, $stored_hashes);
+            if (!empty($changed_names)) {
+                $settings_changed[$slug] = $changed_names;
+            }
+        }
+
+        $plugins_changed = $this->diffVersionMap($this->currentPluginVersions(), $current['plugins'] ?? []);
+        $themes_changed  = $this->diffVersionMap($this->currentThemeVersions(), $current['themes'] ?? []);
+
+        return [
+            'enabled'      => true,
+            'has_tracker'  => !empty($current),
+            'has_previous' => $this->hasPrevious(),
+            'content'      => $content,
+            'media_count'  => $media_count,
+            'menu_changed' => $menu_changed,
+            'settings'     => $settings_changed,
+            'plugins'      => $plugins_changed,
+            'themes'       => $themes_changed,
+        ];
+    }
+
+    /** @return array<string,string> plugin file (e.g. 'akismet/akismet.php') => Version */
+    private function currentPluginVersions(): array
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        $versions = [];
+        foreach (get_plugins() as $file => $data) {
+            $versions[$file] = (string) ($data['Version'] ?? '');
+        }
+        return $versions;
+    }
+
+    /** @return array<string,string> theme stylesheet slug => Version */
+    private function currentThemeVersions(): array
+    {
+        $versions = [];
+        foreach (wp_get_themes() as $slug => $theme) {
+            $versions[$slug] = (string) $theme->get('Version');
+        }
+        return $versions;
+    }
+
+    /**
+     * A slug missing from $stored (never tracked before, i.e. newly added)
+     * or present with a different version string (updated) both count as
+     * "changed" — matches how a post type doesn't distinguish a new post
+     * from an edited one either. The version string itself is the
+     * fingerprint; no separate hashing needed for a single scalar value.
+     *
+     * @param array<string,string> $current
+     * @param array<string,string> $stored
+     * @return string[] slugs that are new or whose version differs
+     */
+    private function diffVersionMap(array $current, array $stored): array
+    {
+        $changed = [];
+        foreach ($current as $slug => $version) {
+            if (!isset($stored[$slug]) || $stored[$slug] !== $version) {
+                $changed[] = $slug;
+            }
+        }
+        return $changed;
+    }
+
+    /**
+     * Called once, only after a Selective Deploy export finishes
+     * successfully (ExportManager::tickDone()). Advances the tracking point
+     * only for the categories this specific job actually included; anything
+     * else keeps its prior value untouched.
+     */
+    public function updateAfterExport(ExportJob $job): void
+    {
+        $stored   = $this->getStored();
+        $current  = $stored['current'] ?? [];
+        $previous = $current; // whole snapshot — one level of undo
+
+        $now = time();
+
+        foreach ($job->post_types as $type) {
+            $current['content'][$type] = ['timestamp' => $now];
+        }
+
+        // Hidden post types (Divi's et_ templates, wp_global_styles, ACF/SCF's
+        // own post types) never appear in $job->post_types — they travel
+        // bundled behind their triggering option group instead. Mark them too
+        // whenever that group was actually part of this export, or they'd
+        // stay perpetually flagged as changed even after a real export
+        // genuinely included them. See autoBundledPostTypes().
+        foreach ($this->autoBundledPostTypes() as $group_slug => $types) {
+            if (!in_array($group_slug, $job->option_groups, true)) {
+                continue;
+            }
+            foreach ($types as $type) {
+                $current['content'][$type] = ['timestamp' => $now];
+            }
+        }
+
+        if ($job->include_media) {
+            $current['media'] = ['timestamp' => $now];
+        }
+
+        if ($job->include_menus) {
+            $current['menu'] = ['timestamp' => $now];
+        }
+
+        if (!empty($job->option_groups)) {
+            $exporter = new SqlExporter();
+            foreach ($job->option_groups as $slug) {
+                if (!in_array($slug, self::SETTINGS_GROUPS, true)) {
+                    continue;
+                }
+                $names = $exporter->getGroupedOptionNames([$slug])[$slug] ?? [];
+                if ($slug === 'widgets_menus') {
+                    $names = $this->filterOutEmptyWidgetShells($names);
+                }
+                if (empty($names)) {
+                    continue;
+                }
+                $current['settings'][$slug] = ['timestamp' => $now, 'hashes' => $this->hashOptionValues($names)];
+            }
+        }
+
+        // Plugin Files has no per-slug narrowing (unlike the theme picker
+        // below), so its baseline is all-or-nothing: every installed
+        // plugin's version is snapshotted whenever this job included Plugin
+        // Files at all.
+        if ($job->include_plugins) {
+            $current['plugins'] = $this->currentPluginVersions();
+        }
+
+        // Themes DO have a per-slug picker (job->theme_slugs) — only advance
+        // the specific themes actually included, so one whose files weren't
+        // in this export doesn't get silently marked "deployed" anyway.
+        if ($job->include_themes && !empty($job->theme_slugs)) {
+            $all_theme_versions = $this->currentThemeVersions();
+            $current['themes'] = $current['themes'] ?? [];
+            foreach ($job->theme_slugs as $slug) {
+                if (isset($all_theme_versions[$slug])) {
+                    $current['themes'][$slug] = $all_theme_versions[$slug];
+                }
+            }
+        }
+
+        update_option(self::OPTION_KEY, ['current' => $current, 'previous' => $previous], false);
+    }
+
+    /**
+     * Restore the prior snapshot (one level only) — for an export that was
+     * built but never actually reached its destination.
+     */
+    public function undoLastUpdate(): bool
+    {
+        $stored = $this->getStored();
+        if (empty($stored['previous'])) {
+            return false;
+        }
+        update_option(self::OPTION_KEY, ['current' => $stored['previous'], 'previous' => []], false);
+        return true;
+    }
+
+    /**
+     * Drops widget_{id_base} option names that represent a widget *type*
+     * WordPress has registered but that has zero real instances placed
+     * anywhere — their value is always exactly {'_multiwidget' => 1}, no
+     * numbered instance keys. WordPress creates this shell automatically the
+     * moment a plugin registers a new widget class (e.g. a plugin's widgets
+     * only become available once a related post type/feature is used for
+     * the first time) — confirmed live: creating an EventON event registered
+     * five empty widget_evcalwidget* shells, which the tracker flagged as
+     * "Widgets changed" even though no widget area was actually touched.
+     * sidebars_widgets itself (the actual placement data) is never touched
+     * by this filter — only widget_{id_base} entries are inspected.
+     *
+     * @param string[] $names
+     * @return string[]
+     */
+    private function filterOutEmptyWidgetShells(array $names): array
+    {
+        $widget_names = array_values(array_filter(
+            $names,
+            static fn(string $n): bool => $n !== 'sidebars_widgets' && strncmp($n, 'widget_', 7) === 0
+        ));
+        if (empty($widget_names)) {
+            return $names;
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($widget_names), '%s'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT option_name, option_value FROM %i WHERE option_name IN ({$placeholders})",
+            array_merge([$wpdb->options], $widget_names)
+        ), ARRAY_A);
+
+        $empty_shells = [];
+        foreach ($rows as $row) {
+            $value = maybe_unserialize($row['option_value']);
+            if (is_array($value) && array_keys($value) === ['_multiwidget']) {
+                $empty_shells[$row['option_name']] = true;
+            }
+        }
+
+        if (empty($empty_shells)) {
+            return $names;
+        }
+
+        return array_values(array_filter($names, static fn(string $n): bool => !isset($empty_shells[$n])));
+    }
+
+    /**
+     * @param string[] $names
+     * @return array<string,string> option_name => md5(option_value)
+     */
+    private function hashOptionValues(array $names): array
+    {
+        global $wpdb;
+        $hashes = [];
+        foreach (array_chunk($names, 300) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '%s'));
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT option_name, option_value FROM %i WHERE option_name IN ({$placeholders})",
+                array_merge([$wpdb->options], $chunk)
+            ), ARRAY_A);
+            foreach ($rows as $row) {
+                $hashes[$row['option_name']] = md5($row['option_value']);
+            }
+        }
+        return $hashes;
+    }
+
+    /**
+     * @param string[]             $names
+     * @param array<string,string> $stored_hashes
+     * @return string[] names that are new since the snapshot or whose value differs
+     */
+    private function diffOptionHashes(array $names, array $stored_hashes): array
+    {
+        $current_hashes = $this->hashOptionValues($names);
+        $changed = [];
+        foreach ($current_hashes as $name => $hash) {
+            if (!isset($stored_hashes[$name]) || $stored_hashes[$name] !== $hash) {
+                $changed[] = $name;
+            }
+        }
+        return $changed;
+    }
+
+    /** @return array<string,string> post_type => label */
+    private function exportablePostTypes(): array
+    {
+        $types  = get_post_types(['show_ui' => true], 'objects');
+        $result = [];
+        foreach ($types as $type) {
+            if (in_array($type->name, self::SKIP_POST_TYPES, true)) {
+                continue;
+            }
+            $result[$type->name] = $type->label;
+        }
+        return $result;
+    }
+
+    /**
+     * Runs the "anything of this type modified since $since" query and
+     * builds the content[] entry shape — shared by exportablePostTypes()'s
+     * main loop and autoBundledPostTypes()'s hidden-type loop below, so both
+     * stay in sync (same status filter, same UTC-safe comparison, same
+     * MAX_ITEMS_PER_TYPE cap).
+     */
+    private function queryChangedPostsForType(string $type, string $label, int $since): ?array
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID, post_title FROM %i
+             WHERE post_type = %s AND post_status NOT IN ('trash','auto-draft')
+             AND post_modified_gmt > %s",
+            $wpdb->posts,
+            $type,
+            gmdate('Y-m-d H:i:s', $since)
+        ), ARRAY_A);
+
+        if (empty($rows)) {
+            return null;
+        }
+
+        return [
+            'type'  => $type,
+            'label' => $label,
+            'count' => count($rows),
+            'items' => array_map(
+                static fn(array $r): array => ['id' => (int) $r['ID'], 'title' => $r['post_title']],
+                array_slice($rows, 0, self::MAX_ITEMS_PER_TYPE)
+            ),
+        ];
+    }
+
+    /**
+     * Post types that never appear (or are deliberately excluded from)
+     * exportablePostTypes()'s show_ui => true picker list, but that a real
+     * Selective Deploy export still includes automatically once a specific
+     * option group is ticked — mirrors ExportManager's own
+     * resolveDiviTemplatePostTypes()/resolveGlobalStylesPostType()/
+     * resolveAcfConfigPostTypes() exactly, so this list can never drift from
+     * what actually gets exported. Keyed by the option group slug that
+     * triggers their inclusion — used both to decide what to diff
+     * (computeChanges()) and, given a completed job's own option_groups,
+     * what to mark as freshly baselined (updateAfterExport()).
+     *
+     * Confirmed live: an SCF/ACF field group was created and never showed as
+     * changed — acf-field-group is registered show_ui => true but is
+     * deliberately hidden from the manual Post Types picker (see wizard.php's
+     * own $skip list) since it travels bundled behind "SCF/ACF" instead; that
+     * exclusion also meant DeployTracker never looked at it at all.
+     *
+     * @return array<string,string[]> option group slug => post type names
+     */
+    private function autoBundledPostTypes(): array
+    {
+        $map = [];
+
+        // Divi's et_-prefixed template/library types — dynamically discovered,
+        // not a fixed list, matching resolveDiviTemplatePostTypes() exactly.
+        $et_types = array_values(array_filter(
+            get_post_types(),
+            static fn(string $pt): bool => strncmp($pt, 'et_', 3) === 0
+        ));
+        if (!empty($et_types)) {
+            $map['divi'] = $et_types;
+        }
+
+        // wp_global_styles (block theme Site Editor styles) — bundled via
+        // theme_settings, matching resolveGlobalStylesPostType() exactly.
+        if (post_type_exists('wp_global_styles')) {
+            $map['theme_settings'] = ['wp_global_styles'];
+        }
+
+        // ACF/SCF's own post types — bundled via acf_config, matching
+        // resolveAcfConfigPostTypes() exactly (including the ACF PRO-only
+        // guards for acf-post-type/acf-taxonomy/acf-ui-options-page).
+        $acf_types = array_values(array_filter([
+            post_type_exists('acf-field-group')     ? 'acf-field-group'     : null,
+            post_type_exists('acf-field')            ? 'acf-field'          : null,
+            post_type_exists('acf-post-type')        ? 'acf-post-type'      : null,
+            post_type_exists('acf-taxonomy')         ? 'acf-taxonomy'       : null,
+            post_type_exists('acf-ui-options-page')  ? 'acf-ui-options-page' : null,
+        ]));
+        if (!empty($acf_types)) {
+            $map['acf_config'] = $acf_types;
+        }
+
+        return $map;
+    }
+}
