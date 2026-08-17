@@ -114,6 +114,7 @@
         document.getElementById('deployguard-results-panel').style.display = 'none';
         document.getElementById('deployguard-progress-panel').style.display = 'none';
         setScanButtonsDisabled(false);
+        setModeRadiosDisabled(false);
     }
 
     // ── Wizard mode ──────────────────────────────────────────────────
@@ -122,7 +123,7 @@
         wizardMode = true;
         document.getElementById('deployguard-app').classList.add('deployguard-wizard');
         document.getElementById('deployguard-btn-toggle-wizard').textContent = S.singlePageViewButton;
-        goToWizardStep(0);
+        goToWizardStep(wizardStep);
     }
 
     function exitWizardMode() {
@@ -1341,7 +1342,12 @@
     function renderFolderGrid(dirs) {
         lastFetchedDirs = dirs;
         var saved       = getSavedExcludedFolders();
-        var hasSaved    = saved.length > 0;
+        // Whether a save record exists at all — not whether it's non-empty.
+        // An explicit "exclude nothing" choice saves as an empty array, which
+        // must still be respected rather than treated as "never saved" and
+        // reverted back to DEFAULT_CHECKED_FOLDERS.
+        var hasSaved;
+        try { hasSaved = localStorage.getItem(LS_KEY_FULL) !== null; } catch (e) { hasSaved = false; }
         var contentGrid = document.getElementById('deployguard-folder-grid-content');
         var rootGrid    = document.getElementById('deployguard-folder-grid-root');
         var wpDirs      = dirs.filter(function (d) { return d.section === 'wp-content'; });
@@ -1581,6 +1587,15 @@
         document.querySelectorAll('.deployguard-scan-btn').forEach(function (b) { b.disabled = disabled; });
     }
 
+    // Locks the export-type radios while a scan or build is actually running,
+    // so the visible options/results can't drift out of sync with a job
+    // that's already in flight.
+    function setModeRadiosDisabled(disabled) {
+        document.querySelectorAll('input[name="deployguard_mode"]').forEach(function (r) { r.disabled = disabled; });
+        var toggle = document.querySelector('.deployguard-mode-toggle');
+        if (toggle) { toggle.classList.toggle('deployguard-locked', disabled); }
+    }
+
     document.querySelectorAll('.deployguard-scan-btn').forEach(function (btn) {
         btn.addEventListener('click', doScan);
     });
@@ -1625,12 +1640,14 @@
         hideError();
         if (isFullBackup()) { saveFullBackupSettings(); }
         setScanButtonsDisabled(true);
+        setModeRadiosDisabled(true);
 
         ajax('deployguard_export_scan', job, function (data) {
             renderScanResults(data);
             showResults();
         }, function (err) {
             setScanButtonsDisabled(false);
+            setModeRadiosDisabled(false);
             showError(err);
         });
     }
@@ -1740,6 +1757,7 @@
             }
         }
         this.disabled = true;
+        setModeRadiosDisabled(true);
         showProgress();
         var job = gatherJob();
         ajax('deployguard_export_init', job, function (data) {
@@ -1760,6 +1778,7 @@
     function stopPolling() {
         if (pollInterval) { clearTimeout(pollInterval); pollInterval = null; }
         jobActive = false;
+        setModeRadiosDisabled(false);
     }
 
     function poll() {

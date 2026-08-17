@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 1.8.24
+Stable tag: 1.8.26
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,14 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.26 =
+* Fix: locked Export Wizard mode-selector radios no longer dim the currently-selected export type, only the other unreachable options
+
+= 1.8.25 =
+* Fix: Export Wizard mode-selector radios could be switched during an active scan or build, causing stale results - now locked while a scan or build is running
+* Fix: Full Backup folder-exclusion picker reverted an explicit exclude-nothing choice back to defaults when switching export type and back
+* Fix: step-by-step wizard lost its step position when switching away from Selective Deploy and back
 
 = 1.8.24 =
 * Fix: Full Backup's 'Database Only' checkbox produced a literal '-db' package name instead of the domain-rooted name plus '-db' when the name field was empty

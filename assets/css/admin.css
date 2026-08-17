@@ -23,6 +23,15 @@
     max-width: 900px;
 }
 
+/* Export Wizard mode-selector radios, dimmed while a scan/build is
+   actually running so the export type can't be switched out from under
+   an in-flight job. The already-selected option stays at full opacity —
+   only the other, now-unreachable options are greyed out. */
+.deployguard-mode-toggle.deployguard-locked label:not(:has(input:checked)) {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
 /* Subsection block — brackets a named group of related content inside
    an outer card (e.g. one Settings tab's logical sub-groups). */
 .deployguard-section {
