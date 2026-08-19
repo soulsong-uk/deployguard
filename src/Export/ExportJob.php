@@ -40,6 +40,11 @@ class ExportJob
     public array  $options_keys     = [];
     public string $package_name     = '';
     public string $profile_name     = '';
+    // Set only by the Tracking Deploy panel (see gatherTrackingJob() in
+    // export-wizard.js) — otherwise indistinguishable from a manually
+    // configured Selective Deploy job, which ExportManager::defaultPackageName()
+    // needs to know when the package name field is left blank.
+    public bool   $tracking         = false;
 
     // Plugin Backup mode: back up specific plugin directories before updating them.
     public bool   $plugin_backup       = false;

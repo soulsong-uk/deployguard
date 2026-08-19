@@ -828,6 +828,17 @@
 
     renderChangesBanner();
 
+    // Static "my-site-changes" in the markup is just a fallback for the rare
+    // case deployguard.domain_root isn't populated — normally replaced here
+    // with the real site root, matching how a left-empty field is actually
+    // named server-side (tickDone() falls back to domainRoot() + 'content'
+    // when package_name is blank, not this placeholder string itself).
+    var trackingNameEl = document.getElementById('deployguard-package-name-tracking');
+    if (trackingNameEl) {
+        var trackingDomainRoot = (window.deployguard && deployguard.domain_root) || 'site';
+        trackingNameEl.placeholder = trackingDomainRoot + '-tracked';
+    }
+
     // ── Tracking Deploy — single-screen panel driven entirely by deploy_changes ──
     // Null-checked throughout: the panel doesn't exist at all on Free/wporg.
 
@@ -1041,7 +1052,8 @@
             theme_slugs:          themeSlugs,
             package_name:         nameEl ? nameEl.value.trim() : '',
             option_groups:        option_groups,
-            exclude_extensions:   []
+            exclude_extensions:   [],
+            tracking:             '1'
         };
     }
 

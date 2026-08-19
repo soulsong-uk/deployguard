@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 1.8.27
+Stable tag: 1.8.28
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,9 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.28 =
+* Fix: Tracking Deploy's package name field now defaults to "{site-root}-tracked" in both its placeholder and the actual generated filename when left blank, instead of the generic "-content" default it shared with Selective Deploy
 
 = 1.8.27 =
 * Fix: Tracking Deploy's Reset Selected and Reset Baseline buttons silently re-rendered in place with no visible confirmation, making a successful reset look like it did nothing

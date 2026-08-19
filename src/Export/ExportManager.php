@@ -2285,6 +2285,7 @@ class ExportManager
         if ($job->theme_backup)  { return 'theme-backup'; }
         if ($job->core_backup)   { return 'core-backup'; }
         if ($job->full_backup)   { return 'full-backup'; }
+        if ($job->tracking)      { return 'tracked'; }
         return 'content';
     }
 

@@ -474,6 +474,7 @@ PHP;
         $raw['options_keys']    = array_map('sanitize_text_field', (array) ($_POST['options_keys'] ?? []));
         $raw['option_groups']   = array_map('sanitize_key', (array) ($_POST['option_groups'] ?? []));
         $raw['package_name']    = sanitize_text_field($_POST['package_name'] ?? '');
+        $raw['tracking']        = !empty($_POST['tracking']);
 
         // Extension exclusions: sanitize each entry, strip leading dots/wildcards
         $raw_exts = (array) ($_POST['exclude_extensions'] ?? ['zip', 'tar.gz']);
