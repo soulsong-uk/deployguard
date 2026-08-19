@@ -415,6 +415,7 @@ window.DeployGuardStrings = {
         selectPluginToBackup: 'Please select at least one plugin to back up.',
         doneLog: 'Done!',
         downloadLinkText: function (name, sizeFormatted) { return 'Download ' + name + ' (' + sizeFormatted + ')'; },
+        startAnotherExportButton: 'Start Another Export',
         verboseToggleFailedError: function (err) {
             return 'Could not update Verbose Logging: ' + err;
         },

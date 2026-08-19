@@ -494,6 +494,9 @@ $deployguard_tooltip = function (string $full): string {
                 <a id="deployguard-installer-link" class="button" href="#" style="display:none;margin-left:8px">
                     <?php echo esc_html(Strings::get('download_installer_button')); ?>
                 </a>
+                <button type="button" id="deployguard-btn-start-another" class="button" style="margin-left:8px">
+                    <?php echo esc_html(Strings::get('start_another_export_button')); ?>
+                </button>
             </div>
         </div>
 

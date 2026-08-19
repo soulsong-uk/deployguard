@@ -154,6 +154,7 @@ class Strings
         'package_ready_heading' => 'Package Ready!',
         'download_package_button' => 'Download Package',
         'download_installer_button' => 'Download Installer',
+        'start_another_export_button' => 'Start Another Export',
     ];
 
     public static function get(string $key): string

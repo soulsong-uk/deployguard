@@ -368,6 +368,20 @@
         if (wizardMode) { goToWizardStep(WIZARD_STEPS.length - 1); }
     });
 
+    // ── Start another export (progress panel, after a completed build) ─
+    // A full reload rather than showConfig() — there's no in-page state
+    // sync back from a completed job (jobId/jobActive/verbose-log-hidden
+    // etc.), and a completed export may have advanced the Tracking Deploy
+    // baseline (see DeployTracker::updateAfterExport()), so the config
+    // panel needs a fresh server render to reflect that, not the stale
+    // deployguard.deploy_changes this page loaded with.
+    var startAnotherBtn = document.getElementById('deployguard-btn-start-another');
+    if (startAnotherBtn) {
+        startAnotherBtn.addEventListener('click', function () {
+            window.location.reload();
+        });
+    }
+
     // ── Media mode show/hide ─────────────────────────────────────────
 
     document.getElementById('deployguard-include-media').addEventListener('change', function () {
@@ -936,14 +950,16 @@
     }
 
     function deployguardWireTrackingResetButtons() {
+        // Reloading (rather than patching deployguard.deploy_changes in place
+        // and re-rendering) makes a successful reset unambiguous — the whole
+        // page re-fetches from the server, so there's no risk of the visible
+        // panel looking unchanged/stale even though the reset did apply.
         var resetAllBtn = document.getElementById('deployguard-tracking-reset-all');
         if (resetAllBtn) {
             resetAllBtn.addEventListener('click', function () {
                 if (!window.confirm(S.resetBaselineConfirm)) { return; }
-                ajax('deployguard_reset_deploy_baseline', {}, function (data) {
-                    deployguard.deploy_changes = data.changes;
-                    renderTrackingDeployPanel();
-                    renderChangesBanner();
+                ajax('deployguard_reset_deploy_baseline', {}, function () {
+                    window.location.reload();
                 }, function (err) { window.alert(S.resetBaselineFailedError + ' ' + err); });
             });
         }
@@ -952,10 +968,8 @@
             resetSelectedBtn.addEventListener('click', function () {
                 if (!window.confirm(S.resetSelectedConfirm)) { return; }
                 var job = gatherTrackingJob();
-                ajax('deployguard_reset_deploy_baseline_selected', job, function (data) {
-                    deployguard.deploy_changes = data.changes;
-                    renderTrackingDeployPanel();
-                    renderChangesBanner();
+                ajax('deployguard_reset_deploy_baseline_selected', job, function () {
+                    window.location.reload();
                 }, function (err) { window.alert(S.resetBaselineFailedError + ' ' + err); });
             });
         }
