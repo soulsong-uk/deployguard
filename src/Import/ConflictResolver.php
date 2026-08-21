@@ -13,6 +13,18 @@ defined('ABSPATH') || exit;
  * that ID collides with unrelated existing content, in which case it's
  * nulled out so MySQL assigns a fresh one.
  *
+ * For posts specifically, overwriteBySlug() also has whole-package
+ * awareness ($package_post_ids/$package_post_slugs, populated once by
+ * SqlImporter's pre-scan of posts.sql before any row is resolved) so a slug
+ * match can never contradict what a DIFFERENT row in the same package is
+ * about to do by ID, and vice versa — this is what correctly separates a
+ * page duplicated in dev (new ID, old slug) from the original it was
+ * duplicated from (same ID, edited to a new slug): the duplicate's slug
+ * match is suppressed in favour of the original's own ID, and the original
+ * is recognised as an in-place update rather than a spurious new post. Only
+ * works when both rows are exported/imported in the SAME package — package-
+ * wide knowledge doesn't span separate import jobs.
+ *
  * Built for the plugin's actual use case — a dev site as the single source
  * of truth being pushed to a deploy target — not for merging two
  * independently-diverged sites. Under that assumption ID collisions are
@@ -45,6 +57,23 @@ class ConflictResolver
     // source_id → dest_id map built during overwriteBySlug remapping; used by
     // ImportManager to fix up postmeta post_id values after all posts are imported.
     private array $id_remap = [];
+
+    // Every post ID present anywhere in this package's posts.sql (whether or not it ends
+    // up colliding), keyed for O(1) lookup — set once via setPackagePostIds(), populated
+    // by SqlImporter's one-time pre-scan of posts.sql (mirrors setPackageTermIds()).
+    // overwriteBySlug() uses this so a slug match can never steal a live post's identity
+    // away from a DIFFERENT row in the SAME package that's about to claim that exact live
+    // ID as its own unchanged identity — see overwriteBySlug()'s docblock for the concrete
+    // "duplicated then renamed" scenario this guards against.
+    private array $package_post_ids = [];
+
+    // [post_type => [slug => source_id]] for every post in this package — set once via
+    // setPackagePostSlugs(), same pre-scan as $package_post_ids. Used to recognize the
+    // other half of the same scenario: a row whose own ID already exists live, whose slug
+    // no longer matches anything live, but where a DIFFERENT row in this same package has
+    // claimed the live post's OLD slug — proof this row is that same live post, just
+    // renamed, not a genuinely new/colliding one.
+    private array $package_post_slugs = [];
 
     // Set by overwriteBySlug() when it nulls a row's ID for MySQL to auto-assign (the
     // "renamed copy" collision case — no slug match, but the source ID is occupied by
@@ -171,6 +200,24 @@ class ConflictResolver
     public function getIdRemap(): array
     {
         return $this->id_remap;
+    }
+
+    /**
+     * Full set of post ID values present anywhere in the package's posts.sql (i.e. every
+     * post the package will try to insert, whether or not it ends up colliding) — must be
+     * known before overwriteBySlug() can safely tell "a different package row legitimately
+     * owns this live ID" apart from "nothing in this package claims it". See
+     * $package_post_ids's property docblock.
+     */
+    public function setPackagePostIds(array $post_ids): void
+    {
+        $this->package_post_ids = array_flip(array_map('intval', $post_ids));
+    }
+
+    /** @param array<string,array<string,int>> $slugs_by_type [post_type => [slug => source_id]] */
+    public function setPackagePostSlugs(array $slugs_by_type): void
+    {
+        $this->package_post_slugs = $slugs_by_type;
     }
 
     /**
@@ -313,8 +360,21 @@ class ConflictResolver
 
     private function overwriteBySlug(array $row): array
     {
-        $live_id   = $this->findLiveId($row['post_name'] ?? '', $row['post_type'] ?? 'post');
+        $post_type = $row['post_type'] ?? 'post';
+        $slug      = $row['post_name'] ?? '';
         $source_id = (int) ($row['ID'] ?? 0);
+        $live_id   = $this->findLiveId($slug, $post_type);
+
+        // A slug match doesn't win when a DIFFERENT row in this same package is about to
+        // claim that exact live ID as its own unchanged identity — e.g. a page duplicated
+        // in dev keeps the original's old slug while the edited original keeps its own ID
+        // under a new slug. Left unchecked, the duplicate's slug match would silently
+        // overwrite the live page out from under the row that's actually still that same
+        // page by ID (confirmed as the root cause of a real reported "duplicate steals the
+        // original's identity" bug). See $package_post_ids's docblock.
+        if ($live_id && $live_id !== $source_id && isset($this->package_post_ids[$live_id])) {
+            $live_id = null;
+        }
 
         if ($live_id) {
             $row['ID'] = $live_id; // remap to destination ID so REPLACE updates the right row
@@ -325,8 +385,7 @@ class ConflictResolver
             return $row;
         }
 
-        $slug         = $row['post_name'] ?? '';
-        $id_in_live   = $source_id && $this->idExistsInLive($source_id);
+        $id_in_live = $source_id && $this->idExistsInLive($source_id);
 
         if ($id_in_live && $slug === '') {
             // Empty slug — can't match by slug, but the same ID already exists in the
@@ -342,6 +401,21 @@ class ConflictResolver
         $live_info = null;
         if ($id_in_live) {
             $live_info = $this->getLiveRowInfo($source_id);
+
+            // The other half of the "duplicated then renamed" scenario above: this row's own
+            // ID already exists live, and its own slug no longer matches anything live — but
+            // if the live post CURRENTLY at that ID has a slug that a DIFFERENT row in this
+            // same package has claimed (that other row is the duplicate, matched via the
+            // suppression above), then this row is provably that same live post, just
+            // renamed. Update it in place instead of flagging a spurious new-post/collision.
+            $live_slug = $live_info['post_name'] ?? '';
+            if ($live_slug !== ''
+                && isset($this->package_post_slugs[$post_type][$live_slug])
+                && $this->package_post_slugs[$post_type][$live_slug] !== $source_id
+            ) {
+                return $row; // keep source_id — REPLACE INTO updates the correct dest row in place
+            }
+
             // Canary: should be impossible now that SqlImporter always calls
             // abandonPendingCapture() on a failed posts INSERT (see that method's
             // docblock) — if this ever fires, a prior row's pending capture leaked

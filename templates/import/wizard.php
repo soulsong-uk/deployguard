@@ -69,7 +69,7 @@ defined('ABSPATH') || exit; ?>
                 <p class="description" style="margin-bottom:6px"><strong><?php esc_html_e('What Conflict Strategy does', 'deployguard'); ?></strong></p>
                 <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_slug" style="margin:0 0 10px">
                     <strong><?php esc_html_e('Overwrite by slug (recommended):', 'deployguard'); ?></strong>
-                    <?php esc_html_e('an incoming page/post is matched to an existing one with the same slug and updated in place; a slug that doesn\'t exist yet is created new. This is the only fully-supported option — it\'s also what keeps related data (custom fields, Divi layout assignments, menu/category links) correctly pointing at the right content afterward.', 'deployguard'); ?>
+                    <?php esc_html_e('an incoming page/post is matched to an existing one with the same slug and updated in place; a slug that doesn\'t exist yet is created new. This is the only fully-supported option — it\'s also what keeps related data (custom fields, Divi layout assignments, menu/category links) correctly pointing at the right content afterward. If you duplicated a page in dev and then edited the original\'s own slug, this correctly treats the duplicate as new and updates the original in place by its own ID, as long as both are included in this same package — deploying them in two separate imports loses that whole-package context.', 'deployguard'); ?>
                 </p>
                 <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_id" style="margin:0 0 10px;display:none">
                     <strong><?php esc_html_e('Overwrite by ID:', 'deployguard'); ?></strong>

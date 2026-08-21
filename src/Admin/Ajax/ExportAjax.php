@@ -8,6 +8,7 @@ use DeployGuard\Export\DeployTracker;
 use DeployGuard\Export\ExportJob;
 use DeployGuard\Export\ExportManager;
 use DeployGuard\Export\ExportState;
+use DeployGuard\Export\PluginDirs;
 use DeployGuard\Licensing\Tier;
 
 /**
@@ -506,25 +507,20 @@ PHP;
         // matrix where auto-backup stays free.
         if (!Tier::isPro()) {
             if ($raw['plugin_backup']) {
-                if (!function_exists('get_plugins')) {
-                    require_once ABSPATH . 'wp-admin/includes/plugin.php';
-                }
-                $raw['plugin_backup_slugs'] = array_values(array_unique(array_map(
-                    static function (string $file): string {
-                        return dirname($file) === '.' ? basename($file, '.php') : dirname($file);
-                    },
-                    array_keys(get_plugins())
-                )));
+                $raw['plugin_backup_slugs'] = array_keys(PluginDirs::all());
             }
             if ($raw['theme_backup']) {
                 $raw['theme_backup_slugs'] = array_keys(wp_get_themes());
             }
 
-            // Selective Deploy: no individual theme-file picker either — every
-            // installed theme's files go in together when "Theme Files" is
-            // ticked at all.
+            // Selective Deploy: no individual theme-file/plugin-file picker
+            // either — every installed theme's/plugin's files go in together
+            // when "Theme Files"/"Plugin Files" is ticked at all.
             if ($raw['include_themes']) {
                 $raw['theme_slugs'] = array_keys(wp_get_themes());
+            }
+            if ($raw['include_plugins']) {
+                $raw['plugin_slugs'] = array_keys(PluginDirs::all());
             }
 
             // Selective Deploy: no individual page picker either — every page

@@ -235,6 +235,7 @@ $deployguard_tooltip = function (string $full): string {
                     </label>
                     <p class="description" style="margin:2px 0 8px 24px"><?php echo esc_html(Strings::get('plugin_files_desc')); ?></p>
 
+
                     <label>
                         <input type="checkbox" class="deployguard-option-group" value="theme_settings" />
                         <strong><?php echo esc_html(Strings::get('theme_settings_label')); ?></strong>
@@ -340,15 +341,16 @@ $deployguard_tooltip = function (string $full): string {
 
             <!-- ── Plugin backup options ──────────────────────────── -->
             <div id="deployguard-plugin-opts" style="display:none">
-                <div class="notice notice-info inline">
-                    <p><?php echo esc_html(Strings::get('plugin_backup_notice')); ?></p>
-                </div>
+
 
                 <div class="deployguard-section">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
                     <input type="text" id="deployguard-package-name-plugin" class="regular-text" placeholder="plugin-backup" autocomplete="off" />
                 </div>
 
+                <div class="notice notice-warning inline">
+                    <p><?php echo esc_html(Strings::get('plugin_backup_warning')); ?></p>
+                </div>
                 <p>
                     <button id="deployguard-btn-scan-plugin" class="button button-primary deployguard-scan-btn">
                         <?php echo esc_html(Strings::get('scan_button')); ?>

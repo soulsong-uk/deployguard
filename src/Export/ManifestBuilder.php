@@ -79,8 +79,7 @@ class ManifestBuilder
                 'include_core'       => $job->include_core,
                 'exclude_extensions' => $job->exclude_extensions,
                 'exclude_folders'    => $job->exclude_folders,
-                // slug => display Name (get_plugins() — same source
-                // ExportManager::scanPluginBackup() already uses) for every
+                // slug => display Name (see PluginDirs) for every
                 // plugin this package actually contains. The standalone
                 // installer's "disable after restore" checklist (Preflight
                 // Step 2) cross-checks the source DB's active_plugins option
@@ -107,10 +106,11 @@ class ManifestBuilder
                 'menu_auto_add'   => $data['menu_auto_add']  ?? [],
                 'attachment_ids'  => $data['attachment_ids'] ?? [],
                 // Resolved by ExportManager::tickPluginThemeFilesScan() from the actual
-                // zip prefixes, not $job->plugin_slugs/theme_slugs directly — plugins has
-                // no export-time picker at all (always every installed plugin), and themes
-                // falls back to the active theme when nothing was explicitly checked, so
-                // the raw job fields don't reliably describe what's actually in the zip.
+                // zip prefixes, not $job->plugin_slugs/theme_slugs directly — both fields
+                // fall back (Free/wporg, or nothing explicitly checked) to broader
+                // defaults ("every installed plugin", "the active theme") rather than
+                // "none", so the raw job fields don't reliably describe what's
+                // actually in the zip.
                 'plugin_slugs'    => $data['exported_plugin_slugs'] ?? [],
                 'theme_slugs'     => $data['exported_theme_slugs']  ?? [],
             ];
@@ -151,28 +151,13 @@ class ManifestBuilder
         return json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
-    /**
-     * @return array<string,string> Every installed plugin's slug (directory
-     *                   name, or the filename without .php for single-file
-     *                   plugins — same derivation ExportManager::scanPluginBackup()
-     *                   uses) mapped to its display Name (get_plugins()'s own
-     *                   'Name' header field).
-     */
+    /** @return array<string,string> Every installed plugin's dir slug (see PluginDirs) => display Name. */
     private function installedPluginNames(): array
     {
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
-
         $names = [];
-        foreach (get_plugins() as $plugin_file => $plugin_data) {
-            $slug = dirname($plugin_file);
-            if ($slug === '.') {
-                $slug = basename($plugin_file, '.php');
-            }
-            $names[$slug] = $plugin_data['Name'] ?? $slug;
+        foreach (PluginDirs::all() as $slug => $info) {
+            $names[$slug] = $info['name'];
         }
-
         return $names;
     }
 }

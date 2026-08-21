@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 1.8.28
+Stable tag: 1.8.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,15 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.30 =
+* Security: DeployGuard's own plugin files are now always excluded from Plugin Files (Selective Deploy) and Plugin Backup exports, including Safe Update's internal pre-update backup of DeployGuard itself - restoring DeployGuard's own files onto a running site (the normal case, since dev and live both already run it) risked corrupting the plugin mid-import
+
+= 1.8.29 =
+* Add: Plugin Files (Selective Deploy) and Plugin Backup now support selecting individual plugins, matching Theme Files/Theme Backup's existing pickers
+* Add: Tracking Deploy now tracks and narrows exports to individual changed plugins instead of all-or-nothing
+* Fix: selective import's Overwrite by Slug conflict resolution mismatched a page duplicated in dev (new ID, old slug) against its edited original (same ID, new slug) - the duplicate silently overwrote the live original while the original was wrongly flagged as a new page; both now resolve correctly when exported together
+* Fix: Export Wizard no longer leaves the page scrolled to the bottom (looking blank) after clicking Scan, Build, or Back
 
 = 1.8.28 =
 * Fix: Tracking Deploy's package name field now defaults to "{site-root}-tracked" in both its placeholder and the actual generated filename when left blank, instead of the generic "-content" default it shared with Selective Deploy

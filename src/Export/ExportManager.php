@@ -155,16 +155,13 @@ class ExportManager
             $warnings[] = 'PHP ZipArchive extension is not available.';
         }
 
-        if ($job->plugin_backup) {
-            return $this->scanPluginBackup($writable, $warnings);
-        }
-
-        if ($job->theme_backup || $job->core_backup) {
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
             $fe   = new FileExporter();
             $dirs = $this->getBackupDirs($job);
             $size = array_sum(array_map([$fe, 'estimateSize'], array_keys($dirs)));
+            $mode = $job->plugin_backup ? 'plugin_backup' : ($job->theme_backup ? 'theme_backup' : 'core_backup');
             return [
-                'mode'         => $job->theme_backup ? 'theme_backup' : 'core_backup',
+                'mode'         => $mode,
                 'content_size' => $size,
                 'writable'     => $writable,
                 'warnings'     => $warnings,
@@ -1290,14 +1287,14 @@ class ExportManager
         }
 
         if ($job->include_plugins) {
-            if (!function_exists('get_plugins')) {
-                require_once ABSPATH . 'wp-admin/includes/plugin.php';
-            }
-            foreach (array_keys(get_plugins()) as $plugin_file) {
-                $real_dir  = dirname($plugin_file) === '.' ? basename($plugin_file, '.php') : dirname($plugin_file);
-                $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
+            $narrow = !empty($job->plugin_slugs) ? array_flip($job->plugin_slugs) : null;
+            foreach (PluginDirs::all() as $slug => $info) {
+                if ($narrow !== null && !isset($narrow[$slug])) {
+                    continue;
+                }
+                $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $slug;
                 if (is_dir($real_path) && !isset($dirs[$real_path])) {
-                    $dirs[$real_path] = 'plugins/' . $real_dir . '/';
+                    $dirs[$real_path] = 'plugins/' . $slug . '/';
                 }
             }
         }
@@ -1328,11 +1325,13 @@ class ExportManager
 
         // Derive the actual bundled plugin/theme slugs from the resolved zip
         // prefixes ('plugins/{slug}/', 'themes/{slug}/') rather than trusting
-        // $job->plugin_slugs/theme_slugs directly — plugins has no picker at all
-        // (always "every installed plugin"), and themes falls back to the active
-        // theme when nothing was explicitly checked. ManifestBuilder reads these
-        // resolved lists so manifest.content.plugin_slugs/theme_slugs always
-        // reflects exactly what got zipped, for the Import Wizard's restore picker.
+        // $job->plugin_slugs/theme_slugs directly — both fields fall back
+        // (Free/wporg, or nothing explicitly checked) to broader defaults
+        // ("every installed plugin", "the active theme") rather than "none",
+        // so the resolved dirs are the only reliable source of what actually
+        // got zipped. ManifestBuilder reads these resolved lists so
+        // manifest.content.plugin_slugs/theme_slugs always reflects exactly
+        // what got zipped, for the Import Wizard's restore picker.
         $exported_plugin_slugs = [];
         $exported_theme_slugs  = [];
         foreach ($dirs as $prefix) {
@@ -2124,6 +2123,7 @@ class ExportManager
                 require_once ABSPATH . 'wp-admin/includes/plugin.php';
             }
             $all_plugins = get_plugins();
+            $self        = plugin_basename(DEPLOYGUARD_PLUGIN_FILE);
             $dirs        = [];
             $missing     = [];
             foreach ($job->plugin_backup_slugs as $slug) {
@@ -2132,6 +2132,15 @@ class ExportManager
                 foreach ($all_plugins as $file => $data) {
                     $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
                     if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
+                        // DeployGuard's own plugin is deliberately never backed up this way —
+                        // see PluginDirs's class docblock for why. Treated the same as "not
+                        // found" so this reuses the existing missing-slug safety contract
+                        // (a caller — including Safe Update's own pre-update backup of
+                        // DeployGuard itself — treats a partial resolution as an outright
+                        // backup failure and refuses to proceed) rather than a new failure mode.
+                        if ($file === $self) {
+                            break;
+                        }
                         $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
                         if (is_dir($real_path)) {
                             $dirs[$real_path] = 'plugins/' . $real_dir . '/';
@@ -2196,50 +2205,6 @@ class ExportManager
                 ABSPATH        => 'files/core/',
             ],
             'missing' => [],
-        ];
-    }
-
-    private function scanPluginBackup(bool $writable, array $warnings): array
-    {
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
-
-        $all_plugins  = get_plugins();
-        $update_data  = get_site_transient('update_plugins');
-        $needs_update = is_object($update_data) ? ($update_data->response ?? []) : [];
-        $fe           = new FileExporter();
-
-        $plugin_list = [];
-        foreach ($all_plugins as $plugin_file => $plugin_data) {
-            $slug = dirname($plugin_file);
-            if ($slug === '.') {
-                $slug = basename($plugin_file, '.php');
-            }
-            $dir      = WP_PLUGIN_DIR . '/' . $slug;
-            $has_upd  = isset($needs_update[$plugin_file]);
-
-            $plugin_list[] = [
-                'slug'        => $slug,
-                'file'        => $plugin_file,
-                'name'        => $plugin_data['Name'],
-                'version'     => $plugin_data['Version'],
-                'new_version' => $has_upd ? $needs_update[$plugin_file]->new_version : null,
-                'has_update'  => $has_upd,
-                'dir_size'    => is_dir($dir) ? $fe->estimateSize($dir) : 0,
-            ];
-        }
-
-        usort($plugin_list, function (array $a, array $b): int {
-            return (int) $b['has_update'] - (int) $a['has_update'];
-        });
-
-        return [
-            'mode'        => 'plugin_backup',
-            'plugins'     => $plugin_list,
-            'writable'    => $writable,
-            'warnings'    => $warnings,
-            'can_proceed' => $writable && class_exists('ZipArchive') && empty($warnings),
         ];
     }
 

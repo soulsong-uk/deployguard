@@ -220,15 +220,12 @@ class DeployTracker
         ];
     }
 
-    /** @return array<string,string> plugin file (e.g. 'akismet/akismet.php') => Version */
+    /** @return array<string,string> plugin directory slug (see PluginDirs) => Version */
     private function currentPluginVersions(): array
     {
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
         $versions = [];
-        foreach (get_plugins() as $file => $data) {
-            $versions[$file] = (string) ($data['Version'] ?? '');
+        foreach (PluginDirs::all() as $slug => $info) {
+            $versions[$slug] = $info['version'];
         }
         return $versions;
     }
@@ -308,6 +305,20 @@ class DeployTracker
 
         if (!empty($job->option_groups)) {
             $exporter = new SqlExporter();
+
+            // Tracking Deploy's "Select these" auto-fill narrows a ticked
+            // group's export down to only the option names its hash-diff
+            // flagged as changed (see ExportManager::tickSqlOptions() reading
+            // $job->options_keys) — a manually-ticked full Selective Deploy
+            // export leaves options_keys empty and exports every name in the
+            // group. When narrowed, only merge in fresh hashes for the names
+            // actually exported; leave every other name's stored hash alone
+            // so it keeps showing as changed on the next check instead of
+            // being silently marked "deployed" for data that never actually
+            // left this site. Mirrors the per-slug narrowing Themes already
+            // does a few lines below for the same reason.
+            $narrowed_names = !empty($job->options_keys) ? array_flip($job->options_keys) : null;
+
             foreach ($job->option_groups as $slug) {
                 if (!in_array($slug, self::SETTINGS_GROUPS, true)) {
                     continue;
@@ -316,19 +327,43 @@ class DeployTracker
                 if ($slug === 'widgets_menus') {
                     $names = $this->filterOutEmptyWidgetShells($names);
                 }
+                if ($narrowed_names !== null) {
+                    $names = array_values(array_filter($names, static fn(string $n): bool => isset($narrowed_names[$n])));
+                }
                 if (empty($names)) {
                     continue;
                 }
-                $current['settings'][$slug] = ['timestamp' => $now, 'hashes' => $this->hashOptionValues($names)];
+                $new_hashes = $this->hashOptionValues($names);
+                $current['settings'][$slug] = [
+                    'timestamp' => $now,
+                    'hashes'    => $narrowed_names !== null
+                        ? array_merge($current['settings'][$slug]['hashes'] ?? [], $new_hashes)
+                        : $new_hashes,
+                ];
             }
         }
 
-        // Plugin Files has no per-slug narrowing (unlike the theme picker
-        // below), so its baseline is all-or-nothing: every installed
-        // plugin's version is snapshotted whenever this job included Plugin
-        // Files at all.
+        // Plugins DO have a per-slug picker (job->plugin_slugs, see
+        // PluginDirs) — only advance the specific plugins actually included,
+        // same reasoning as Themes just below: Free/wporg and a manually-
+        // checked-all Selective Deploy populate plugin_slugs with every
+        // installed plugin anyway (see ExportAjax::jobFromPost()), so this
+        // still resets everything in the common case. An empty plugin_slugs
+        // (e.g. resetAll()'s synthetic job, which sets include_plugins but
+        // never touches plugin_slugs) falls back to the old all-or-nothing
+        // behaviour, matching resetAll()'s "always covers everything" intent.
         if ($job->include_plugins) {
-            $current['plugins'] = $this->currentPluginVersions();
+            $all_plugin_versions = $this->currentPluginVersions();
+            if (!empty($job->plugin_slugs)) {
+                $current['plugins'] = $current['plugins'] ?? [];
+                foreach ($job->plugin_slugs as $slug) {
+                    if (isset($all_plugin_versions[$slug])) {
+                        $current['plugins'][$slug] = $all_plugin_versions[$slug];
+                    }
+                }
+            } else {
+                $current['plugins'] = $all_plugin_versions;
+            }
         }
 
         // Themes DO have a per-slug picker (job->theme_slugs) — only advance

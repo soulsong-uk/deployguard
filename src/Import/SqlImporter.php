@@ -84,6 +84,14 @@ class SqlImporter
     // property docblock for why this matters.
     private array $package_term_taxonomy_ids = [];
 
+    // Guards the one-time pre-scan of posts.sql itself (mirrors $term_id_taxonomy_map's
+    // null-guard above, but scans the same file about to be streamed rather than a
+    // sibling) — see buildPackagePostMaps(). Populated once, before the first posts.sql
+    // row of the job is resolved, and fed to ConflictResolver via setPackagePostIds()/
+    // setPackagePostSlugs() so it can tell a genuine slug/ID conflict apart from a page
+    // duplicated-then-renamed in the same package (see ConflictResolver's class docblock).
+    private bool $package_posts_scanned = false;
+
     public function __construct(
         UrlReplacer $url_replacer,
         ConflictResolver $conflict_resolver,
@@ -197,6 +205,18 @@ class SqlImporter
             );
             $this->conflict_resolver->setPackageTermIds(array_keys($this->term_id_taxonomy_map));
             $this->conflict_resolver->setPackageTermTaxonomyIds($this->package_term_taxonomy_ids);
+        }
+
+        // Read-only pre-scan of posts.sql itself (not a sibling file — see
+        // buildPackagePostMaps()), before any posts row of this job is resolved, so
+        // ConflictResolver has whole-package knowledge for the slug-vs-ID disambiguation
+        // described in its class docblock. Uses its own file handle; doesn't disturb
+        // $handle's byte-offset position in the real streaming pass below.
+        if ($target_table === 'posts' && !$this->package_posts_scanned) {
+            [$package_post_ids, $package_post_slugs] = $this->buildPackagePostMaps($sql_file_path, $source_prefix);
+            $this->conflict_resolver->setPackagePostIds($package_post_ids);
+            $this->conflict_resolver->setPackagePostSlugs($package_post_slugs);
+            $this->package_posts_scanned = true;
         }
 
         $buffer                   = '';
@@ -376,6 +396,65 @@ class SqlImporter
 
         fclose($handle);
         return $map;
+    }
+
+    /**
+     * One-time, read-only scan of posts.sql itself (not a sibling file) to build
+     * whole-package knowledge ConflictResolver needs before it can safely resolve the
+     * first row: every source post ID the package contains, and every source post's
+     * slug keyed by post_type. No DB writes, no conflict resolution — posts.sql is
+     * still processed normally, in full, afterward via the real streaming pass. Uses
+     * its own file handle so it never disturbs the byte-offset position of $handle in
+     * importFile()'s caller.
+     *
+     * @return array{0: int[], 1: array<string,array<string,int>>} [package_post_ids, package_post_slugs]
+     */
+    private function buildPackagePostMaps(string $posts_sql_path, string $source_prefix = ''): array
+    {
+        $ids   = [];
+        $slugs = [];
+        if (!file_exists($posts_sql_path)) {
+            return [$ids, $slugs];
+        }
+
+        $handle = fopen($posts_sql_path, 'r');
+        if (!$handle) {
+            return [$ids, $slugs];
+        }
+
+        global $wpdb;
+        $table   = $wpdb->prefix . 'posts';
+        $pattern = '/^INSERT INTO\s+`' . preg_quote($table, '/') . '`\s+VALUES\s*\((.+)\);$/si';
+        $buffer  = '';
+
+        while (!feof($handle)) {
+            $line = rtrim(fgets($handle));
+            if ($line === '' || strncmp($line, '--', 2) === 0 || strncmp($line, '/*', 2) === 0) {
+                continue;
+            }
+            $buffer .= $line;
+            if (substr($buffer, -1) === ';') {
+                $buffer = $this->remapTablePrefix($buffer, $source_prefix, $wpdb->prefix);
+                if (preg_match($pattern, $buffer, $m)) {
+                    $row = $this->parseValues($m[1], $table);
+                    if ($row !== null && isset($row['ID'])) {
+                        $ids[] = (int) $row['ID'];
+                        $post_type = (string) ($row['post_type'] ?? 'post');
+                        $slug      = (string) ($row['post_name'] ?? '');
+                        if ($slug !== '') {
+                            // Last one wins on a genuine duplicate slug within the package
+                            // itself (rare edge case, not the scenario this map exists for)
+                            // — same accepted-limitation spirit as elsewhere in this class.
+                            $slugs[$post_type][$slug] = (int) $row['ID'];
+                        }
+                    }
+                }
+                $buffer = '';
+            }
+        }
+
+        fclose($handle);
+        return [$ids, $slugs];
     }
 
     /**

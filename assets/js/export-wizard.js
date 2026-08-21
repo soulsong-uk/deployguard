@@ -96,17 +96,29 @@
 
     // ---- Panel layout (config → results → progress) ----
 
+    // Swapping panels (config -> results -> progress, or back to config) replaces the
+    // visible content further up the page than wherever the user had scrolled to while
+    // filling out options — without resetting scroll, the newly-shown panel can render
+    // entirely below the fold, making the page look blank until the user manually
+    // scrolls up. Every panel swap goes through one of the three functions below, so
+    // resetting scroll here covers Scan, Build, and Back consistently.
+    function scrollToPanelTop() {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
     function showResults() {
         document.querySelector('.deployguard-config-panel').style.display = 'none';
         document.getElementById('deployguard-results-panel').style.display = '';
         document.getElementById('deployguard-progress-panel').style.display = 'none';
         document.getElementById('deployguard-error-banner').style.display = 'none';
+        scrollToPanelTop();
     }
 
     function showProgress() {
         document.querySelector('.deployguard-config-panel').style.display = 'none';
         document.getElementById('deployguard-results-panel').style.display = 'none';
         document.getElementById('deployguard-progress-panel').style.display = '';
+        scrollToPanelTop();
     }
 
     function showConfig() {
@@ -115,6 +127,7 @@
         document.getElementById('deployguard-progress-panel').style.display = 'none';
         setScanButtonsDisabled(false);
         setModeRadiosDisabled(false);
+        scrollToPanelTop();
     }
 
     // ── Wizard mode ──────────────────────────────────────────────────
@@ -277,7 +290,22 @@
                 filesArr.push(S.themeFilesAllThemes);
             }
         }
-        if (pluginsChecked) { filesArr.push(S.pluginFilesValue); }
+        if (pluginsChecked) {
+            // Mirrors the theme block above — wporg has no #deployguard-plugin-file-picker
+            // at all (see its DG_UPSELL block), so "all plugins" is the correct
+            // reading of an absent picker there, same reasoning as themes.
+            if (document.getElementById('deployguard-plugin-file-picker')) {
+                var pluginEls = Array.from(document.querySelectorAll('.deployguard-plugin-file-slug:checked'));
+                var pluginNames = pluginEls.map(function (el) {
+                    var row2 = el.closest('.deployguard-list-row');
+                    var strong2 = row2 ? row2.querySelector('strong') : null;
+                    return strong2 ? strong2.textContent.trim() : el.value;
+                });
+                filesArr.push(pluginNames.length ? S.pluginFilesWithNames(pluginNames.join(', ')) : S.pluginFilesNoneSelected);
+            } else {
+                filesArr.push(S.pluginFilesAllPlugins);
+            }
+        }
         html += row(S.labelFiles, filesArr.length ? yes(filesArr.join(', ')) : no());
 
         // Settings
@@ -396,6 +424,16 @@
         // wporg build (its whole DG_UPSELL block is stripped), so this must
         // stay a no-op there rather than throw on a missing element.
         var picker = document.getElementById('deployguard-theme-picker');
+        if (picker) { picker.style.display = this.checked ? '' : 'none'; }
+    });
+
+    // ── Plugin Files picker show/hide ───────────────────────────────────
+
+    document.getElementById('deployguard-include-plugins').addEventListener('change', function () {
+        // Null-checked: #deployguard-plugin-file-picker doesn't exist at all in
+        // the wporg build (its whole DG_UPSELL block is stripped), same as the
+        // theme picker above.
+        var picker = document.getElementById('deployguard-plugin-file-picker');
         if (picker) { picker.style.display = this.checked ? '' : 'none'; }
     });
 
@@ -727,6 +765,14 @@
                 pluginCb.checked = true;
                 pluginCb.dispatchEvent(new Event('change'));
             }
+            // Narrow to just the specific changed plugin(s) when the per-plugin
+            // picker is actually usable (Pro) — same reasoning as the theme
+            // block below.
+            if (deployguardIsPro) {
+                document.querySelectorAll('.deployguard-plugin-file-slug').forEach(function (cb) {
+                    cb.checked = changes.plugins.indexOf(cb.value) !== -1;
+                });
+            }
         }
 
         if (changes.themes && changes.themes.length) {
@@ -1026,6 +1072,7 @@
         var pluginsChecked = !!document.querySelector('.deployguard-tracking-plugins:checked');
         var themesChecked  = !!document.querySelector('.deployguard-tracking-themes:checked');
         var themeSlugs     = (themesChecked && changes && changes.themes) ? changes.themes : [];
+        var pluginSlugs    = (pluginsChecked && changes && changes.plugins) ? changes.plugins : [];
 
         if (changes && changes.settings) {
             Object.keys(changes.settings).forEach(function (slug) {
@@ -1050,6 +1097,7 @@
             include_plugins:      pluginsChecked ? '1' : '',
             include_themes:       themesChecked ? '1' : '',
             theme_slugs:          themeSlugs,
+            plugin_slugs:         pluginSlugs,
             package_name:         nameEl ? nameEl.value.trim() : '',
             option_groups:        option_groups,
             exclude_extensions:   [],
@@ -1058,6 +1106,8 @@
     }
 
     renderTrackingDeployPanel();
+
+
 
 
 
@@ -1285,6 +1335,11 @@
 
     function gatherThemeSlugs() {
         return Array.from(document.querySelectorAll('.deployguard-theme-slug:checked'))
+            .map(function (el) { return el.value; });
+    }
+
+    function gatherPluginFileSlugs() {
+        return Array.from(document.querySelectorAll('.deployguard-plugin-file-slug:checked'))
             .map(function (el) { return el.value; });
     }
 
@@ -1601,6 +1656,7 @@
             include_plugins:    document.getElementById('deployguard-include-plugins').checked ? '1' : '',
             include_themes:     document.getElementById('deployguard-include-themes').checked  ? '1' : '',
             theme_slugs:        gatherThemeSlugs(),
+            plugin_slugs:       gatherPluginFileSlugs(),
             package_name:       document.getElementById('deployguard-package-name').value.trim(),
             option_groups:      gatherOptionGroups(),
             exclude_extensions: exts
@@ -1653,6 +1709,11 @@
             return;
         }
 
+        if (deployguardIsPro && mode === 'selective' && job.include_plugins && !job.plugin_slugs.length) {
+            showError(S.selectPluginOrUncheckError);
+            return;
+        }
+
         if (deployguardIsPro && mode === 'selective' && job.post_types.indexOf('page') !== -1 && !job.page_ids.length) {
             showError(S.selectPageOrUncheckError);
             return;
@@ -1660,6 +1721,11 @@
 
         if (deployguardIsPro && mode === 'theme_backup' && !job.theme_backup_slugs.length) {
             showError(S.selectThemeToBackup);
+            return;
+        }
+
+        if (deployguardIsPro && mode === 'plugin_backup' && !job.plugin_backup_slugs.length) {
+            showError(S.selectPluginToBackup);
             return;
         }
 
@@ -1681,9 +1747,7 @@
     function renderScanResults(data) {
         var html = '';
 
-        if (data.mode === 'plugin_backup') {
-            html += renderPluginTable(data.plugins || []);
-        } else if (data.mode === 'theme_backup' || data.mode === 'core_backup') {
+        if (data.mode === 'plugin_backup' || data.mode === 'theme_backup' || data.mode === 'core_backup') {
             if (data.content_size) {
                 html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
@@ -1736,35 +1800,6 @@
         }
 
         document.getElementById('deployguard-scan-results').innerHTML = html;
-
-        if (data.mode === 'plugin_backup') { wirePluginTable(); }
-    }
-
-    function renderPluginTable(plugins) {
-        var isPro = !!(window.deployguard && deployguard.is_pro);
-        var html = '';
-        if (isPro) {
-        } else {
-        }
-        html += '<table class="widefat deployguard-plugin-table">';
-        html += '<thead><tr><th>' + S.columnBackup + '</th><th>' + S.columnPlugin + '</th><th>' + S.columnCurrentVersion + '</th><th>' + S.columnUpdateAvailable + '</th><th>' + S.columnSize + '</th></tr></thead><tbody>';
-        plugins.forEach(function (p) {
-            var updateCell = p.has_update
-                ? '<span style="color:#d63638">&#x26A0; ' + escHtml(p.version) + ' &rarr; ' + escHtml(p.new_version) + '</span>'
-                : '<span style="color:#46b450">&#x2713; ' + S.upToDate + '</span>';
-            html += '<tr' + (p.has_update ? ' style="background:#fff8f0"' : '') + '>';
-            html += '<td style="width:1%;text-align:center"><input type="checkbox" class="deployguard-plugin-slug" value="' + escHtml(p.slug) + '"' + (isPro ? '' : ' checked disabled') + ' /></td>';
-            html += '<td><strong>' + escHtml(p.name) + '</strong><br><code style="font-size:11px">' + escHtml(p.slug) + '</code></td>';
-            html += '<td>' + escHtml(p.version) + '</td>';
-            html += '<td>' + updateCell + '</td>';
-            html += '<td>' + formatBytes(p.dir_size) + '</td>';
-            html += '</tr>';
-        });
-        html += '</tbody></table>';
-        return html;
-    }
-
-    function wirePluginTable() {
     }
 
     // ── Build ─────────────────────────────────────────────────────────

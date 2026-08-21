@@ -47,6 +47,7 @@ class Strings
         'th_page' => 'Page',
         'th_modified' => 'Modified',
         'th_theme' => 'Theme',
+        'th_plugin' => 'Plugin',
         'th_version' => 'Version',
         'theme_active_suffix' => 'active',
         'more_info' => 'More info',
@@ -97,7 +98,8 @@ class Strings
         'theme_files_desc' => 'PHP, CSS and template files for whichever installed themes you select below. Only needed if you\'ve edited theme files directly — not just the Customiser.',
         'themes_pro_notice' => 'Including individual themes\' files instead of all of them is a DeployGuard Pro feature.',
         'plugin_files_label' => 'Plugin Files',
-        'plugin_files_desc' => 'All plugin directories. Only needed if you\'ve manually modified plugin files on this server.',
+        'plugin_files_desc' => 'PHP and other files for whichever installed plugins you select below. Only needed if you\'ve manually modified plugin files on this server.',
+        'plugin_files_pro_notice' => 'Including individual plugins\' files instead of all of them is a DeployGuard Pro feature.',
         'theme_settings_label' => 'Theme Settings',
         'plugin_settings_label' => 'Plugin Settings',
 
@@ -125,8 +127,8 @@ class Strings
         'wizard_next' => 'Next',
 
         // Plugin backup panel
-        'plugin_backup_notice' => 'Click Scan to load your installed plugins. You can then select which ones to back up — including filtering to only those with available updates.',
         'plugin_backup_pro_notice' => 'Selecting individual plugins to back up is a DeployGuard Pro feature.',
+        'plugin_backup_warning' => 'Only the selected plugin directories are backed up. The database is not included — use Full Backup or Selective Deploy for that.',
 
         // Theme backup panel
         'theme_backup_pro_notice' => 'Selecting individual themes to back up is a DeployGuard Pro feature.',
