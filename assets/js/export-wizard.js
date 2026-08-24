@@ -48,6 +48,26 @@
 
     // ---- AJAX ----
 
+    // Classifies a non-2xx HTTP response for display — a scan/build step on a large
+    // site can genuinely exceed a host's reverse-proxy execution time limit, which
+    // returns the PROXY's own HTML error page (502/503/504), never reaching this
+    // plugin's PHP at all. Previously this fell through to a raw JSON-parse-exception
+    // message (or was silently swallowed depending on browser/host behavior) — the
+    // actual reported bug behind this function: a Full Backup scan hitting 504 gave
+    // no visible feedback at all, the scan just appeared to do nothing.
+    function classifyHttpError(status, statusText) {
+        if (status === 502 || status === 503 || status === 504) {
+            return S.errorGatewayTimeout(status);
+        }
+        if (status === 401 || status === 403) {
+            return S.errorAuthExpired;
+        }
+        if (status >= 500) {
+            return S.errorServerError(status);
+        }
+        return S.errorHttpGeneric(status, statusText);
+    }
+
     function ajax(action, data, onSuccess, onError) {
         var body = new FormData();
         body.append('action', action);
@@ -63,23 +83,83 @@
             }
         }
         fetch(deployguard.ajax_url, { method: 'POST', body: body })
-            .then(function (r) { return r.json(); })
-            .then(function (resp) {
-                if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
+            .then(function (r) {
+                // Read the body as text first regardless of status — a non-2xx response
+                // might still be this plugin's own JSON error payload (e.g. a WP fatal
+                // wrapped by wp_send_json_error with a non-200 status), or it might be a
+                // reverse proxy's plain HTML error page with no JSON at all. Only the
+                // latter should fall back to a generic HTTP-status message.
+                return r.text().then(function (text) {
+                    var parsed = null;
+                    try { parsed = JSON.parse(text); } catch (e) { /* not JSON — proxy/server error page */ }
+
+                    if (parsed && typeof parsed.success !== 'undefined') {
+                        if (parsed.success) { return { ok: true, data: parsed.data }; }
+                        return { ok: false, message: (parsed.data && parsed.data.message) || S.errorUnknown };
+                    }
+                    if (!r.ok) {
+                        return { ok: false, message: classifyHttpError(r.status, r.statusText) };
+                    }
+                    // 2xx status but not the expected {success, data} shape — still worth
+                    // surfacing rather than letting onSuccess() run against garbage data.
+                    return { ok: false, message: S.errorInvalidResponse };
+                });
             })
-            .catch(function (e) { onError(e.message || S.errorNetwork); });
+            .then(function (result) {
+                if (result.ok) { onSuccess(result.data); } else { onError(result.message); }
+            })
+            .catch(function (e) { onError((e && e.message) || S.errorNetwork); });
     }
 
     // ---- Error banner ----
 
-    function showError(msg) {
+    function showError(msg, suggestions) {
         document.getElementById('deployguard-error-message').textContent = msg;
+        var list = document.getElementById('deployguard-error-suggestions');
+        if (list) {
+            list.innerHTML = '';
+            if (suggestions && suggestions.length) {
+                suggestions.forEach(function (s) {
+                    var li = document.createElement('li');
+                    li.textContent = s;
+                    list.appendChild(li);
+                });
+                list.style.display = '';
+            } else {
+                list.style.display = 'none';
+            }
+        }
         document.getElementById('deployguard-error-banner').style.display = '';
+        scrollToPanelTop();
     }
 
     function hideError() {
         document.getElementById('deployguard-error-banner').style.display = 'none';
+    }
+
+    // A scan/build/tick step that couldn't complete gets mode-specific, actionable
+    // suggestions alongside the raw error — e.g. the reported case (Full Backup's scan
+    // hitting a server-side 504) should point at "Database Only" / Exclude Folders
+    // rather than just showing a bare error with no next step. Only shown for errors
+    // that look like a server/gateway problem — a validation message ("select at least
+    // one item") doesn't need "try again later" advice.
+    function looksLikeServerOrTimeoutError(message) {
+        if (!message) { return false; }
+        return /\b(50[0-9]|gateway|time[-\s]?out|timed out)\b/i.test(message);
+    }
+
+    function buildErrorSuggestions(mode, message) {
+        if (!looksLikeServerOrTimeoutError(message)) { return []; }
+        var suggestions;
+        if (mode === 'full_backup') {
+            suggestions = [S.suggestionDatabaseOnly, S.suggestionExcludeFolders];
+        } else if (mode === 'plugin_backup' || mode === 'theme_backup') {
+            suggestions = [S.suggestionFewerBackupItems];
+        } else {
+            // Selective Deploy and Tracking Deploy share the same options.
+            suggestions = [S.suggestionFewerPostTypes, S.suggestionUncheckFiles];
+        }
+        return suggestions.concat([S.suggestionContactHost, S.suggestionRetry]);
     }
 
     // ---- Mode helpers ----
@@ -881,8 +961,24 @@
     // when package_name is blank, not this placeholder string itself).
     var trackingNameEl = document.getElementById('deployguard-package-name-tracking');
     if (trackingNameEl) {
-        var trackingDomainRoot = (window.deployguard && deployguard.domain_root) || 'site';
-        trackingNameEl.placeholder = trackingDomainRoot + '-tracked';
+        var trackingDomainRoot  = (window.deployguard && deployguard.domain_root) || 'site';
+        var trackingDefaultName = trackingDomainRoot + '-tracked';
+        // Kept as a fallback hint only — the field's actual value is always populated
+        // below, so this is only ever seen if something clears .value out from under us.
+        trackingNameEl.placeholder = trackingDefaultName;
+
+        // The default should be a real, editable value the user can see and tweak —
+        // not just greyed-out placeholder text — and whatever's typed here (including
+        // sticking with the default) is remembered across page loads, same idea as
+        // Full Backup's own settings persistence (LS_KEY_FULL below), so a preferred
+        // name doesn't need retyping on every tracked deploy.
+        var LS_KEY_TRACKING_NAME = 'deployguard_tracking_package_name';
+        var savedTrackingName = null;
+        try { savedTrackingName = localStorage.getItem(LS_KEY_TRACKING_NAME); } catch (e) {}
+        trackingNameEl.value = savedTrackingName || trackingDefaultName;
+        trackingNameEl.addEventListener('input', function () {
+            try { localStorage.setItem(LS_KEY_TRACKING_NAME, trackingNameEl.value.trim()); } catch (e) {}
+        });
     }
 
     // ── Tracking Deploy — single-screen panel driven entirely by deploy_changes ──
@@ -1740,7 +1836,7 @@
         }, function (err) {
             setScanButtonsDisabled(false);
             setModeRadiosDisabled(false);
-            showError(err);
+            showError(err, buildErrorSuggestions(mode, err));
         });
     }
 
@@ -1817,6 +1913,7 @@
                 return;
             }
         }
+        var mode = getMode();
         this.disabled = true;
         setModeRadiosDisabled(true);
         showProgress();
@@ -1826,7 +1923,7 @@
             jobActive = true;
             startPolling();
         }, function (err) {
-            showError(err);
+            showError(err, buildErrorSuggestions(mode, err));
         });
     });
 
@@ -1861,7 +1958,17 @@
             }
         }, function (err) {
             stopPolling();
-            showError(err);
+            showError(err, buildErrorSuggestions(getMode(), err));
+            // Best-effort: the server's own tick() already cleans up on a caught PHP
+            // exception, but a network-level failure (a reverse-proxy 502/503/504, or
+            // a dropped connection) never reaches that catch at all — ask the server
+            // to clean up this job's temp dir/tmp.zip/state directly rather than
+            // leaving it for the hourly cleanup cron's 4h+ age gate. Safe to call even
+            // if the job already cleaned itself up (ExportManager::cleanupJob() is a
+            // no-op on anything already gone) — response ignored either way.
+            if (jobId) {
+                ajax('deployguard_export_cancel', { job_id: jobId }, function () {}, function () {});
+            }
         });
     }
 

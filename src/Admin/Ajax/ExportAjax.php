@@ -26,6 +26,7 @@ class ExportAjax
         add_action('wp_ajax_deployguard_export_scan',          [$this, 'ajax_scan']);
         add_action('wp_ajax_deployguard_export_init',          [$this, 'ajax_init']);
         add_action('wp_ajax_deployguard_export_tick',          [$this, 'ajax_tick']);
+        add_action('wp_ajax_deployguard_export_cancel',        [$this, 'ajax_cancel']);
         add_action('wp_ajax_deployguard_list_wp_dirs',         [$this, 'ajax_list_wp_dirs']);
         add_action('wp_ajax_deployguard_undo_deploy_tracking', [$this, 'ajax_undo_deploy_tracking']);
         add_action('wp_ajax_deployguard_reset_deploy_baseline', [$this, 'ajax_reset_deploy_baseline']);
@@ -133,6 +134,25 @@ class ExportAjax
         }
 
         wp_send_json_success($result);
+    }
+
+    /**
+     * Best-effort cleanup called by the client the moment it detects a scan/build
+     * request has failed (a reverse-proxy 504/502/503, a dropped connection, or any
+     * other error export-wizard.js's ajax() surfaces) — removes that job's temp dir,
+     * partial .tmp.zip, and ExportState option immediately rather than leaving them
+     * for the hourly cleanup cron's 4h+ age gate. Safe to call even if the job
+     * already finished or never really got going (see ExportManager::cleanupJob()).
+     */
+    public function ajax_cancel(): void
+    {
+        $this->verifyNonce();
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($job_id)) {
+            wp_send_json_error(['message' => 'Missing job_id']);
+        }
+        (new ExportManager())->cleanupJob($job_id);
+        wp_send_json_success();
     }
 
     /**

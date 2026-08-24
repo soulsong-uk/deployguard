@@ -122,6 +122,13 @@ window.DeployGuardStrings = {
     importWizard: {
         errorUnknown: 'Unknown error',
         errorNetwork: 'Network error',
+        errorGatewayTimeout: function (status) { return 'The server timed out (HTTP ' + status + ') before this step could finish.'; },
+        errorServerError: function (status) { return 'The server returned an error (HTTP ' + status + ') and the import could not continue.'; },
+        errorHttpGeneric: function (status, statusText) { return 'Request failed (HTTP ' + status + (statusText ? ' ' + statusText : '') + ').'; },
+        errorInvalidResponse: 'The server sent an unexpected response instead of the usual result — it may have crashed, run out of memory, or been interrupted partway through.',
+        errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
+        suggestionContactHost: 'If this keeps happening, your hosting provider may have a strict execution time limit on requests — ask them to raise it, or try again during lower server load.',
+        suggestionRetry: 'A slow server or momentary network issue can sometimes succeed on a second attempt — it may be worth trying again.',
         beforeUnloadWarning: 'A restore is running or an import decision is pending. Leaving now may interrupt it or leave changes unresolved.',
         uploadHttpError: function (status) {
             return 'Server returned HTTP ' + status + '. The file may exceed your server\'s upload size limit (check PHP upload_max_filesize / post_max_size).';
@@ -304,6 +311,18 @@ window.DeployGuardStrings = {
     exportWizard: {
         errorUnknown: 'Unknown error',
         errorNetwork: 'Network error',
+        errorGatewayTimeout: function (status) { return 'The server timed out (HTTP ' + status + ') before this step could finish.'; },
+        errorServerError: function (status) { return 'The server returned an error (HTTP ' + status + ') and the operation could not continue.'; },
+        errorHttpGeneric: function (status, statusText) { return 'Request failed (HTTP ' + status + (statusText ? ' ' + statusText : '') + ').'; },
+        errorInvalidResponse: 'The server sent an unexpected response instead of the usual result — it may have crashed, run out of memory, or been interrupted partway through.',
+        errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
+        suggestionDatabaseOnly: 'Try "Database Only" to skip scanning wp-content files entirely.',
+        suggestionExcludeFolders: 'Exclude large folders (e.g. uploads, cache, node_modules) using Exclude Folders below, then try again.',
+        suggestionFewerPostTypes: 'Select fewer post types, or narrow down to specific pages.',
+        suggestionUncheckFiles: 'Uncheck Media, Theme Files, or Plugin Files below if they\'re not needed for this deploy.',
+        suggestionFewerBackupItems: 'Back up fewer plugins or themes at once, or run separate backups for each.',
+        suggestionContactHost: 'If this keeps happening, your hosting provider may have a strict execution time limit on requests — ask them to raise it, or try again during lower server load.',
+        suggestionRetry: 'A slow server or momentary network issue can sometimes succeed on a second attempt — it may be worth trying again.',
         beforeUnloadWarning: 'A backup is still running. Leaving now will interrupt it.',
         singlePageViewButton: 'Single-page view',
         stepByStepWizardButton: 'Step-by-step wizard',

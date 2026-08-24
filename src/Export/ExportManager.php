@@ -434,25 +434,62 @@ class ExportManager
 
     public function tick(string $job_id): array
     {
-        $state = ExportState::load($job_id);
-        $data  = $state->get();
+        try {
+            $state = ExportState::load($job_id);
+            $data  = $state->get();
 
-        if (!$data) {
-            return ['error' => 'Export state not found or expired.', 'done' => true];
+            if (!$data) {
+                return ['error' => 'Export state not found or expired.', 'done' => true];
+            }
+
+            $job  = ExportJob::fromArray($data['job']);
+            $tick = $data['next_tick'];
+
+            if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+                return $this->tickFilesBackup($state, $data, $job, $tick, $job_id);
+            }
+
+            if ($job->full_backup) {
+                return $this->tickFullBackup($state, $data, $job, $tick, $job_id);
+            }
+
+            return $this->tickSelective($state, $data, $job, $tick, $job_id);
+        } catch (\Throwable $e) {
+            // Unlike import, export never has a "changes already applied, pending
+            // accept/rollback" state to protect — it only ever reads live data and
+            // writes to its own per-job temp dir/zip, so cleanup here is always safe
+            // regardless of which tick was in progress when this fired. Without this,
+            // a thrown error mid-build (as opposed to a network-level failure the
+            // client detects on its own — see cleanupJob()'s other caller,
+            // ExportAjax::ajax_cancel()) left the temp dir, the partial .tmp.zip, and
+            // the ExportState option sitting until the hourly cleanup cron's 4h+ age
+            // gate caught them, with no feedback to the user in the meantime.
+            error_log('[DEPLOYGUARD] Export tick fatal for job ' . $job_id . ': ' . $e->getMessage());
+            $this->cleanupJob($job_id);
+            return ['error' => 'The export failed unexpectedly (' . $e->getMessage() . ') and any partial data has been cleaned up.', 'done' => true];
         }
+    }
 
-        $job  = ExportJob::fromArray($data['job']);
-        $tick = $data['next_tick'];
-
-        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
-            return $this->tickFilesBackup($state, $data, $job, $tick, $job_id);
+    /**
+     * Removes all temp state for a job that will never complete — an error caught
+     * above, or an explicit cancel from the wizard (ExportAjax::ajax_cancel(), called
+     * by the client as a best-effort cleanup the moment it detects a scan/build
+     * request has failed, e.g. a reverse-proxy 504 that never even reached this tick()
+     * method's own try/catch). Safe to call unconditionally — see tick()'s catch block
+     * for why export has no "partially applied" state to protect, unlike
+     * ImportManager::cancel().
+     */
+    public function cleanupJob(string $job_id): void
+    {
+        $tmp_dir = $this->tmpDirForJob($job_id);
+        if (is_dir($tmp_dir)) {
+            Fs::delete($tmp_dir, true);
         }
-
-        if ($job->full_backup) {
-            return $this->tickFullBackup($state, $data, $job, $tick, $job_id);
+        $temp_zip = $this->tempZipPath($job_id);
+        if (file_exists($temp_zip)) {
+            Fs::delete($temp_zip);
         }
-
-        return $this->tickSelective($state, $data, $job, $tick, $job_id);
+        ExportState::load($job_id)->delete();
     }
 
     // =========================================================================

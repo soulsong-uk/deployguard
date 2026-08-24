@@ -287,6 +287,20 @@ class ImportManager
             // where an import's time is actually going.
             $result['elapsed_ms'] = (int) round((microtime(true) - $started) * 1000);
             return $result;
+        } catch (\Throwable $e) {
+            error_log('[DEPLOYGUARD] Import tick fatal for job ' . $job_id . ': ' . $e->getMessage());
+            // Only safe to wipe this job's tmp tables/state if nothing has actually
+            // been applied to live yet. Once TableSwapper::swap()/upsert() has run, a
+            // real pending accept/rollback decision exists (see hasPendingBackup()) and
+            // must be left intact for the user to resolve on the Imports page — not
+            // silently deleted out from under them just because a LATER, less-critical
+            // tick (e.g. history recording right after a real, successful swap) happened
+            // to be the one that failed.
+            if ((new TableSwapper())->hasPendingBackup()) {
+                return ['error' => 'The import ran into an unexpected error after applying changes (' . $e->getMessage() . '). Go to the Imports page to Accept or Rollback the pending changes.', 'done' => true];
+            }
+            $this->cancel($job_id);
+            return ['error' => 'The import failed unexpectedly (' . $e->getMessage() . ') and any partial data has been cleaned up.', 'done' => true];
         } finally {
             MaintenanceMode::disable();
         }
@@ -2257,7 +2271,20 @@ class ImportManager
 
         Fs::delete($this->tmpDir($job_id), true);
 
-        ImportState::load($job_id)->delete();
+        // Same one-off-upload check tickDone()'s success path already does — never
+        // delete a package restored directly from the Packages page (the admin's
+        // actual saved backup), only a temporary upload made just for this attempt.
+        // Previously this only happened on a SUCCESSFUL import; a cancelled/abandoned
+        // one left its uploaded package in deployguard-imports/ indefinitely, since
+        // nothing else ever swept that directory.
+        $state        = ImportState::load($job_id);
+        $data         = $state->get();
+        $package_path = $data['job']['package_path'] ?? '';
+        if ($package_path && file_exists($package_path) && $this->isTemporaryUpload($package_path)) {
+            Fs::delete($package_path);
+        }
+
+        $state->delete();
     }
 
     /**

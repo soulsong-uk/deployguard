@@ -2,9 +2,9 @@
 Contributors: JaiNanda
 Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.30
+Stable tag: 1.8.31
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,11 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.31 =
+* Add: Export and Import Wizards now show clear, actionable error messages (with mode-specific suggestions) for server/gateway errors like a 504 timeout, instead of silently failing with no feedback
+* Fix: a failed or abandoned export/import job now automatically cleans up its temporary tables, staging files, and job state instead of leaving them until the hourly cleanup cron catches them hours later
+* Change: bump WordPress "Tested up to" to 7.1
 
 = 1.8.30 =
 * Security: DeployGuard's own plugin files are now always excluded from Plugin Files (Selective Deploy) and Plugin Backup exports, including Safe Update's internal pre-update backup of DeployGuard itself - restoring DeployGuard's own files onto a running site (the normal case, since dev and live both already run it) risked corrupting the plugin mid-import

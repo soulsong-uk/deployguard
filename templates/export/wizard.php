@@ -507,6 +507,7 @@ $deployguard_tooltip = function (string $full): string {
 
     <div id="deployguard-error-banner" class="notice notice-error" style="display:none">
         <p id="deployguard-error-message"></p>
+        <ul id="deployguard-error-suggestions" style="margin:0 0 12px 20px;display:none"></ul>
     </div>
 
 </div>

@@ -41,6 +41,29 @@
         e.returnValue = S.beforeUnloadWarning;
     });
 
+    // Classifies a non-JSON HTTP response for display once retries (if any) are
+    // exhausted — a long-running tick on a large site can genuinely exceed a host's
+    // reverse-proxy execution time limit, returning the PROXY's own HTML error page
+    // (502/503/504), never reaching this plugin's PHP at all. Previously this fell
+    // through to a raw JSON-parse-exception message.
+    function classifyHttpError(status, statusText) {
+        if (status === 502 || status === 503 || status === 504) {
+            return S.errorGatewayTimeout(status);
+        }
+        if (status === 401 || status === 403) {
+            return S.errorAuthExpired;
+        }
+        if (status >= 500) {
+            return S.errorServerError(status);
+        }
+        return S.errorHttpGeneric(status, statusText);
+    }
+
+    function looksLikeServerOrTimeoutError(message) {
+        if (!message) { return false; }
+        return /\b(50[0-9]|gateway|time[-\s]?out|timed out)\b/i.test(message);
+    }
+
     function ajax(action, data, onSuccess, onError, retriesLeft) {
         // Opt-in only (default 0) — safe to retry blindly only for cheap,
         // idempotent, side-effect-free calls (see the verbose-toggle listener
@@ -70,12 +93,20 @@
             }
         }
         fetch(deployguard.ajax_url, { method: 'POST', body: body })
-            .then(function (r) { return r.json(); })
-            .then(function (resp) {
-                if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
+            .then(function (r) {
+                var status = r.status, statusText = r.statusText, ok = r.ok;
+                return r.text().then(function (text) {
+                    var parsed = null;
+                    try { parsed = JSON.parse(text); } catch (e) { /* not JSON — see below */ }
+                    return { status: status, statusText: statusText, ok: ok, parsed: parsed };
+                });
             })
-            .catch(function (e) {
+            .then(function (result) {
+                if (result.parsed && typeof result.parsed.success !== 'undefined') {
+                    if (result.parsed.success) { onSuccess(result.parsed.data); }
+                    else { onError((result.parsed.data && result.parsed.data.message) || S.errorUnknown); }
+                    return;
+                }
                 // A non-JSON response here is almost always WordPress core's own
                 // .maintenance-file gate (see MaintenanceMode.php) transiently
                 // intercepting THIS request — every tick/init/swap request briefly
@@ -85,20 +116,23 @@
                 // The "Show Detailed Log" toggle is the one control still clickable
                 // while ticks are polling, so it's the one most likely to land in
                 // that window and get core's "Briefly unavailable for scheduled
-                // maintenance" page back instead of JSON. That window is bracketed
-                // to a single request and normally clears well under a second, so
-                // retry silently rather than surface a confusing parse error for
-                // something that was never a real failure. Only retries on a JSON
-                // parse failure (SyntaxError) — a genuine network/fetch failure
-                // still fails immediately, as before.
-                if (e instanceof SyntaxError && retriesLeft > 0) {
+                // maintenance" page back instead of JSON (a 503, same status a real
+                // reverse-proxy/server problem can also return — indistinguishable by
+                // status code alone). That window is bracketed to a single request and
+                // normally clears well under a second, so retry silently rather than
+                // surface a confusing error for something that was never a real
+                // failure — but once retries are exhausted (or none were configured,
+                // the common case for tick/init/swap), classify by HTTP status instead
+                // of showing a raw JSON-parse-exception message.
+                if (retriesLeft > 0) {
                     setTimeout(function () {
                         ajax(action, data, onSuccess, onError, retriesLeft - 1);
                     }, 400);
                     return;
                 }
-                onError(e.message || S.errorNetwork);
-            });
+                onError(result.ok ? S.errorInvalidResponse : classifyHttpError(result.status, result.statusText));
+            })
+            .catch(function (e) { onError((e && e.message) || S.errorNetwork); });
     }
 
     function ajaxFile(action, file, onSuccess, onError) {
@@ -120,9 +154,34 @@
             .catch(function (e) { onError(e.message || S.errorNetwork); });
     }
 
-    function showError(msg) {
+    function showError(msg, suggestions) {
         document.getElementById('deployguard-error-message').textContent = msg;
+        var list = document.getElementById('deployguard-error-suggestions');
+        if (list) {
+            list.innerHTML = '';
+            if (suggestions && suggestions.length) {
+                suggestions.forEach(function (s) {
+                    var li = document.createElement('li');
+                    li.textContent = s;
+                    list.appendChild(li);
+                });
+                list.style.display = '';
+            } else {
+                list.style.display = 'none';
+            }
+        }
         document.getElementById('deployguard-error-banner').style.display = '';
+        scrollToPanelTop();
+    }
+
+    // Only shown for errors that look like a server/gateway problem — a validation
+    // message ("please select a file") doesn't need "try again later" advice. Import
+    // has no per-mode levers to suggest (unlike Selective Deploy's post-type/file
+    // checkboxes) since the package's content is already fixed once exported, so this
+    // is deliberately shorter than export-wizard.js's buildErrorSuggestions().
+    function buildErrorSuggestions(message) {
+        if (!looksLikeServerOrTimeoutError(message)) { return []; }
+        return [S.suggestionContactHost, S.suggestionRetry];
     }
 
     // Quick-access Verbose Logging toggle (see SettingsAdmin::ajaxToggleVerbose())
@@ -153,11 +212,22 @@
         });
     }
 
+    // Switching steps (or revealing the Preview/Done sub-panels within Step 3 — see
+    // poll()) replaces the visible content further up the page than wherever the user
+    // had scrolled to while reviewing options/progress — without resetting scroll, the
+    // newly-shown content can render entirely below the fold, making the page look
+    // blank until the user manually scrolls up. Same fix as export-wizard.js's
+    // scrollToPanelTop().
+    function scrollToPanelTop() {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
     function showStep(n) {
         document.querySelectorAll('.deployguard-step').forEach(function (el) { el.style.display = 'none'; });
         var el = document.getElementById('deployguard-step-' + n);
         if (el) { el.style.display = ''; }
         document.getElementById('deployguard-error-banner').style.display = 'none';
+        scrollToPanelTop();
     }
 
     // ---- Restore-from-package mode (arrived via ?restore= from packages page) ----
@@ -730,6 +800,7 @@
                     renderAmbiguousTermMatches(data.ambiguous_term_matches || []);
                     document.getElementById('deployguard-preview-wrap').style.display = '';
                 }
+                scrollToPanelTop();
             } else if (data.done) {
                 stopPolling();
                 // No longer relevant once the run has finished — nothing left to poll.
@@ -795,6 +866,7 @@
                     updateProgress(100, S.completeLabel);
                 }
                 document.getElementById('deployguard-done-wrap').style.display = '';
+                scrollToPanelTop();
             } else {
                 schedulePoll();
             }
@@ -809,7 +881,18 @@
                 return;
             }
             stopPolling();
-            showError(err);
+            showError(err, buildErrorSuggestions(err));
+            // Best-effort, only once retries are actually exhausted (not on every
+            // transient blip above): the server's own tick() already cleans up on a
+            // caught PHP exception UNLESS a real pending accept/rollback decision
+            // already exists (see ImportManager::tick()'s catch block), but a
+            // network-level failure (a reverse-proxy 502/503/504, or a dropped
+            // connection) never reaches that catch at all. ajax_cancel() is the same
+            // safety-gated cleanup the explicit Cancel button already uses, so it's
+            // safe to fire here too — it won't touch a real pending decision either.
+            if (jobId) {
+                ajax('deployguard_import_cancel', { job_id: jobId }, function () {}, function () {});
+            }
         });
     }
 
