@@ -32,9 +32,15 @@ use DeployGuard\Sql\TableHelper;
  * query (including RENAME TABLE a TO b), so a %i rewrite would be a much larger,
  * higher-stakes change than a lint-compliance pass justifies for code that's
  * already correct. Suppressed file-wide rather than one comment per line, since
- * this reasoning applies uniformly to every query in the class.
+ * this reasoning applies uniformly to every query in the class — also covers
+ * DirectDatabaseQuery/SchemaChange/InterpolatedNotPrepared for the same
+ * reason (RENAME TABLE/DROP TABLE/UPDATE against live tables, no WP_Query
+ * equivalent), and the two @set_time_limit(300) calls before swap()/upsert()
+ * (a multi-table live swap left half-done by a mid-request timeout is far
+ * worse than the discouraged-function lint; already error-suppressed for
+ * hosts where it's disabled).
  */
-// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, Squiz.PHP.DiscouragedFunctions.Discouraged
 class TableSwapper
 {
     const TMP_PREFIX    = 'deployguard_tmp_';

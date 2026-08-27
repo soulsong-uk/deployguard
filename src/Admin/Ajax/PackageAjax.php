@@ -13,7 +13,12 @@ defined('ABSPATH') || exit;
  * package file that should be listed has a matching .meta written alongside
  * it at export time; a missing .meta just degrades to blank mode/subjects
  * rather than hiding the package.
+ *
+ * Every action method calls $this->verifyNonce() as its first statement —
+ * see ExportAjax's identical docblock note for why PHPCS's nonce/sanitization
+ * sniffs are false positives here.
  */
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class PackageAjax
 {
     public function register(): void

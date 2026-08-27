@@ -35,9 +35,13 @@ use DeployGuard\Replace\Replace;
  * identifiers are already correctly quoted via TableHelper::backquote(),
  * which doubles embedded backticks). Suppressed file-wide since this reasoning
  * applies uniformly to every query/write in the class — see also ChunkedWriter,
- * whose docblock documents the same borrowed-from-Duplicator pattern.
+ * whose docblock documents the same borrowed-from-Duplicator pattern. The
+ * same file-wide scope also covers DirectDatabaseQuery/InterpolatedNotPrepared
+ * (chunked SELECTs against arbitrary tables have no WP_Query equivalent) and
+ * the two WP_DEBUG-gated error_log() calls (genuine chunk-write-failure
+ * logging for an export tool, not debug chatter).
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class SqlExporter
 {
     const CHUNK_SIZE = 2000;

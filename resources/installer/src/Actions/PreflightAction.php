@@ -13,8 +13,16 @@ use DeployGuard\Installer\Manifest;
  * raw is_writable(), since WP_Filesystem (which offers no equivalent
  * permission-probe anyway) requires WordPress to already be loaded, which
  * this preflight check runs specifically to determine ahead of the restore.
+ * WordPress nonces don't exist here either — bootstrap.php's dispatch calls
+ * State::verifySecret() (a per-download secret checked with hash_equals())
+ * before routing to this class at all, the standalone-installer equivalent
+ * of a nonce check. $zip_path/db_host/db_user/db_pass/db_name are (string)-
+ * cast $_POST values used only to attempt a real filesystem/DB connection
+ * check (never echoed, never built into a raw query) — the same "cast and
+ * attempt the connection" pattern WordPress core's own wp-admin/
+ * setup-config.php uses for the same purpose.
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class PreflightAction
 {
     public function run(): array

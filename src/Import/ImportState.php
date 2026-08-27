@@ -20,6 +20,7 @@ defined('ABSPATH') || exit;
  * cleanupOrphanedFiles() for tmp dirs remains solely on ExportState, since
  * that one method already checks both option families by ID.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- cleanup() scans wp_options directly by a LIKE pattern on option_name (every deployguard_import_state_* row), same as ExportState::cleanup() — no get_option()-family call covers "every option matching this prefix."
 class ImportState
 {
     const OPTION_PREFIX = 'deployguard_import_state_';

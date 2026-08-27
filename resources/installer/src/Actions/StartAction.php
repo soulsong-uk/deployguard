@@ -14,8 +14,14 @@ use DeployGuard\Installer\State;
  * scratch tmp_dir created here (sys_get_temp_dir()-based, outside any
  * WordPress directory) has to use raw mkdir(), since WP_Filesystem requires
  * WordPress to already be loaded, which this restore may run before at all.
+ * No WordPress nonce exists here either — bootstrap.php's dispatch calls
+ * State::verifySecret() (per-download secret, hash_equals()) before routing
+ * to this class, the standalone-installer equivalent. $_POST values reaching
+ * this class are (string)-cast connection/path parameters used the same way
+ * PreflightAction's are (see its own docblock) — attempted directly against
+ * the filesystem/DB, never echoed or built into a raw query unescaped.
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_mkdir, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class StartAction
 {
     public function run(): array
@@ -92,10 +98,14 @@ class StartAction
             }
         }
         if (!empty($missing_tables)) {
-            throw new \Exception(
-                'This backup package is incomplete — missing SQL for: ' . implode(', ', $missing_tables)
-                . '. Re-export from the source site and try again.'
-            );
+            // esc_html() has no fallback here (see Wizard.php's class-level note:
+            // this whole installer runs before WordPress loads). Not actually an
+            // HTML-injection risk either way: bootstrap.php's catch handler
+            // JSON-encodes getMessage() and assets/wizard.js's showErr() renders
+            // it via .textContent, never innerHTML.
+            $missing_tables_message = 'This backup package is incomplete — missing SQL for: ' . implode(', ', $missing_tables) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                . '. Re-export from the source site and try again.';
+            throw new \Exception($missing_tables_message);
         }
 
         $core_exists = Environment::wpCoreExists();

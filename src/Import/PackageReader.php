@@ -11,6 +11,7 @@ defined('ABSPATH') || exit;
  * heads-up; it does not resolve individual slug/ID conflicts (that happens
  * later, per-row, in SqlImporter/ConflictResolver during the actual import).
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- detectConflicts() counts live rows per post_type directly (a single COUNT(*) per type is cheaper than a WP_Query per type just to read found_posts).
 class PackageReader
 {
     private string $zip_path;

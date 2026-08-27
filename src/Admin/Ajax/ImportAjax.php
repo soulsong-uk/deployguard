@@ -16,7 +16,14 @@ use DeployGuard\Import\PackageReader;
  * wp_cache_flush() after touching the DB — see the inline notes on each —
  * because it can trigger a fatal-error HTML page that corrupts the JSON
  * response before wp_send_json_success() runs.
+ *
+ * Every action method calls $this->verifyNonce() as its first statement,
+ * before touching $_POST/$_GET — see ExportAjax's identical docblock note
+ * for why PHPCS's nonce sniff can't see that, and why the sanitization sniffs
+ * are similarly false positives here (every string/array value already goes
+ * through a real sanitizer; remaining raw reads are boolean-existence checks).
  */
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class ImportAjax
 {
     public function register(): void

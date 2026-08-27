@@ -16,7 +16,13 @@ defined('ABSPATH') || exit;
  * enqueueAssets() matches on the WP-generated admin page $hook string rather
  * than $_GET['page'], so it depends on the exact menu-title/slug wiring in
  * addMenuPages() above (see the note on enqueueAssets() itself).
+ *
+ * One direct, uncached $wpdb query below (finding pages already placed in any
+ * nav menu via a self-joined postmeta lookup, for the Export Wizard's menu/
+ * page-coverage check) — a two-hop postmeta-to-postmeta-to-posts cross-
+ * reference has no WP_Query/get_posts() equivalent.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 class AdminMenu
 {
     public function register(): void
@@ -172,7 +178,6 @@ class AdminMenu
             // Import History and Export Wizard screens (see SettingsAdmin::
             // ajaxToggleVerbose()) to reflect on page load without an extra round trip.
             'verbose_logging' => !empty(((array) get_option('deployguard_export', []))['verbose']),
-            'package_name_defaults' => (array) get_option('deployguard_package_name_defaults', []),
             'domain_root' => (function () {
                 $general  = (array) get_option('deployguard_general', []);
                 $override = trim((string) ($general['domain_root_override'] ?? ''));

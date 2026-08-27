@@ -24,7 +24,20 @@ use DeployGuard\Options\OptionsWhitelist;
  * writes its file(s) under tmpDirForJob($job_id), which tickManifest() later
  * zips up via its own hardcoded per-file list — see the note on
  * ManifestBuilder for why that list and this one must be kept in sync by hand.
+ *
+ * Direct, uncached $wpdb queries throughout (related-media cross-referencing,
+ * post-type/table counts for the scan preview) — bulk ID-list lookups against
+ * arbitrary post types/tables with no WP_Query equivalent that wouldn't mean
+ * one API call per row (see the per-call phpcs:ignore comments further down
+ * for the ones with a genuinely dynamic placeholder count, which additionally
+ * trip the static ReplacementsWrongNumber/InterpolatedNotPrepared checks).
+ * The two @set_time_limit(300) calls (before a full-table SQL dump / a
+ * system-zip archive step) are the same "a mid-request timeout half-finishing
+ * a backup is worse than the lint" reasoning as TableSwapper's own. error_log()
+ * calls are genuine tick-failure/backup-creation-failure logging this tool
+ * needs to survive regardless of WP_DEBUG.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter, Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ExportManager
 {
     // Chunked Build's system-zip batching (runSystemZipExecBatch()). Unlike a

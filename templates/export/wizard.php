@@ -259,7 +259,7 @@ $deployguard_tooltip = function (string $full): string {
                     ?>
                     <p class="description" style="margin:2px 0 8px 24px">
                         <?php echo esc_html($option_groups['theme_settings']['short_description']); ?>
-                        <?php echo $deployguard_tooltip($deployguard_theme_settings_desc); ?>
+                        <?php echo $deployguard_tooltip($deployguard_theme_settings_desc); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $deployguard_tooltip() (defined above) already runs its input through esc_html()/esc_attr() internally before returning ?>
                     </p>
 
                     <label>
@@ -269,7 +269,7 @@ $deployguard_tooltip = function (string $full): string {
                     </label>
                     <p class="description" style="margin:2px 0 8px 24px">
                         <?php echo esc_html($option_groups['plugin_settings']['short_description']); ?>
-                        <?php echo $deployguard_tooltip($option_groups['plugin_settings']['description']); ?>
+                        <?php echo $deployguard_tooltip($option_groups['plugin_settings']['description']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see the first $deployguard_tooltip() call above ?>
                     </p>
                 </div>
 

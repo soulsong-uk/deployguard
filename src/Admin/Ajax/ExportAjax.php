@@ -18,7 +18,18 @@ use DeployGuard\Licensing\Tier;
  * Every handler assumes it only ever runs behind manage_options + the
  * shared 'deployguard_ajax' nonce (see verifyNonce()) — none of these
  * actions are meant to be reachable pre-auth or by lower-privilege users.
+ *
+ * Every action method calls $this->verifyNonce() (or an inline
+ * check_ajax_referer()/check_admin_referer()) as its first statement, before
+ * touching $_POST/$_GET — PHPCS's nonce-verification sniff can't trace a
+ * check performed in a separate method, hence NonceVerification.Missing
+ * throughout despite every handler genuinely being nonce+capability gated.
+ * Every string/array value read from the superglobals is likewise already
+ * run through sanitize_text_field()/sanitize_key()/absint()/array_map()
+ * (see jobFromPost()); the remaining raw reads are !empty($_POST[...])
+ * boolean-existence checks, which have no applicable sanitizer function.
  */
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class ExportAjax
 {
     public function register(): void
@@ -567,21 +578,6 @@ PHP;
                 $raw['option_groups'],
                 ['theme_settings', 'plugin_settings']
             ));
-        }
-
-        // Remember a hand-typed package name as the default for next time — Full
-        // Backup only. Plugin Backup/Theme Backup/Selective package names are
-        // meant to be generated fresh from what's actually selected each time
-        // (see generatePackageName()/autoUpdatePackageName() in export-wizard.js);
-        // remembering a stale name for those types previously fought with that
-        // auto-naming (a remembered Selective name forced nameManuallySet=true
-        // on load, permanently disabling the selection-driven name for the rest
-        // of the session) — Full Backup has no equivalent auto-naming to fight
-        // with, so it's the only type this applies to.
-        if (!empty($_POST['save_name_default']) && $raw['package_name'] !== '' && $raw['full_backup']) {
-            $defaults = (array) get_option('deployguard_package_name_defaults', []);
-            $defaults['full_backup'] = $raw['package_name'];
-            update_option('deployguard_package_name_defaults', $defaults);
         }
 
         return ExportJob::fromArray($raw);

@@ -14,9 +14,12 @@ use DeployGuard\Installer\State;
  * which this code can't assume (Full Backup may run before any WordPress
  * exists on disk at all). Raw unlink()/rmdir() against the destination
  * filesystem — including self-deleting dg-installer/ itself — is the only
- * option.
+ * option. error_log() calls here are genuine cleanup-failure logging (a file/
+ * dir the installer couldn't remove after a restore) — worth surviving
+ * regardless of WP_DEBUG, though moot in practice: WordPress isn't loaded
+ * yet in every case this file can run, so WP_DEBUG may not even be defined.
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+// phpcs:disable WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class CleanupAction
 {
     public function run(): array

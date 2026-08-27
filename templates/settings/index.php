@@ -26,6 +26,12 @@ $deployguard_tabs = [
 if (!empty($deployguard_leftover_items)) {
     $deployguard_tabs['cleanup'] = __('Cleanup', 'deployguard');
 }
+// Read-only tab navigation / "saved" notice display, not a state-changing
+// action — no nonce is needed per WordPress's own security guidance (nonces
+// protect POST-style mutations, not GET page views), hence .Recommended
+// rather than .Missing severity; sanitize_key()/!empty() already cover input
+// handling for these two.
+// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 $active_tab = sanitize_key($_GET['tab'] ?? 'general');
 if (!array_key_exists($active_tab, $deployguard_tabs)) {
     $active_tab = 'general';
@@ -68,6 +74,15 @@ $auto_update_settings = array_merge($auto_update_defaults, (array) get_option('d
 $current_stylesheet         = get_stylesheet();
 $native_auto_update_themes  = (array) get_site_option('auto_update_themes', []);
 $native_auto_update_plugins = (array) get_site_option('auto_update_plugins', []);
+// Read-only: this ONLY reads the filter's current effective value to show the
+// admin whether core auto-updates are actually enabled right now — it never
+// calls add_filter() to register a callback and change WordPress's own
+// update behavior. Flagged anyway since Plugin Check's update-modification
+// check can't distinguish reading a core update filter from mutating it.
+// 'allow_minor_auto_core_updates' is a WordPress CORE hook name (not one this
+// plugin defines), so PrefixAllGlobals.NonPrefixedHooknameFound is also a
+// false positive here — there's nothing to prefix, this isn't a new hook.
+// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
 $core_native_enabled    = (($auto_update_settings['core'] ?? 'default') !== 'none')
                             && (bool) apply_filters('allow_minor_auto_core_updates', true);
 $theme_native_enabled   = in_array($current_stylesheet, $native_auto_update_themes, true);

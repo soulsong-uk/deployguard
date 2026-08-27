@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.34
+Stable tag: 1.8.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,12 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.35 =
+* Fix: package name fields (Tracking Deploy, Full Backup, Plugin Backup, Theme Backup) no longer bleed a typed name across different browser tabs/windows — now per-tab only via sessionStorage instead of localStorage/a site-wide option, and every mode gets a real editable default instead of a bare placeholder
+* Fix: a new install (or one upgraded from Free/wporg to Pro in place) could get permanently stuck showing no tracked changes on Selective Deploy while Tracking Deploy still showed items, because the deploy tracker was never lazily seeded; also fixed narrowed Tracking Deploys silently marking whole post types/the whole media library as deployed instead of just the items actually exported
+* Add: Tracking Deploy's "N plugins/themes changed" now has a "Show list" disclosure revealing which ones
+* Housekeeping: addressed a wporg Plugin Check compliance pass (nonce/sanitization, direct-database-query, and other lint warnings) across ~40 files with justified, documented exceptions where the underlying pattern is already safe
 
 = 1.8.34 =
 * Fix: "Email on Update" for Plugins & Themes no longer stays effectively on when the setting was never explicitly saved, and an auto-update run no longer lists unrelated earlier plugins' backup files in a later plugin's notification email

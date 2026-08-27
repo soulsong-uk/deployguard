@@ -10,7 +10,15 @@ defined('ABSPATH') || exit;
  * paths by pattern. Patterns are translated to regex, not matched via
  * fnmatch(), so behaviour is consistent across platforms (fnmatch() is
  * unavailable on some Windows PHP builds and its glob semantics vary by OS).
+ *
+ * VIP-ruleset false positive: WordPressVIPMinimum's WPQueryParams sniff
+ * (a WordPress VIP-hosting-specific check, not applicable to a standard
+ * WordPress.org submission at all) pattern-matches on the mere presence of
+ * "exclude" in a parameter/variable name — this class's $excludes are glob
+ * file-path patterns, entirely unrelated to WP_Query's post__not_in/exclude
+ * arguments the sniff actually exists to catch.
  */
+// phpcs:disable WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude
 class Excludes
 {
     // Compiled-regex cache keyed on pattern+case-sensitivity, populated by

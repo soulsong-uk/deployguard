@@ -281,14 +281,20 @@ class SelectiveQueryBuilder
         // $clauses contains only static `column` IN (%d,%d,...) placeholder
         // scaffolding built from array_fill()/count(), never user-supplied values;
         // actual data substitution happens via $wpdb->prepare() and $params below.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared
+        // The placeholder COUNT is only known at runtime (depends on how many
+        // post_ids/term_taxonomy_ids were passed in), which is exactly what
+        // trips PreparedSQLPlaceholders.ReplacementsWrongNumber/
+        // PreparedSQL.InterpolatedNotPrepared as static-analysis false
+        // positives — prepare() itself is still given the whole args array
+        // correctly, just built dynamically.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE " . implode(' OR ', $clauses) . "
              LIMIT %d, %d",
             $params
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
     }
 
     /**

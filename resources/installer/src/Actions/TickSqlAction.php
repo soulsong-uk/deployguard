@@ -16,9 +16,13 @@ use DeployGuard\Installer\State;
  * fopen/fclose and executes them via the mysqli connection this installer
  * opened itself. wp_parse_url() isn't available either, so parse_url() is
  * used directly on strings this installer's own code already produced
- * (source_url/dest_url), not raw external input.
+ * (source_url/dest_url), not raw external input. No WordPress nonce exists
+ * here either — bootstrap.php's dispatch calls State::verifyToken() (a
+ * per-session token minted by StartAction) before routing to this class,
+ * the standalone-installer equivalent of a nonce check for an action that
+ * assumes start() already ran.
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir, WordPress.DB.RestrictedFunctions, WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.parse_url_parse_url
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir, WordPress.DB.RestrictedFunctions, WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.parse_url_parse_url, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class TickSqlAction
 {
     public function run(): array

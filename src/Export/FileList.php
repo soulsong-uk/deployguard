@@ -17,7 +17,16 @@ defined('ABSPATH') || exit;
  * resumable listing walk (FileExporter::scanChunk()) writes to this
  * incrementally across many ticks, which a single JSON array can't do
  * without re-reading and re-writing the whole file every time.
+ *
+ * Every method here is genuinely chunked/streaming I/O (see the class docblock
+ * above) — WP_Filesystem's whole-string-only get_contents()/put_contents()
+ * would force buffering a large site's entire file list in memory on every
+ * single call, exactly the memory ceiling this class exists to avoid.
+ * Suppressed file-wide since this reasoning applies uniformly to every
+ * fopen()/fwrite()/fclose() call in the class — same pattern and precedent
+ * (Duplicator's phpDump()) already documented on SqlExporter/ChunkedWriter.
  */
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 class FileList
 {
     private string $path;

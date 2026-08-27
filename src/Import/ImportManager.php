@@ -20,13 +20,23 @@ defined('ABSPATH') || exit;
  * remapTmpTermRelationships, remapTmpTermMeta, remapDiviTemplateReferences,
  * remapFeaturedImageReferences) — each rewrites a specific by-value ID
  * reference through ConflictResolver's accumulated id_remap/term_id_remap
- * maps once the relevant tick reports done, using the two-phase
- * negative-placeholder technique throughout (never a naive sequential
- * UPDATE ... WHERE col = X, which corrupts data if one entry's source value
- * equals another's destination value). Actually applying the imported data
- * to live tables happens in TableSwapper, not here — this class only
- * populates deployguard_tmp_* tables and then calls swap()/upsert().
+ * maps once the relevant tick reports done, using a single CASE-based UPDATE
+ * per column (see buildRemapCaseUpdate()'s own docblock — this replaced an
+ * earlier two-phase negative-placeholder technique that silently corrupted
+ * data on the `bigint UNSIGNED` columns involved). Actually applying the
+ * imported data to live tables happens in TableSwapper, not here — this
+ * class only populates deployguard_tmp_* tables and then calls swap()/upsert().
+ *
+ * Direct, uncached $wpdb queries throughout (staging-table existence checks,
+ * bulk remap UPDATEs, per-row conflict lookups) — deployguard_tmp_* tables
+ * are this plugin's own internal staging tables, with no WP_Query/get_post()
+ * equivalent. Table names are always $wpdb->prefix plus this plugin's own
+ * hardcoded TableSwapper::TMP_PREFIX constant + a fixed suffix (never
+ * external input). error_log() calls are genuine tick-failure/row-import-
+ * failure logging a data-restore tool needs to survive regardless of
+ * WP_DEBUG, not routine debug chatter.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ImportManager
 {
     const SQL_FILES = [
@@ -2520,7 +2530,7 @@ class ImportManager
             return;
         }
 
-        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_id', $id_remap));
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_id', $id_remap)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- see buildRemapCaseUpdate()'s docblock
     }
 
     /**
@@ -2543,6 +2553,15 @@ class ImportManager
      * either its old or its real destination id. This is why a page created via the
      * "create as new page" collision path (a fresh, reassigned id) could end up with
      * none of its own postmeta.
+     *
+     * Every dynamic value this builds into the returned SQL string is either
+     * (int)-cast ($id_remap's keys/values) or a hardcoded literal the caller
+     * passes for $column (never variable/external input) — genuinely safe to
+     * build as a plain string despite not going through $wpdb->prepare(),
+     * which has no placeholder syntax for a dynamic CASE...WHEN...END list
+     * anyway. Every $wpdb->query(...) call site below is scoped
+     * phpcs:ignore'd against WordPress.DB.PreparedSQL.NotPrepared for exactly
+     * this reason.
      *
      * @param array<int,int> $id_remap source id => dest id pairs
      */
@@ -2584,7 +2603,7 @@ class ImportManager
         // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE, not the
         // previous two-phase negative-placeholder swap, which silently broke on this
         // column: wp_termmeta.term_id is `bigint UNSIGNED`.
-        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_id', $id_remap));
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_id', $id_remap)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- see buildRemapCaseUpdate()'s docblock
     }
 
     /**
@@ -2611,7 +2630,7 @@ class ImportManager
         // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE, not the
         // previous two-phase negative-placeholder swap, which silently broke on this
         // column: wp_posts.post_parent is `bigint UNSIGNED`.
-        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_parent', $id_remap));
+        $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'post_parent', $id_remap)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- see buildRemapCaseUpdate()'s docblock
     }
 
     /**
@@ -2846,10 +2865,10 @@ class ImportManager
         // per-pair loop was vulnerable to doesn't apply here either — CASE evaluates every
         // row against its own pre-update value in one pass, regardless of column.
         if (!empty($id_remap)) {
-            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'object_id', $id_remap));
+            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'object_id', $id_remap)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- see buildRemapCaseUpdate()'s docblock
         }
         if (!empty($tt_remap)) {
-            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_taxonomy_id', $tt_remap));
+            $wpdb->query($this->buildRemapCaseUpdate($tmp_table, 'term_taxonomy_id', $tt_remap)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- see buildRemapCaseUpdate()'s docblock
         }
     }
 

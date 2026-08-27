@@ -28,7 +28,12 @@ defined('ABSPATH') || exit;
  * (see delete()'s docblock for the incident that happens when it's violated).
  * Adding a new call site that reaches around Fs:: reopens that exact bug.
  * See tests/fs-symlink-safety-test.php for the standing regression test.
+ *
+ * The one error_log() call (rrmdir() skipping a symlink instead of following
+ * it) is a deliberate trace of exactly that safety mechanism firing for
+ * real — see the 1.7.2 incident note above — not debug chatter.
  */
+// phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class Fs
 {
     private static ?\WP_Filesystem_Base $instance = null;

@@ -817,6 +817,11 @@
             ajax('deployguard_undo_deploy_tracking', {}, function (data) {
                 deployguard.deploy_changes = data.changes;
                 renderChangesBanner();
+                // Both surfaces read the same deploy_changes object (see the
+                // top of this section) — without also re-rendering the
+                // Tracking Deploy panel here, an undo left it desynced from
+                // the banner until a full page reload.
+                renderTrackingDeployPanel();
             }, function (err) {
                 window.alert(S.undoTrackingFailedError + ' ' + err);
             });
@@ -1024,32 +1029,13 @@
 
     renderChangesBanner();
 
-    // Static "my-site-changes" in the markup is just a fallback for the rare
-    // case deployguard.domain_root isn't populated — normally replaced here
-    // with the real site root, matching how a left-empty field is actually
-    // named server-side (tickDone() falls back to domainRoot() + 'content'
-    // when package_name is blank, not this placeholder string itself).
-    var trackingNameEl = document.getElementById('deployguard-package-name-tracking');
-    if (trackingNameEl) {
-        var trackingDomainRoot  = (window.deployguard && deployguard.domain_root) || 'site';
-        var trackingDefaultName = trackingDomainRoot + '-tracked';
-        // Kept as a fallback hint only — the field's actual value is always populated
-        // below, so this is only ever seen if something clears .value out from under us.
-        trackingNameEl.placeholder = trackingDefaultName;
-
-        // The default should be a real, editable value the user can see and tweak —
-        // not just greyed-out placeholder text — and whatever's typed here (including
-        // sticking with the default) is remembered across page loads, same idea as
-        // Full Backup's own settings persistence (LS_KEY_FULL below), so a preferred
-        // name doesn't need retyping on every tracked deploy.
-        var LS_KEY_TRACKING_NAME = 'deployguard_tracking_package_name';
-        var savedTrackingName = null;
-        try { savedTrackingName = localStorage.getItem(LS_KEY_TRACKING_NAME); } catch (e) {}
-        trackingNameEl.value = savedTrackingName || trackingDefaultName;
-        trackingNameEl.addEventListener('input', function () {
-            try { localStorage.setItem(LS_KEY_TRACKING_NAME, trackingNameEl.value.trim()); } catch (e) {}
-        });
-    }
+    // Package-name defaults for every mode whose name is a single computed
+    // value (not Selective's selection-derived one — see generatePackageName()/
+    // nameManuallySet further down, which stay as-is) are wired via the shared
+    // wirePackageNameField() helper — see its own docblock for why sessionStorage,
+    // not localStorage, is what makes these correctly "sandboxed to tabs".
+    var deployguardDomainRoot = (window.deployguard && deployguard.domain_root) || 'site';
+    wirePackageNameField('deployguard-package-name-tracking', 'deployguard_pkgname_tracking', deployguardDomainRoot + '-tracked');
 
     // ── Tracking Deploy — single-screen panel driven entirely by deploy_changes ──
     // Null-checked throughout: the panel doesn't exist at all on Free/wporg.
@@ -1101,6 +1087,28 @@
             + '</span>';
     }
 
+    /**
+     * A native <details>/<summary> disclosure listing which plugins/themes
+     * a "N plugins changed"/"N themes changed" count actually refers to —
+     * needs no custom JS toggle logic or open/closed state tracking, and is
+     * keyboard-accessible by default. $names is the slug=>display-Name map
+     * DeployTracker::computeChanges() adds alongside 'plugins'/'themes'
+     * specifically for this (see its own docblock note on why 'plugins'/
+     * 'themes' themselves stay plain slug arrays) — falls back to the bare
+     * slug if a name is somehow missing.
+     */
+    function renderRevealableSlugList(slugs, names) {
+        if (!slugs || !slugs.length) { return ''; }
+        names = names || {};
+        var items = slugs.map(function (slug) {
+            return '<li>' + escHtml(names[slug] || slug) + '</li>';
+        }).join('');
+        return '<details style="display:inline-block;margin-left:8px;vertical-align:top">'
+            + '<summary style="cursor:pointer;color:#787c82;font-size:12px">' + escHtml(S.showChangedListLabel) + '</summary>'
+            + '<ul style="margin:4px 0 8px 18px">' + items + '</ul>'
+            + '</details>';
+    }
+
     function renderTrackingDeployItems(changes) {
         var target = document.getElementById('deployguard-tracking-items');
         if (!target) { return; }
@@ -1146,17 +1154,23 @@
         }
 
         if (changes.plugins && changes.plugins.length) {
-            html += '<label style="display:block;margin-bottom:8px">'
+            html += '<div style="margin-bottom:8px">'
+                + '<label>'
                 + '<input type="checkbox" class="deployguard-tracking-plugins" checked /> '
                 + escHtml(S.changesPluginsLabel(changes.plugins.length))
-                + '</label>';
+                + '</label>'
+                + renderRevealableSlugList(changes.plugins, changes.plugin_names)
+                + '</div>';
         }
 
         if (changes.themes && changes.themes.length) {
-            html += '<label style="display:block;margin-bottom:8px">'
+            html += '<div style="margin-bottom:8px">'
+                + '<label>'
                 + '<input type="checkbox" class="deployguard-tracking-themes" checked /> '
                 + escHtml(S.changesThemesLabel(changes.themes.length))
-                + '</label>';
+                + '</label>'
+                + renderRevealableSlugList(changes.themes, changes.theme_names)
+                + '</div>';
         }
 
         var groupsInfoForSettings = (window.deployguard && deployguard.option_groups_info) || {};
@@ -1369,6 +1383,10 @@
         } else if (!this.checked && hasSuffix) {
             nameInput.value = nameInput.value.replace(/-db$/, '');
         }
+        // Setting .value programmatically doesn't fire 'input' on its own —
+        // dispatch it so wirePackageNameField()'s own listener persists this
+        // change to sessionStorage the same way a hand-typed edit would.
+        nameInput.dispatchEvent(new Event('input'));
 
         saveFullBackupSettings();
     });
@@ -1453,18 +1471,44 @@
         el.addEventListener('change', autoUpdatePackageName);
     });
 
-    // ── Remembered package name (Full Backup only) ─────────────────────
-    // Pre-fill Full Backup's package-name field with whatever was last saved
-    // (see ExportAjax::jobFromPost()'s save_name_default handling). Plugin
-    // Backup/Theme Backup/Selective package names are always generated fresh
-    // from the current selection instead — a remembered Selective value used
-    // to also force nameManuallySet=true on load, which permanently disabled
-    // the selection-driven auto-name (generatePackageName()) for the rest of
-    // the session on any site that had ever completed one Selective export.
-    (function () {
-        var defaults = (window.deployguard && deployguard.package_name_defaults) || {};
-        if (defaults.full_backup) { document.getElementById('deployguard-package-name-full').value = defaults.full_backup; }
-    }());
+    /**
+     * Populates a package-name field with a real, editable default (never a
+     * bare placeholder the user has to type into from scratch) and remembers
+     * whatever's typed for the DURATION OF THIS TAB ONLY, via sessionStorage.
+     *
+     * Previously Tracking used localStorage and Full Backup used BOTH
+     * localStorage (LS_KEY_FULL) and a site-wide server option
+     * (deployguard_package_name_defaults, saved via ExportAjax::jobFromPost()'s
+     * old save_name_default flag) — both are shared across every browser tab/
+     * window of the same origin (localStorage) or literally every admin on the
+     * whole site (the server option), so a name typed while running one export
+     * in one tab would "bleed" into a completely different tab or a different
+     * admin's session the next time that field loaded. sessionStorage is
+     * scoped per-tab by the browser itself — a new tab always starts fresh —
+     * which is what actually fixes that, while still letting a reload or
+     * back-navigation within the SAME tab keep what was typed.
+     *
+     * Selective Deploy's own #deployguard-package-name field is NOT wired
+     * through this — its name is derived fresh from the current selection via
+     * generatePackageName()/autoUpdatePackageName() every time, not persisted
+     * anywhere, so it was never exposed to this bleed in the first place.
+     */
+    function wirePackageNameField(inputId, storageKey, defaultName) {
+        var input = document.getElementById(inputId);
+        if (!input) { return; }
+
+        var saved = null;
+        try { saved = sessionStorage.getItem(storageKey); } catch (e) {}
+        input.value = saved || defaultName;
+
+        input.addEventListener('input', function () {
+            try { sessionStorage.setItem(storageKey, input.value.trim()); } catch (e) {}
+        });
+    }
+
+    wirePackageNameField('deployguard-package-name-full', 'deployguard_pkgname_full', 'dg-' + deployguardDomainRoot + '-full-backup');
+    wirePackageNameField('deployguard-package-name-plugin', 'deployguard_pkgname_plugin', 'dg-' + deployguardDomainRoot + '-plugin-backup');
+    wirePackageNameField('deployguard-package-name-theme', 'deployguard_pkgname_theme', 'dg-' + deployguardDomainRoot + '-theme-backup');
 
     // ── Ext-filter helpers ────────────────────────────────────────────
 
@@ -1722,6 +1766,10 @@
         return all.filter(function (v, i) { return all.indexOf(v) === i; });
     }
 
+    // package_name is deliberately NOT part of this blob — see
+    // wirePackageNameField() below for why every mode's package name now has
+    // its own per-tab-only (sessionStorage) handling instead of sharing
+    // durable, cross-tab localStorage with these genuinely-durable prefs.
     function saveFullBackupSettings() {
         var manual = Array.from(document.querySelectorAll('.deployguard-exclude-folder'))
             .map(function (el) { return el.value.trim().replace(/^\/+|\/+$/g, ''); })
@@ -1731,8 +1779,7 @@
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
             chunked_build:   document.getElementById('deployguard-chunked-build').checked,
-            database_only:   document.getElementById('deployguard-database-only').checked,
-            package_name:    document.getElementById('deployguard-package-name-full').value.trim()
+            database_only:   document.getElementById('deployguard-database-only').checked
         };
         try { localStorage.setItem(LS_KEY_FULL, JSON.stringify(s)); } catch (e) {}
     }
@@ -1753,9 +1800,6 @@
         if (s.database_only) {
             document.getElementById('deployguard-database-only').checked = true;
         }
-        if (s.package_name) {
-            document.getElementById('deployguard-package-name-full').value = s.package_name;
-        }
         applyDatabaseOnlyVisibility();
     }
 
@@ -1768,7 +1812,6 @@
     document.getElementById('deployguard-chunked-build').addEventListener('change', function () {
         saveFullBackupSettings();
     });
-    document.getElementById('deployguard-package-name-full').addEventListener('input', saveFullBackupSettings);
 
     loadFullBackupSettings();
 
@@ -1806,7 +1849,6 @@
                 chunked_build:      document.getElementById('deployguard-chunked-build').checked ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
-                save_name_default:  '1',
                 exclude_extensions: exts,
                 exclude_folders:    gatherExcludeFolders()
             };

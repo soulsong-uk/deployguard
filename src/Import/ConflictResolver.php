@@ -39,7 +39,18 @@ defined('ABSPATH') || exit;
  * once per import job and reused across every SqlImporter tick for that
  * job — a fresh instance per request would repeat the same full-table
  * scans on every AJAX call.
+ *
+ * Those full-table scans (live post/term/term_taxonomy ID and slug lists,
+ * for slug-collision detection during resolution) are direct $wpdb queries —
+ * exactly the memoize-once-per-job design just described exists specifically
+ * because they're expensive, so per-call caching wouldn't help and a
+ * WP_Query per row would be far more expensive still. Two error_log() calls
+ * (pending-ID-capture abandonment) are genuine failure/invariant-violation
+ * logging for a data-import tool — needs to survive regardless of WP_DEBUG
+ * so a real corrupted-import symptom is diagnosable in production, not
+ * routine debug chatter.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ConflictResolver
 {
     private string $strategy;

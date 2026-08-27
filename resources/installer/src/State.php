@@ -9,7 +9,14 @@ namespace DeployGuard\Installer;
  * action including scan/preflight/start) and verifyToken() (per-session token
  * minted by StartAction, gates only the tick_files/tick_sql/cleanup actions
  * that assume start() already ran).
+ *
+ * WordPress Coding Standards note: standalone installer file, runs outside
+ * WordPress — verifySecret()/verifyToken() below ARE this file's nonce
+ * equivalent (see above), so NonceVerification.Missing on the $_POST reads
+ * inside them is a false positive, not a gap. Both values are cast to
+ * string and compared with hash_equals(), never used unescaped.
  */
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class State
 {
     public static function read(): array

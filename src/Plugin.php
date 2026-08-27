@@ -51,6 +51,14 @@ class Plugin
 
     public function boot(): void
     {
+        // WordPress 4.6+ auto-loads translations for a wporg-hosted plugin
+        // whose text domain matches its slug, making this call genuinely
+        // unnecessary on THAT one distribution channel — but this plugin also
+        // ships as pro/free builds distributed directly from GitHub (see this
+        // project's own CLAUDE.md), which get no such auto-loading and need
+        // this explicit call for translations to work at all. Keeping it is
+        // correct for a multi-channel-distributed plugin, not an oversight.
+        // phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound
         load_plugin_textdomain('deployguard', false, dirname(plugin_basename(DEPLOYGUARD_PLUGIN_FILE)) . '/languages');
 
         // Runs in all contexts (admin, cron, REST) — upgrader hooks fire in cron for auto-updates.

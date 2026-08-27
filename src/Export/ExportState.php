@@ -9,7 +9,14 @@ defined('ABSPATH') || exit;
 /**
  * Persists export job state between AJAX ticks.
  * Adapted from WPMDB MigrationState (deliciousbrains/wp-migrate-db).
+ *
+ * cleanup()/cleanupOrphanedFiles() below query wp_options directly by a
+ * LIKE pattern on option_name (finding every deployguard_export_state_*
+ * row to expire) — there's no get_option()-family call for "every option
+ * matching this prefix," and no caching layer makes sense for a maintenance
+ * sweep that runs once an hour via cron.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 class ExportState
 {
     const OPTION_PREFIX  = 'deployguard_export_state_';

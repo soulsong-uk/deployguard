@@ -17,9 +17,10 @@ use DeployGuard\Installer\State;
  * against the destination filesystem is the only way this can work. The
  * exception message thrown here (ExceptionNotEscaped) is never echoed as raw
  * HTML — bootstrap.php's AJAX dispatcher only ever surfaces it through
- * json_encode().
+ * json_encode(). The one error_log() call (refusing to wipe through a
+ * wp-content symlink) is a genuine safety-refusal log, not debug chatter.
  */
-// phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped, WordPress.WP.AlternativeFunctions
+// phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped, WordPress.WP.AlternativeFunctions, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class TickFilesAction
 {
     public function run(): array

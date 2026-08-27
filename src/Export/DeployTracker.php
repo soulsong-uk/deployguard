@@ -21,7 +21,15 @@ defined('ABSPATH') || exit;
  * 'previous' holds exactly one prior snapshot of 'current', giving a single
  * level of undo for an export that was built but never actually reached its
  * destination.
+ *
+ * Direct, uncached $wpdb queries throughout (post-modified-time diffs across
+ * every exportable post type, option-value hashing, widget-shell detection)
+ * — bulk cross-post-type/cross-option scans with no WP_Query/get_option()
+ * equivalent that wouldn't mean one API call per row. Table names are always
+ * $wpdb's own properties (never user input, passed via %i where dynamic);
+ * every value goes through $wpdb->prepare().
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 class DeployTracker
 {
     private const OPTION_KEY = 'deployguard_deploy_tracker';
@@ -56,6 +64,36 @@ class DeployTracker
     private function getCurrent(): array
     {
         return $this->getStored()['current'] ?? [];
+    }
+
+    /**
+     * Seeds the baseline the first time it's actually read, if activation
+     * never got the chance to. Plugin::activate()'s seeding is one-shot and
+     * Pro-gated (Tier::isPro() must be true AT THE MOMENT OF ACTIVATION), so
+     * it's missed whenever the plugin was first activated as Free/wporg and
+     * later upgraded to Pro in place — a plugin UPDATE never re-fires
+     * register_activation_hook — and will be missed by every Pro install
+     * once Tier::isPro() becomes license-dependent (planned per its own
+     * docblock) rather than a build-time constant. Without this, the tracker
+     * sits permanently at has_tracker=false: computeChanges() diffs every
+     * category against timestamp 0 (reporting the ENTIRE site as changed),
+     * while the Selective changes banner and the Tracking Deploy panel both
+     * treat has_tracker=false as "first run" and refuse to render the
+     * change list or the "Select these" button at all — so a real install
+     * can look like Tracking Deploy has changes to export while Selective
+     * Deploy shows nothing, indefinitely, until someone happens to find and
+     * click "Reset Current Export Baseline" by hand.
+     *
+     * Idempotent and cheap once seeded: resetAll() always writes at least
+     * the media/menu keys (see its own body), so an empty 'current' means
+     * the baseline was genuinely never written, never that it was written
+     * and legitimately came back empty.
+     */
+    private function ensureSeeded(): void
+    {
+        if (empty($this->getCurrent())) {
+            $this->resetAll();
+        }
     }
 
     public function hasPrevious(): bool
@@ -116,6 +154,8 @@ class DeployTracker
             return ['enabled' => false];
         }
 
+        $this->ensureSeeded();
+
         global $wpdb;
         $current = $this->getCurrent();
 
@@ -131,8 +171,9 @@ class DeployTracker
         $tracked_types = [];
         foreach ($this->exportablePostTypes() as $type => $label) {
             $tracked_types[$type] = true;
-            $since = (int) ($current['content'][$type]['timestamp'] ?? 0);
-            $entry = $this->queryChangedPostsForType($type, $label, $since);
+            $since        = (int) ($current['content'][$type]['timestamp'] ?? 0);
+            $deployed_ids = $current['content'][$type]['ids'] ?? [];
+            $entry = $this->queryChangedPostsForType($type, $label, $since, $deployed_ids);
             if ($entry !== null) {
                 $content[] = $entry;
             }
@@ -153,8 +194,9 @@ class DeployTracker
                 $tracked_types[$type] = true;
                 $type_obj = get_post_type_object($type);
                 $label = ($type_obj && !empty($type_obj->label)) ? $type_obj->label : $type;
-                $since = (int) ($current['content'][$type]['timestamp'] ?? 0);
-                $entry = $this->queryChangedPostsForType($type, $label, $since);
+                $since        = (int) ($current['content'][$type]['timestamp'] ?? 0);
+                $deployed_ids = $current['content'][$type]['ids'] ?? [];
+                $entry = $this->queryChangedPostsForType($type, $label, $since, $deployed_ids);
                 if ($entry !== null) {
                     $content[] = $entry;
                 }
@@ -207,6 +249,16 @@ class DeployTracker
         $plugins_changed = $this->diffVersionMap($this->currentPluginVersions(), $current['plugins'] ?? []);
         $themes_changed  = $this->diffVersionMap($this->currentThemeVersions(), $current['themes'] ?? []);
 
+        // Purely additive display data for the client's revealable "which
+        // plugins/themes changed" list (Tracking Deploy panel) — deliberately
+        // NOT folded into 'plugins'/'themes' themselves, which stay flat slug
+        // arrays because export-wizard.js sends them straight through as
+        // plugin_slugs/theme_slugs (gatherTrackingJob()) for the actual
+        // narrowed file bundling; changing that shape would break the real
+        // export, not just the display.
+        $plugin_names = $this->currentPluginNames();
+        $theme_names  = $this->currentThemeNames();
+
         return [
             'enabled'      => true,
             'has_tracker'  => !empty($current),
@@ -216,7 +268,9 @@ class DeployTracker
             'menu_changed' => $menu_changed,
             'settings'     => $settings_changed,
             'plugins'      => $plugins_changed,
+            'plugin_names' => array_intersect_key($plugin_names, array_flip($plugins_changed)),
             'themes'       => $themes_changed,
+            'theme_names'  => array_intersect_key($theme_names, array_flip($themes_changed)),
         ];
     }
 
@@ -238,6 +292,26 @@ class DeployTracker
             $versions[$slug] = (string) $theme->get('Version');
         }
         return $versions;
+    }
+
+    /** @return array<string,string> plugin directory slug => display Name */
+    private function currentPluginNames(): array
+    {
+        $names = [];
+        foreach (PluginDirs::all() as $slug => $info) {
+            $names[$slug] = $info['name'];
+        }
+        return $names;
+    }
+
+    /** @return array<string,string> theme stylesheet slug => display Name */
+    private function currentThemeNames(): array
+    {
+        $names = [];
+        foreach (wp_get_themes() as $slug => $theme) {
+            $names[$slug] = (string) $theme->get('Name');
+        }
+        return $names;
     }
 
     /**
@@ -276,7 +350,34 @@ class DeployTracker
 
         $now = time();
 
+        // Mirrors the options narrowing below (and the per-slug plugin/theme
+        // narrowing further down): a job narrowed to specific IDs — which is
+        // EVERY Tracking Deploy and every "Select these" auto-fill (see
+        // gatherTrackingJob()/applyChangesSelection() in export-wizard.js) —
+        // must not mark the whole post type deployed, or the rows left
+        // behind would silently stop showing as changed on the next check.
+        // Confirmed: deploying 2 of 5 changed pages previously baselined all
+        // 5, making the other 3 vanish from both the Tracking panel and the
+        // Selective changes banner.
+        $narrowed_ids = $job->narrow_post_ids;
+        if (!empty($job->page_ids)) {
+            $narrowed_ids['page'] = $job->page_ids;
+        }
+
         foreach ($job->post_types as $type) {
+            if (!empty($narrowed_ids[$type])) {
+                // Only the exported IDs move forward; the type's own
+                // timestamp (if any) stays put, so any row NOT in this map
+                // keeps showing as changed via queryChangedPostsForType()'s
+                // per-ID override check.
+                $current['content'][$type]['ids'] = array_replace(
+                    $current['content'][$type]['ids'] ?? [],
+                    array_fill_keys(array_map('intval', $narrowed_ids[$type]), $now)
+                );
+                continue;
+            }
+            // Un-narrowed job: the whole type advances, and any stale per-ID
+            // overrides from an earlier narrowed export are now redundant.
             $current['content'][$type] = ['timestamp' => $now];
         }
 
@@ -295,7 +396,15 @@ class DeployTracker
             }
         }
 
-        if ($job->include_media) {
+        // 'related' mode only exports attachments referenced by the exported
+        // posts (every Tracking Deploy hardcodes this — see gatherTrackingJob()
+        // in export-wizard.js), so it must not advance the WHOLE library's
+        // baseline — unrelated new uploads it skipped are still genuinely
+        // undeployed. Conservative on purpose: this can only over-report (an
+        // already-deployed related attachment keeps counting toward
+        // media_count) rather than under-report, since media has no per-ID
+        // baseline the way content/options/plugins/themes do.
+        if ($job->include_media && $job->media_mode !== 'related') {
             $current['media'] = ['timestamp' => $now];
         }
 
@@ -318,10 +427,11 @@ class DeployTracker
             // left this site. Mirrors the per-slug narrowing Themes already
             // does a few lines below for the same reason.
             $narrowed_names = !empty($job->options_keys) ? array_flip($job->options_keys) : null;
+            $groups_def     = OptionsWhitelist::getGroups();
 
             foreach ($job->option_groups as $slug) {
-                if (!in_array($slug, self::SETTINGS_GROUPS, true)) {
-                    continue;
+                if (!in_array($slug, self::SETTINGS_GROUPS, true) || !isset($groups_def[$slug])) {
+                    continue; // same existence guard computeChanges() applies — e.g. 'divi'/'wordpress_settings' only exist when relevant/Pro
                 }
                 $names = $exporter->getGroupedOptionNames([$slug])[$slug] ?? [];
                 if ($slug === 'widgets_menus') {
@@ -502,18 +612,39 @@ class DeployTracker
      * main loop and autoBundledPostTypes()'s hidden-type loop below, so both
      * stay in sync (same status filter, same UTC-safe comparison, same
      * MAX_ITEMS_PER_TYPE cap).
+     *
+     * @param array<int,int> $deployed_ids post ID => the timestamp it was
+     *        last specifically included in (via a narrowed export — see
+     *        updateAfterExport()'s $narrowed_ids handling). A row whose ID
+     *        has an entry here is additionally required to have been
+     *        modified AFTER that timestamp, not just after $since — $since
+     *        alone is the type-wide floor and stays 0 (or old) for any post
+     *        that's never been individually deployed.
      */
-    private function queryChangedPostsForType(string $type, string $label, int $since): ?array
+    private function queryChangedPostsForType(string $type, string $label, int $since, array $deployed_ids = []): ?array
     {
         global $wpdb;
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID, post_title FROM %i
+            "SELECT ID, post_title, post_modified_gmt FROM %i
              WHERE post_type = %s AND post_status NOT IN ('trash','auto-draft')
              AND post_modified_gmt > %s",
             $wpdb->posts,
             $type,
             gmdate('Y-m-d H:i:s', $since)
         ), ARRAY_A);
+
+        if (!empty($rows) && !empty($deployed_ids)) {
+            // Same literal-string comparison convention as the query above
+            // (see this method's own UTC-safety note above computeChanges()'s
+            // main loop) — never strtotime()/FROM_UNIXTIME() here either.
+            $rows = array_values(array_filter($rows, static function (array $r) use ($deployed_ids): bool {
+                $id = (int) $r['ID'];
+                if (!isset($deployed_ids[$id])) {
+                    return true;
+                }
+                return $r['post_modified_gmt'] > gmdate('Y-m-d H:i:s', $deployed_ids[$id]);
+            }));
+        }
 
         if (empty($rows)) {
             return null;

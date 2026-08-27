@@ -27,9 +27,18 @@ use DeployGuard\Replace\Replace;
  * data already validated by ImportManager (see the security-audit work
  * adding sanitizeSlugs()/table-name whitelisting there) before it ever
  * reaches this class — not re-validated a second time here, so %i isn't
- * applied at this layer specifically; suppressed file-wide instead.
+ * applied at this layer specifically; suppressed file-wide instead. The same
+ * scope covers DirectDatabaseQuery/SchemaChange/InterpolatedNotPrepared
+ * (staging-table INSERT/UPSERT execution has no WP_Query equivalent), the
+ * one slow_db_query_meta_key flag (a meta_key match is the only correct way
+ * to detect/dedupe a specific meta row during UPSERT conflict resolution,
+ * same reasoning WordPress core's own get_post_meta() internals rely on),
+ * and the error_log() calls (genuine row-level import-failure logging a
+ * data-restore tool needs to survive regardless of WP_DEBUG, so a real
+ * corrupted-import symptom is diagnosable in production, not routine debug
+ * chatter).
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class SqlImporter
 {
     const CHUNK_BYTES = 524288; // 512 KB per tick

@@ -13,8 +13,15 @@
  */
 defined('WP_UNINSTALL_PLUGIN') || exit;
 
+// Runs once, in complete isolation (WordPress core's own uninstall.php
+// inclusion mechanism — no other plugin/theme code shares this request), so
+// the DELETE FROM/DROP TABLE queries below have no WP_Query/dbDelta()
+// equivalent and no realistic global-scope collision risk to guard against
+// with a plugin-specific variable prefix.
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
 // Remove plugin options
-$option_prefixes = [
+$deployguard_option_prefixes = [
     'deployguard_export_state_',
     'deployguard_import_state_',
     'deployguard_last_backup_timestamp',
@@ -24,14 +31,20 @@ $option_prefixes = [
     'deployguard_customcss_pre_import',
     'deployguard_import_history',
     'deployguard_restore_active_at',
+    // Without these, an uninstall-then-reinstall found the tracker option
+    // still present and skipped Plugin::activate()'s one-shot seeding (see
+    // DeployTracker::ensureSeeded()'s docblock) — silently inheriting the
+    // PREVIOUS install's baseline instead of genuinely starting fresh.
+    'deployguard_deploy_tracker',
+    'deployguard_deploy_tracking',
 ];
 
 global $wpdb;
-foreach ($option_prefixes as $prefix) {
+foreach ($deployguard_option_prefixes as $deployguard_prefix) {
     $wpdb->query(
         $wpdb->prepare(
             "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
-            $wpdb->esc_like($prefix) . '%'
+            $wpdb->esc_like($deployguard_prefix) . '%'
         )
     );
 }
@@ -40,11 +53,11 @@ foreach ($option_prefixes as $prefix) {
 // the accept/rollback/expiry lifecycle drops them as it resolves each import —
 // but uninstall is the last chance to avoid leaving permanent DB debris behind
 // if that cleanup never ran (e.g. a pending import at the moment of uninstall).
-foreach (['deployguard_bak_', 'deployguard_tmp_'] as $table_prefix) {
-    $like  = $wpdb->esc_like($wpdb->prefix . $table_prefix) . '%';
-    $found = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $like));
-    foreach ($found as $table) {
-        $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
+foreach (['deployguard_bak_', 'deployguard_tmp_'] as $deployguard_table_prefix) {
+    $deployguard_like  = $wpdb->esc_like($wpdb->prefix . $deployguard_table_prefix) . '%';
+    $deployguard_found = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $deployguard_like));
+    foreach ($deployguard_found as $deployguard_table) {
+        $wpdb->query("DROP TABLE IF EXISTS `{$deployguard_table}`");
     }
 }
 
@@ -93,8 +106,8 @@ function deployguard_uninstall_rrmdir(string $dir): void
 // CLAUDE.md), which is what this uses.
 $deployguard_uninstall_settings = get_option('deployguard_uninstall', []);
 if (!empty($deployguard_uninstall_settings['remove_all_data'])) {
-    foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp'] as $dir) {
-        deployguard_uninstall_rrmdir(WP_CONTENT_DIR . '/' . $dir);
+    foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp'] as $deployguard_dir) {
+        deployguard_uninstall_rrmdir(WP_CONTENT_DIR . '/' . $deployguard_dir);
     }
 }
 
@@ -102,8 +115,8 @@ if (!empty($deployguard_uninstall_settings['remove_all_data'])) {
 // wp-content/mu-plugins/ — it's inert once DeployGuard itself is gone, but
 // there's no reason to leave a stray file with this plugin's name in it
 // behind after an uninstall.
-$mu_plugin_bypass = WPMU_PLUGIN_DIR . '/deployguard-maintenance-bypass.php';
-if (file_exists($mu_plugin_bypass)) {
-    unlink($mu_plugin_bypass);
+$deployguard_mu_plugin_bypass = WPMU_PLUGIN_DIR . '/deployguard-maintenance-bypass.php';
+if (file_exists($deployguard_mu_plugin_bypass)) {
+    unlink($deployguard_mu_plugin_bypass);
 }
 // phpcs:enable WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir

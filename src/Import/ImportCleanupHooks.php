@@ -22,7 +22,16 @@ use DeployGuard\Export\ExportState;
  * Also runs AutoBackupRetention::sweep(), which deletes automatic backup
  * packages older than the admin-configured retention period (disabled/no-op
  * by default) — never touches manual backups or regular exports.
+ *
+ * Direct SHOW TABLES/DROP TABLE queries throughout — sweeping orphaned
+ * deployguard_bak_ / deployguard_tmp_ staging tables is inherently schema-
+ * level maintenance with no WP_Query/dbDelta() equivalent. Table names come
+ * from $wpdb->prefix plus this plugin's own hardcoded TableSwapper::
+ * TMP_PREFIX/BACKUP_PREFIX constants (never external input) or, for the
+ * DROP itself, straight from a prior SHOW TABLES LIKE result — i.e. a name
+ * MySQL itself just reported as an existing table, not attacker-influenced.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 class ImportCleanupHooks
 {
     const CRON_HOOK      = 'deployguard_import_cleanup';

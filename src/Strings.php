@@ -163,6 +163,12 @@ class Strings
 
     public static function get(string $key): string
     {
+        // __()'s first argument is necessarily dynamic here: this accessor's
+        // whole purpose (see class docblock) is one central lookup table of
+        // literal English strings, each already a real string literal a few
+        // lines above in self::ALL, not a translator-hostile runtime-built
+        // string.
+        // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText
         return __(self::ALL[$key] ?? $key, 'deployguard');
     }
 }

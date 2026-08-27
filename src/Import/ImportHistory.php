@@ -16,7 +16,11 @@ defined('ABSPATH') || exit;
  * started calling record() directly for those, passing the real package type
  * ('plugin_backup'/'theme_backup'/'core_backup', matching the vocabulary
  * ExportManager/PackageAjax already use) as $mode instead.
+ *
+ * The single error_log() call (resolve() failing to find an entry) is
+ * WP_DEBUG-gated diagnostic logging, not something left in by accident.
  */
+// phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ImportHistory
 {
     const OPTION = 'deployguard_import_history';

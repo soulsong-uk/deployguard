@@ -11,7 +11,12 @@ defined('ABSPATH') || exit;
  * constructor path populates $login_map (buildLoginMap() is a no-op
  * placeholder), so any staging user ID not covered by that call falls back
  * to the admin account, same as 'map_to_admin'.
+ *
+ * buildFromStagingUsers() reads the full wp_users table directly (ID + login
+ * only) to build the login-match map in one query rather than one
+ * get_user_by() call per staging row.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 class AuthorMapper
 {
     private string $strategy;

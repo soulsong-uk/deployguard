@@ -11,7 +11,15 @@ defined('ABSPATH') || exit;
  * TABLE, DESCRIBE column lists (cached per table per instance), and table
  * existence checks. Column lists are cached because SqlImporter's
  * parseValues() calls getColumns() once per row.
+ *
+ * SHOW CREATE TABLE / DESCRIBE / SHOW TABLES LIKE have no WP API equivalent
+ * at all — this is exactly the shared low-level utility class other DB-
+ * manipulation classes in this plugin (SqlExporter, SqlImporter, TableSwapper,
+ * ChunkedWriter — see their own phpcs:disable docblocks) delegate to instead
+ * of duplicating this logic. $table is always backquote()'d (which escapes
+ * embedded backticks) before use, never raw-interpolated.
  */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 class TableHelper
 {
     private array $column_cache = [];

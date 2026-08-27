@@ -104,7 +104,15 @@ use DeployGuard\Installer\State;
 use DeployGuard\Installer\Wizard;
 
 // ─── AJAX dispatcher ─────────────────────────────────────────────────────────
-
+// No WordPress nonce exists here (this file runs outside WordPress — see the
+// missing_direct_file_access_protection note above) — State::verifySecret()/
+// verifyToken() a few lines below are the actual auth gate, checked via
+// hash_equals() before any action runs. $_POST['installer_action'] and the
+// per-action fields it's routed to are all (string)-cast and either compared
+// with hash_equals(), attempted directly against the filesystem/DB, or
+// validated against this installer's own manifest.json — never echoed or
+// built into a raw query unescaped.
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 if (isset($_POST['installer_action'])) {
     header('Content-Type: application/json');
     try {

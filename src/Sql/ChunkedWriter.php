@@ -15,9 +15,10 @@ defined('ABSPATH') || exit;
  * would buffer an entire chunked/potentially multi-GB export in memory) or
  * $wpdb->prepare()'s %i (these table names end up as literal file content,
  * never executed as a second query — see TableHelper::backquote(), already
- * correct). Suppressed file-wide, matching SqlExporter's identical reasoning.
+ * correct). Suppressed file-wide, matching SqlExporter's identical reasoning
+ * — also covers DirectDatabaseQuery/NoCaching for the same underlying query.
  */
-// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 class ChunkedWriter
 {
     private TableHelper $helper;

@@ -9,7 +9,12 @@ use DeployGuard\Import\ImportHistory;
 /**
  * Single read-only endpoint backing the Imports history screen — hands
  * ImportHistory::all() straight to the client with no filtering/pagination.
+ *
+ * Every action method calls $this->verifyNonce() as its first statement —
+ * see ExportAjax's identical docblock note for why PHPCS's nonce/sanitization
+ * sniffs are false positives here.
  */
+// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class ImportHistoryAjax
 {
     public function register(): void

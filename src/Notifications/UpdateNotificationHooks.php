@@ -58,7 +58,12 @@ defined('ABSPATH') || exit;
  * DailySummaryHooks' own daily digest is a separate opt-in channel that keeps
  * working even when the instant per-event settings above are configured to
  * suppress everything.
+ *
+ * The one error_log() call (an unrecognized upgrader_process_complete
+ * payload shape) is WP_DEBUG-gated diagnostic logging, not left-in debug
+ * chatter.
  */
+// phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class UpdateNotificationHooks
 {
     /** @var array<string,string> plugin file => pre-update version */

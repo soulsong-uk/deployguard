@@ -26,7 +26,14 @@ use DeployGuard\Export\ExportManager;
  *
  * Default settings (mirrors the UI defaults in templates/settings/index.php):
  *   plugins=true, themes=true, core=false, block_on_failure=false
+ *
+ * The one error_log() call (hook_extra missing expected type/action keys) is
+ * genuine forward-compatibility-break logging — see this project's own
+ * CLAUDE.md forward-compatibility watch list on WP's internal Upgrader
+ * classes — needs to survive regardless of WP_DEBUG so a future WP release
+ * changing this payload shape is actually diagnosable, not routine chatter.
  */
+// phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class AutoBackupHooks
 {
     public function register(): void

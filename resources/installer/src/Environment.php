@@ -6,7 +6,17 @@ namespace DeployGuard\Installer;
  * Host/environment detection — everything that answers "what does the server
  * this installer is running on look like" without touching a specific backup
  * ZIP's contents (see Manifest for that side).
+ *
+ * WordPress Coding Standards note: standalone installer file, runs outside
+ * WordPress (see Wizard.php's class-level note) — sanitize_text_field()/
+ * esc_url_raw() aren't available. $_SERVER values here (HTTPS/SERVER_PORT/
+ * HTTP_HOST/SCRIPT_NAME) only ever compute a DEFAULT destination-URL
+ * suggestion the user sees and can edit before proceeding — never trusted
+ * for an actual security decision or written unescaped, the same "read
+ * $_SERVER raw to guess a default" pattern WordPress core itself uses in
+ * wp-admin/setup-config.php.
  */
+// phpcs:disable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class Environment
 {
     public static function installerDir(): string

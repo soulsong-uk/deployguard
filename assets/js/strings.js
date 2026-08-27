@@ -360,6 +360,7 @@ window.DeployGuardStrings = {
         changesMediaLabel: function (n) { return n + ' media file' + (n === 1 ? '' : 's') + ' added'; },
         changesPluginsLabel: function (n) { return n + ' plugin' + (n === 1 ? '' : 's') + ' changed'; },
         changesThemesLabel: function (n) { return n + ' theme' + (n === 1 ? '' : 's') + ' changed'; },
+        showChangedListLabel: 'Show list',
         includeRelatedMediaLabel: 'Also include related media',
         selectTheseChanges: 'Select these',
         undoTrackingUpdate: 'Undo last tracking update',

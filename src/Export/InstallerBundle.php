@@ -49,7 +49,9 @@ class InstallerBundle
             . "// Generated at export/download time — one config.php per package, carrying\n"
             . "// that package's installer secret + identity (see manifest.json's 'installer'\n"
             . "// key, minted once by ManifestBuilder::build()).\n"
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- generating valid PHP source (a literal for the config.php this builds), not debug-dumping; var_export(...,true) is the correct, injection-safe way to embed a scalar as a PHP literal.
             . "define('DEPLOYGUARD_INSTALLER_SECRET', " . var_export($installer['secret'], true) . ");\n"
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- same reasoning as above
             . "define('DEPLOYGUARD_INSTALLER_PACKAGE_ID', " . var_export($installer['package_id'], true) . ");\n";
     }
 }
