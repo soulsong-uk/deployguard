@@ -139,6 +139,8 @@ class Strings
         'database_only_desc' => 'Export the database only — no wp-content or WordPress core files. The options below do not apply and are hidden while this is checked.',
         'include_core_label' => 'Include WordPress Core Files',
         'include_core_desc' => 'Include WordPress core files (wp-admin/wp-includes — large; the latest WordPress is installed if not included). Other content at your WordPress root is always included regardless of this checkbox — exclude specific folders below.',
+        'chunked_build_label' => 'Chunked Build (Large Sites)',
+        'chunked_build_desc' => 'Build the backup archive in small batches across several requests instead of one continuous process. A little slower, but avoids the request time limit a very large site\'s file archiving can run into. Leave this off unless a build times out.',
         'exclude_folders_label' => 'Exclude Folders',
         'scanning_folders' => 'Scanning folders…',
         'add_custom_path' => '+ Add custom path',

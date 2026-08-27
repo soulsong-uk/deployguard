@@ -2262,6 +2262,22 @@ class ImportManager
      */
     public function cancel(string $job_id): void
     {
+        // cancel() is itself a lifecycle-ending operation (same category as
+        // rollback()/tickDone()/swap() — see MaintenanceMode's docblock) but,
+        // unlike those, is never wrapped by tick()'s own enable()/finally-disable()
+        // bracket — it's invoked directly from ajax_cancel(), including as a
+        // best-effort cleanup after a network-level failure (a reverse-proxy
+        // 502/503/504) the client detected on its own. If the LAST tick before
+        // the cancel was itself killed hard enough to skip its own finally block
+        // (a PHP fatal, OOM, or the web server terminating a timed-out worker),
+        // its .maintenance file is left stranded with nothing left to clear it —
+        // disable() here is defensive cleanup for exactly that stray-file case.
+        // endRestore() clears the continuous front-end-blocking flag, which
+        // otherwise keeps blocking real visitors for up to its own 10-minute
+        // self-expiry even though the admin already cancelled the restore.
+        MaintenanceMode::disable();
+        MaintenanceMode::endRestore();
+
         // Reuses the exact same immediate, no-age-gate table drop ExportManager
         // already relies on before a Full Backup — its gate condition
         // (deployguard_last_backup_timestamp empty) is guaranteed true here,

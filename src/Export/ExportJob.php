@@ -17,6 +17,13 @@ class ExportJob
     public bool   $full_backup       = false;
     public bool   $include_core      = false; // include WordPress core files in full backup
     public bool   $database_only     = false; // full backup: skip all file export, database tables only
+    // Opt-in "Chunked Build (Large Sites)" — spreads the file-listing walk and the
+    // system-zip archiving step (the two unchunked, single-request operations in an
+    // otherwise fully chunked build) across multiple ticks instead of one, avoiding
+    // a reverse-proxy timeout on a large site at the cost of a little overall time.
+    // Off by default: fast and free on any site that isn't hitting the limit this
+    // exists for. See ExportManager::tickFilesScan()/tickFilesZipExec().
+    public bool   $chunked_build     = false;
 
     // Selective deploy options
     public array  $post_types       = [];

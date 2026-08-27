@@ -435,6 +435,14 @@ $deployguard_tooltip = function (string $full): string {
                     </p>
                 </div>
 
+                <div class="deployguard-section deployguard-full-file-row">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('chunked_build_label')); ?></p>
+                    <label>
+                        <input type="checkbox" id="deployguard-chunked-build" />
+                        <?php echo esc_html(Strings::get('chunked_build_desc')); ?>
+                    </label>
+                </div>
+
                 <!-- Package Name deliberately last — it's the one field that
                      always applies regardless of Database Only, so it reads
                      naturally as "the final step" once everything else about

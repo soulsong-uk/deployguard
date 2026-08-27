@@ -16,6 +16,25 @@ class FileExporter
 {
     const FILES_PER_BATCH = 200;
 
+    // scanChunk()'s per-tick budget — matches this codebase's existing
+    // $maxSeconds=5.0 convention (SqlExporter::exportTableChunk(),
+    // FileImporter's own batch budget) rather than a file-count budget, since
+    // a chunked walk owns its own control flow and can check the clock
+    // between entries; see ExportManager's zip-exec batching for the
+    // different reasoning that applies once work is handed to a single
+    // uninterruptible exec() call instead.
+    const LIST_MAX_SECONDS          = 5.0;
+    const LIST_MAX_ENTRIES_PER_TICK = 20000;
+    // Caps the persisted DFS stack (unvisited sibling directories along the
+    // current root-to-leaf path) — not the file count, which is unbounded by
+    // design. A real WordPress install's stack peaks in the low hundreds;
+    // this is a safety valve against a pathologically wide tree, not a limit
+    // expected to bind in practice. Hit only when something has gone
+    // structurally wrong (e.g. a runaway symlink loop elsewhere managed to
+    // slip past the is_link() check), so it fails the job loudly rather than
+    // silently truncating — see scanChunk()'s 'error' return.
+    const LIST_MAX_FRONTIER = 100000;
+
     const DEFAULT_EXCLUDES = [
         '*.git*',
         '*/.git/*',
@@ -97,7 +116,9 @@ class FileExporter
     /**
      * Add one batch of files (from the saved list) to the archive.
      *
-     * @param string         $list_file    Path to the JSON file created by scan().
+     * @param string         $list_file    Path to the list file created by scan() (JSON array,
+     *                                     '.json') or scanChunk() (newline-delimited FileList,
+     *                                     '.txt' — see the extension check below).
      * @param string         $base_dir     Absolute base directory (stripped from paths to get relative paths).
      * @param string         $archive_prefix  Prefix inside the ZIP, e.g. 'files/wp-content/'.
      * @param int            $offset       File index to start from.
@@ -110,9 +131,20 @@ class FileExporter
             return ['added' => 0, 'new_offset' => 0, 'done' => true, 'total' => 0, 'last_rel' => ''];
         }
 
-        $files = json_decode(file_get_contents($list_file), true) ?: [];
-        $total = count($files);
-        $batch = array_slice($files, $offset, self::FILES_PER_BATCH);
+        // Chunked Build's scanChunk() writes FileList's streaming newline-delimited
+        // format (see FileList's own docblock for why — re-encoding a growing JSON
+        // array on every incremental write would be O(n^2) over a chunked scan) —
+        // distinguished purely by its distinct .txt extension (scanChunk()'s callers
+        // never write a .json file), never by sniffing content.
+        if (substr($list_file, -4) === '.txt') {
+            $list  = new FileList($list_file);
+            $total = $list->count();
+            $batch = $list->slice($offset, self::FILES_PER_BATCH);
+        } else {
+            $files = json_decode(file_get_contents($list_file), true) ?: [];
+            $total = count($files);
+            $batch = array_slice($files, $offset, self::FILES_PER_BATCH);
+        }
         $added = 0;
         $last_rel = '';
 
@@ -190,56 +222,183 @@ class FileExporter
         }
 
         foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') {
-                continue;
-            }
-
-            // Exact, depth-0-only exclusion — checked by name, not by glob pattern,
-            // so it can never accidentally also match a same-named folder nested
-            // deeper in the tree (e.g. a sibling WordPress install's own
-            // wp-content/wp-admin/wp-includes subfolders).
-            if ($dir === $base && in_array($entry, $this->top_level_excludes, true)) {
-                continue;
-            }
-
-            $abs          = $dir . DIRECTORY_SEPARATOR . $entry;
-            $is_dir_entry = is_dir($abs);
-
-            // Blanket exclusion of every top-level loose file — see the
-            // $exclude_top_level_files docblock on the constructor. Folders are
-            // unaffected (that's what $top_level_excludes is for instead), since
-            // a non-WordPress folder sitting at the root (e.g. a sibling
-            // subdomain install) is exactly the content this feature exists to
-            // keep includable.
-            if ($dir === $base && !$is_dir_entry && $this->exclude_top_level_files) {
-                continue;
-            }
-
-            // Check exclusions against the path relative to base. Prepend '/' so
-            // patterns like '*/uploads/*' match top-level dirs — without it, regex
-            // .*\/uploads\/.* needs a '/' before the name, which a bare relative
-            // path like 'uploads/image.jpg' doesn't have. For a directory, also
-            // append a trailing '/' so a pattern excluding the folder itself
-            // matches the bare directory path, not just files found inside it —
-            // this stops the walk from recursing into (and, for estimateSize(),
-            // stat-ing every file inside) an excluded folder at all, which matters
-            // for something the size of a whole sibling WordPress install.
-            $rel        = str_replace('\\', '/', ltrim(str_replace($base, '', $abs), '/\\'));
-            $check_path = '/' . $rel . ($is_dir_entry ? '/' : '');
-            $excluded   = Excludes::shouldExcludeFile($check_path, $this->excludes);
-            if (!empty($excluded['exclude'])) {
-                continue;
-            }
-
-            if (is_link($abs)) {
-                continue; // skip symlinks for safety
-            }
-
-            if ($is_dir_entry) {
-                $this->walkDir($abs, $base, $on_file);
-            } elseif (is_file($abs)) {
-                $on_file($abs);
+            $classified = $this->classifyEntry($dir, $base, $entry);
+            if ($classified['type'] === 'dir') {
+                $this->walkDir($classified['abs'], $base, $on_file);
+            } elseif ($classified['type'] === 'file') {
+                $on_file($classified['abs']);
             }
         }
+    }
+
+    /**
+     * Classifies one scandir() entry (an $entry inside $dir, itself somewhere
+     * under $base) as 'skip', 'dir', or 'file' — the single per-entry
+     * eligibility decision extracted out of walkDir() so it can also drive
+     * scanChunk()'s resumable walk without a second, independently-maintained
+     * copy of this logic that could silently drift out of sync on what counts
+     * as excluded. Behaviour-identical extraction — same checks, same order,
+     * same comments, just returning a classification instead of recursing/
+     * calling $on_file directly.
+     *
+     * @return array{type: string, abs: string}
+     */
+    private function classifyEntry(string $dir, string $base, string $entry): array
+    {
+        $abs = $dir . DIRECTORY_SEPARATOR . $entry;
+
+        if ($entry === '.' || $entry === '..') {
+            return ['type' => 'skip', 'abs' => $abs];
+        }
+
+        // Exact, depth-0-only exclusion — checked by name, not by glob pattern,
+        // so it can never accidentally also match a same-named folder nested
+        // deeper in the tree (e.g. a sibling WordPress install's own
+        // wp-content/wp-admin/wp-includes subfolders).
+        if ($dir === $base && in_array($entry, $this->top_level_excludes, true)) {
+            return ['type' => 'skip', 'abs' => $abs];
+        }
+
+        $is_dir_entry = is_dir($abs);
+
+        // Blanket exclusion of every top-level loose file — see the
+        // $exclude_top_level_files docblock on the constructor. Folders are
+        // unaffected (that's what $top_level_excludes is for instead), since
+        // a non-WordPress folder sitting at the root (e.g. a sibling
+        // subdomain install) is exactly the content this feature exists to
+        // keep includable.
+        if ($dir === $base && !$is_dir_entry && $this->exclude_top_level_files) {
+            return ['type' => 'skip', 'abs' => $abs];
+        }
+
+        // Check exclusions against the path relative to base. Prepend '/' so
+        // patterns like '*/uploads/*' match top-level dirs — without it, regex
+        // .*\/uploads\/.* needs a '/' before the name, which a bare relative
+        // path like 'uploads/image.jpg' doesn't have. For a directory, also
+        // append a trailing '/' so a pattern excluding the folder itself
+        // matches the bare directory path, not just files found inside it —
+        // this stops the walk from recursing into (and, for estimateSize(),
+        // stat-ing every file inside) an excluded folder at all, which matters
+        // for something the size of a whole sibling WordPress install.
+        $rel        = str_replace('\\', '/', ltrim(str_replace($base, '', $abs), '/\\'));
+        $check_path = '/' . $rel . ($is_dir_entry ? '/' : '');
+        $excluded   = Excludes::shouldExcludeFile($check_path, $this->excludes);
+        if (!empty($excluded['exclude'])) {
+            return ['type' => 'skip', 'abs' => $abs];
+        }
+
+        if (is_link($abs)) {
+            return ['type' => 'skip', 'abs' => $abs]; // skip symlinks for safety
+        }
+
+        if ($is_dir_entry) {
+            return ['type' => 'dir', 'abs' => $abs];
+        }
+        if (is_file($abs)) {
+            return ['type' => 'file', 'abs' => $abs];
+        }
+        return ['type' => 'skip', 'abs' => $abs];
+    }
+
+    /**
+     * Resumable, budget-bounded variant of the walk behind scan() — lists one
+     * directory's eligible files across as many ticks as needed instead of
+     * one unchunked recursive walkDir() call, the same class of fix Chunked
+     * Scan already applies to the size-estimate step. Only a small DFS stack
+     * (unvisited sibling directories along the current root-to-leaf path)
+     * needs to survive between ticks — cheap even for a very large tree,
+     * since it never holds more than one path per tree depth times whatever
+     * siblings haven't been visited yet, not the whole tree. Found files are
+     * appended straight to $list (streaming), never held in memory as a
+     * growing PHP array.
+     *
+     * @param array{stack: string[], current_dir: ?string, current_index: int}|null $cursor
+     *        Opaque state from a prior call for the SAME $abs_dir, or null to start fresh.
+     * @return array{done: bool, cursor: ?array, added: int, error?: string}
+     */
+    public function scanChunk(
+        string $abs_dir,
+        FileList $list,
+        ?array $cursor = null,
+        float $maxSeconds = self::LIST_MAX_SECONDS,
+        int $maxEntriesPerTick = self::LIST_MAX_ENTRIES_PER_TICK,
+        int $maxFrontier = self::LIST_MAX_FRONTIER
+    ): array {
+        if ($cursor === null) {
+            $cursor = ['stack' => [$abs_dir], 'current_dir' => null, 'current_index' => 0];
+        }
+
+        $base   = $abs_dir; // constant for the whole walk, mirrors walkDir()'s own $base param
+        $start  = microtime(true);
+        $ticked = 0;
+        $found  = [];
+
+        while (true) {
+            if ($cursor['current_dir'] === null) {
+                if (empty($cursor['stack'])) {
+                    break; // nothing left anywhere — done
+                }
+                $cursor['current_dir']   = array_pop($cursor['stack']);
+                $cursor['current_index'] = 0;
+            }
+
+            if (!is_dir($cursor['current_dir']) || !is_readable($cursor['current_dir'])) {
+                // Vanished or became unreadable between ticks — skip it, not fatal;
+                // the same tolerance walkDir() already has for an unreadable dir.
+                $cursor['current_dir'] = null;
+                continue;
+            }
+
+            $dir_entries = @scandir($cursor['current_dir']);
+            if (!$dir_entries) {
+                $cursor['current_dir'] = null;
+                continue;
+            }
+
+            while ($cursor['current_index'] < count($dir_entries)) {
+                if ($ticked >= $maxEntriesPerTick || (microtime(true) - $start) >= $maxSeconds) {
+                    // Budget spent this tick — persist and resume this exact
+                    // directory at this exact index next call.
+                    if (!empty($found)) {
+                        $list->appendMany($found);
+                    }
+                    return ['done' => false, 'cursor' => $cursor, 'added' => count($found)];
+                }
+
+                $entry = $dir_entries[$cursor['current_index']];
+                $cursor['current_index']++;
+                $ticked++;
+
+                $classified = $this->classifyEntry($cursor['current_dir'], $base, $entry);
+                if ($classified['type'] === 'dir') {
+                    if (count($cursor['stack']) >= $maxFrontier) {
+                        if (!empty($found)) {
+                            $list->appendMany($found);
+                        }
+                        return [
+                            'done'   => true,
+                            'cursor' => null,
+                            'added'  => count($found),
+                            'error'  => 'This site\'s folder structure is unusually wide (over '
+                                . $maxFrontier . ' pending directories) — the chunked scan could not '
+                                . 'safely continue tracking where it left off.',
+                        ];
+                    }
+                    $cursor['stack'][] = $classified['abs'];
+                } elseif ($classified['type'] === 'file') {
+                    $found[] = $classified['abs'];
+                }
+            }
+
+            // Finished every entry in this directory — move on to the next one
+            // (popped from the stack, or done if nothing's left).
+            $cursor['current_dir']   = null;
+            $cursor['current_index'] = 0;
+        }
+
+        if (!empty($found)) {
+            $list->appendMany($found);
+        }
+        return ['done' => true, 'cursor' => null, 'added' => count($found)];
     }
 }

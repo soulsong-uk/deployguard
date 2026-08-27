@@ -435,6 +435,16 @@ class SettingsAdmin
             'heading_text'          => wp_kses_post($_POST['deployguard_notify_heading_text'] ?? ''),
         ]);
 
+        // Preserve last_sent_date across saves — only enabled/hour come from
+        // this form; last_sent_date is DailySummaryHooks::maybeSend()'s own
+        // bookkeeping and must survive an admin just flipping the checkbox.
+        $existing_summary = (array) get_option('deployguard_daily_summary', []);
+        update_option('deployguard_daily_summary', [
+            'enabled'        => !empty($_POST['deployguard_daily_summary_enabled']),
+            'hour'           => max(0, min(23, (int) ($_POST['deployguard_daily_summary_hour'] ?? 6))),
+            'last_sent_date' => $existing_summary['last_sent_date'] ?? '',
+        ]);
+
         wp_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
             admin_url('admin.php')

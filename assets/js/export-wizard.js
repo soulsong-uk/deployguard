@@ -19,6 +19,16 @@
     var jobId            = null;
     var pollInterval     = null;
     var jobActive        = false;
+    // The server's next_tick from the last successfully-completed poll() —
+    // i.e. which tick was about to run when a SUBSEQUENT poll then failed.
+    // Lets buildErrorSuggestions() tell "the file/zip phase timed out"
+    // (suggest Chunked Build) apart from "the SQL phase timed out" (already
+    // fully chunked — suggesting the checkbox there would be noise) apart
+    // from "nothing has ticked yet" (build's own init call failed). Reset to
+    // null at the start of every new build (doScan()'s Database Only /
+    // Exclude Folders suggestions don't need this, and a Build error banner
+    // must never show suggestions carried over from an earlier, unrelated run).
+    var lastTick         = null;
     var wizardMode       = false;
     var wizardStep       = 0;   // 0-indexed into WIZARD_STEPS
     var nameManuallySet  = false;
@@ -68,7 +78,22 @@
         return S.errorHttpGeneric(status, statusText);
     }
 
-    function ajax(action, data, onSuccess, onError) {
+    // Cloudflare uses its own 520-527 range for origin/timeout-family errors in front
+    // of a proxied site (common on shared hosts) — grouped with the standard
+    // 502/503/504 gateway-timeout family for SUGGESTION purposes even though
+    // classifyHttpError()'s message text differs per status. Deliberately a status-code
+    // check, not a message-text regex — a translated error string would never match a
+    // hardcoded English regex, silently losing the suggestions list for every non-English
+    // install.
+    function isTimeoutLikeStatus(status) {
+        return status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 527);
+    }
+
+    function ajax(action, data, onSuccess, onError, timeoutMs) {
+        // 90s covers a normal chunked tick with margin; scan/init (a single, unchunked
+        // request — see ExportManager::scan()) pass a longer value explicitly at their
+        // call sites below.
+        if (typeof timeoutMs !== 'number') { timeoutMs = 90000; }
         var body = new FormData();
         body.append('action', action);
         body.append('nonce', deployguard.nonce);
@@ -82,8 +107,22 @@
                 }
             }
         }
-        fetch(deployguard.ajax_url, { method: 'POST', body: body })
+
+        // Without this, a request that never gets ANY response — a proxy silently
+        // holding the connection open past its own limit, a dropped connection the
+        // browser never detects as a network error — produces no resolve, no reject,
+        // no showError() call, ever. fetch() has no built-in timeout; from the user's
+        // seat that's indistinguishable from "the scan just did nothing". This was the
+        // actual root cause behind a reported Full Backup scan hitting a real
+        // reverse-proxy timeout on shared hosting with no error shown at all — the
+        // HTTP-status classification below only helps when a response actually arrives.
+        var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var timedOut   = false;
+        var timer      = controller ? setTimeout(function () { timedOut = true; controller.abort(); }, timeoutMs) : null;
+
+        fetch(deployguard.ajax_url, { method: 'POST', body: body, signal: controller ? controller.signal : undefined })
             .then(function (r) {
+                if (timer) { clearTimeout(timer); }
                 // Read the body as text first regardless of status — a non-2xx response
                 // might still be this plugin's own JSON error payload (e.g. a WP fatal
                 // wrapped by wp_send_json_error with a non-200 status), or it might be a
@@ -95,20 +134,28 @@
 
                     if (parsed && typeof parsed.success !== 'undefined') {
                         if (parsed.success) { return { ok: true, data: parsed.data }; }
-                        return { ok: false, message: (parsed.data && parsed.data.message) || S.errorUnknown };
+                        return { ok: false, message: (parsed.data && parsed.data.message) || S.errorUnknown, isTimeoutLike: false };
                     }
                     if (!r.ok) {
-                        return { ok: false, message: classifyHttpError(r.status, r.statusText) };
+                        return { ok: false, message: classifyHttpError(r.status, r.statusText), isTimeoutLike: isTimeoutLikeStatus(r.status) };
                     }
                     // 2xx status but not the expected {success, data} shape — still worth
                     // surfacing rather than letting onSuccess() run against garbage data.
-                    return { ok: false, message: S.errorInvalidResponse };
+                    return { ok: false, message: S.errorInvalidResponse, isTimeoutLike: false };
                 });
             })
             .then(function (result) {
-                if (result.ok) { onSuccess(result.data); } else { onError(result.message); }
+                if (result.ok) { onSuccess(result.data); } else { onError(result.message, result.isTimeoutLike); }
             })
-            .catch(function (e) { onError((e && e.message) || S.errorNetwork); });
+            .catch(function (e) {
+                if (timer) { clearTimeout(timer); }
+                // AbortController.abort() rejects with a DOMException named 'AbortError'.
+                if (timedOut || (e && e.name === 'AbortError')) {
+                    onError(S.errorTimedOut, true);
+                    return;
+                }
+                onError((e && e.message) || S.errorNetwork, false);
+            });
     }
 
     // ---- Error banner ----
@@ -143,16 +190,39 @@
     // rather than just showing a bare error with no next step. Only shown for errors
     // that look like a server/gateway problem — a validation message ("select at least
     // one item") doesn't need "try again later" advice.
+    // Fallback only, for a caller that can't supply ajax()'s own isTimeoutLike flag (see
+    // isTimeoutLikeStatus() above) — e.g. an error message assembled from something
+    // other than ajax()'s onError. A translated message won't match this English-only
+    // regex, so the flag is always preferred when available.
     function looksLikeServerOrTimeoutError(message) {
         if (!message) { return false; }
         return /\b(50[0-9]|gateway|time[-\s]?out|timed out)\b/i.test(message);
     }
 
-    function buildErrorSuggestions(mode, message) {
-        if (!looksLikeServerOrTimeoutError(message)) { return []; }
+    // Ticks where Chunked Build's own file-listing/archiving work actually
+    // happens — a timeout on any other tick (sql_table, manifest, done, or
+    // null/undefined meaning nothing had ticked yet) isn't something the
+    // checkbox would help with, so suggesting it there would be noise that
+    // erodes trust in the rest of the list. Mirrors exactly which ticks
+    // ExportManager::tickFilesBackup()/tickFullBackup() route through
+    // tickFilesScan()/tickFilesBatch()/tickFilesZipExec().
+    var CHUNKED_BUILD_TICKS = ['files_scan', 'files_batch', 'files_zip_exec'];
+
+    function buildErrorSuggestions(mode, message, isTimeoutLike, phase) {
+        if (!isTimeoutLike && !looksLikeServerOrTimeoutError(message)) { return []; }
         var suggestions;
         if (mode === 'full_backup') {
             suggestions = [S.suggestionDatabaseOnly, S.suggestionExcludeFolders];
+            // The one-click fix that doesn't ask the user to give up part of
+            // their backup — placed first, ahead of Database Only/Exclude
+            // Folders, and only when it's actually relevant (the build phase
+            // failed on a file/zip tick) and not already checked.
+            if (phase === 'build' && CHUNKED_BUILD_TICKS.indexOf(lastTick) !== -1) {
+                var chunkedBuildEl = document.getElementById('deployguard-chunked-build');
+                if (chunkedBuildEl && !chunkedBuildEl.checked) {
+                    suggestions = [S.suggestionChunkedBuild].concat(suggestions);
+                }
+            }
         } else if (mode === 'plugin_backup' || mode === 'theme_backup') {
             suggestions = [S.suggestionFewerBackupItems];
         } else {
@@ -1660,6 +1730,7 @@
             exclude_folders: gatherExcludeFolders(),
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
+            chunked_build:   document.getElementById('deployguard-chunked-build').checked,
             database_only:   document.getElementById('deployguard-database-only').checked,
             package_name:    document.getElementById('deployguard-package-name-full').value.trim()
         };
@@ -1676,6 +1747,9 @@
         if (s.include_core) {
             document.getElementById('deployguard-include-core').checked = true;
         }
+        if (s.chunked_build) {
+            document.getElementById('deployguard-chunked-build').checked = true;
+        }
         if (s.database_only) {
             document.getElementById('deployguard-database-only').checked = true;
         }
@@ -1689,6 +1763,9 @@
     // (both sections) no longer depend on this checkbox at all, so re-fetching on
     // every toggle would just be a wasted round-trip.
     document.getElementById('deployguard-include-core').addEventListener('change', function () {
+        saveFullBackupSettings();
+    });
+    document.getElementById('deployguard-chunked-build').addEventListener('change', function () {
         saveFullBackupSettings();
     });
     document.getElementById('deployguard-package-name-full').addEventListener('input', saveFullBackupSettings);
@@ -1726,6 +1803,7 @@
             return {
                 full_backup:        '1',
                 include_core:       document.getElementById('deployguard-include-core').checked ? '1' : '',
+                chunked_build:      document.getElementById('deployguard-chunked-build').checked ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
                 save_name_default:  '1',
@@ -1778,7 +1856,29 @@
         btn.addEventListener('click', doScan);
     });
 
+    // A scan has no incremental progress to report (unlike Build's tick loop) and,
+    // for Full Backup especially, can genuinely take several minutes on a large site
+    // (see ExportManager::scan()'s unchunked file/table walk) — without ANY visible
+    // indicator, a slow-but-working scan looks identical to a broken one. Attached
+    // next to whichever scan button was actually clicked (works for every mode's own
+    // button) rather than a single shared/templated element, so no template change
+    // is needed.
+    function showScanningIndicator(btn) {
+        if (!btn || !btn.parentNode) { return null; }
+        var note = document.createElement('span');
+        note.className = 'description deployguard-scanning-note';
+        note.style.marginLeft = '8px';
+        note.textContent = S.scanningInProgress;
+        btn.parentNode.insertBefore(note, btn.nextSibling);
+        return note;
+    }
+
+    function hideScanningIndicator(note) {
+        if (note && note.parentNode) { note.parentNode.removeChild(note); }
+    }
+
     function doScan() {
+        var scanBtn = this;
         var job  = gatherJob();
         var mode = getMode();
 
@@ -1829,15 +1929,24 @@
         if (isFullBackup()) { saveFullBackupSettings(); }
         setScanButtonsDisabled(true);
         setModeRadiosDisabled(true);
+        var scanningNote = showScanningIndicator(scanBtn);
 
+        // 240s — a scan is a single, unchunked request (no tick loop), and a Full
+        // Backup's file/table walk can legitimately run long on a large site; longer
+        // than ajax()'s 90s default so a genuinely slow-but-working scan isn't
+        // preempted by our own client-side timeout before the server gets a chance
+        // to finish (or before ITS OWN reverse-proxy timeout, typically shorter,
+        // produces a real 502/503/504 we can classify properly).
         ajax('deployguard_export_scan', job, function (data) {
+            hideScanningIndicator(scanningNote);
             renderScanResults(data);
             showResults();
-        }, function (err) {
+        }, function (err, isTimeoutLike) {
+            hideScanningIndicator(scanningNote);
             setScanButtonsDisabled(false);
             setModeRadiosDisabled(false);
-            showError(err, buildErrorSuggestions(mode, err));
-        });
+            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike, 'scan'));
+        }, 240000);
     }
 
     function renderScanResults(data) {
@@ -1917,14 +2026,17 @@
         this.disabled = true;
         setModeRadiosDisabled(true);
         showProgress();
+        // Fresh run — don't let a previous, unrelated build's failing tick
+        // leak into this one's error-suggestion routing.
+        lastTick = null;
         var job = gatherJob();
         ajax('deployguard_export_init', job, function (data) {
             jobId = data.job_id;
             jobActive = true;
             startPolling();
-        }, function (err) {
-            showError(err, buildErrorSuggestions(mode, err));
-        });
+        }, function (err, isTimeoutLike) {
+            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike, 'build'));
+        }, 240000);
     });
 
     // ── Polling ───────────────────────────────────────────────────────
@@ -1945,6 +2057,11 @@
             var msgs = Array.isArray(data.messages) ? data.messages : (data.message ? [data.message] : []);
             updateProgress(data.progress || 0);
             msgs.forEach(function (m) { if (m) { logLine(m); } });
+            // Records which tick the server is about to run NEXT — if the following
+            // poll() call then fails, this is the tick that was most likely running
+            // (or about to run) when it did. See buildErrorSuggestions()'s phase/
+            // CHUNKED_BUILD_TICKS handling.
+            lastTick = data.next_tick || null;
             if (data.done) {
                 stopPolling();
                 updateProgress(100);
@@ -1956,9 +2073,9 @@
             } else {
                 schedulePoll();
             }
-        }, function (err) {
+        }, function (err, isTimeoutLike) {
             stopPolling();
-            showError(err, buildErrorSuggestions(getMode(), err));
+            showError(err, buildErrorSuggestions(getMode(), err, isTimeoutLike, 'build'));
             // Best-effort: the server's own tick() already cleans up on a caught PHP
             // exception, but a network-level failure (a reverse-proxy 502/503/504, or
             // a dropped connection) never reaches that catch at all — ask the server

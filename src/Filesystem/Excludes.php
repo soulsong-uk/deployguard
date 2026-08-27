@@ -13,6 +13,19 @@ defined('ABSPATH') || exit;
  */
 class Excludes
 {
+    // Compiled-regex cache keyed on pattern+case-sensitivity, populated by
+    // pathMatches(). A file walk calls this once per (pattern, path) pair for
+    // every entry it visits — with ~20 built-in patterns plus job-specific
+    // exclude-folder/exclude-extension patterns (~25 total), that's the regex
+    // string rebuilt from scratch (preg_replace_callback over the pattern text)
+    // on every single call before PHP's own separate PCRE compiled-pattern
+    // cache even comes into play. Confirmed as the dominant CPU cost of a large
+    // file walk (Full Backup, Plugin/Theme Backup, Selective's file-inclusion) —
+    // caching the STRING-BUILDING step here, not just relying on PCRE's own
+    // cache, is what actually matters, since the pattern set is small/bounded
+    // (never user-arbitrary at scale) so this cache can't grow unbounded.
+    private static array $compiledCache = [];
+
     /**
      * Check whether a file path matches any of the given glob-style patterns.
      * Patterns prefixed with '!' are inclusion overrides.
@@ -54,21 +67,26 @@ class Excludes
 
     public static function pathMatches(string $path, string $pattern, bool $ignoreCase = false): bool
     {
-        $expr = preg_replace_callback('/[\\\\^$.[\\]|()?*+{}\\-\\/]/', static function (array $m): string {
-            return $m[0] === '*' ? '.*' : ($m[0] === '?' ? '.' : '\\' . $m[0]);
-        }, $pattern);
+        $cacheKey = ($ignoreCase ? 'i:' : 's:') . $pattern;
 
-        // Anchored to the full path, not a substring search: unanchored, a pattern
-        // like '*.log' (no trailing '*') compiled to /.*\.log/, which matched any
-        // path merely *containing* ".log" anywhere — silently dropping legitimate
-        // files such as class.login.php or brand.logo.png from every backup.
-        // Patterns that already carry a leading/trailing '*' (e.g. '*/vendor/*',
-        // '*.git*') are unaffected, since their own '.*' already reaches the anchors.
-        $expr = '/^' . $expr . '$/';
-        if ($ignoreCase) {
-            $expr .= 'i';
+        if (!isset(self::$compiledCache[$cacheKey])) {
+            $expr = preg_replace_callback('/[\\\\^$.[\\]|()?*+{}\\-\\/]/', static function (array $m): string {
+                return $m[0] === '*' ? '.*' : ($m[0] === '?' ? '.' : '\\' . $m[0]);
+            }, $pattern);
+
+            // Anchored to the full path, not a substring search: unanchored, a pattern
+            // like '*.log' (no trailing '*') compiled to /.*\.log/, which matched any
+            // path merely *containing* ".log" anywhere — silently dropping legitimate
+            // files such as class.login.php or brand.logo.png from every backup.
+            // Patterns that already carry a leading/trailing '*' (e.g. '*/vendor/*',
+            // '*.git*') are unaffected, since their own '.*' already reaches the anchors.
+            $expr = '/^' . $expr . '$/';
+            if ($ignoreCase) {
+                $expr .= 'i';
+            }
+            self::$compiledCache[$cacheKey] = $expr;
         }
 
-        return (bool) preg_match($expr, $path);
+        return (bool) preg_match(self::$compiledCache[$cacheKey], $path);
     }
 }

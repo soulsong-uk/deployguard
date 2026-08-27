@@ -106,6 +106,34 @@ class PackageArchive
     }
 
     /**
+     * Opens the archive read-only and reports whether it's structurally valid,
+     * plus its entry count — added for Chunked Build, whose batched `zip -g`
+     * writer is a genuinely different code path than the rest of a build's
+     * libzip-based writes appending to it, and equally useful as a cheap sanity
+     * check on the existing single-exec path, which had no verification at
+     * all before this. A ZipArchive::open() failure (anything but true) means
+     * the central directory itself is unreadable — treat that as a hard
+     * failure, never as something to silently ship as a "successful" backup.
+     * Entry-count comparison against an expected total is left to the caller
+     * as a WARNING, not asserted here — files legitimately vanish mid-backup
+     * on a live site, so an exact-match assertion here would fire constantly
+     * on real sites for no real problem.
+     *
+     * @return array{valid: bool, file_count: int, error: string}
+     */
+    public function verify(): array
+    {
+        $zip    = new \ZipArchive();
+        $opened = $zip->open($this->zip_path, \ZipArchive::CHECKCONS);
+        if ($opened !== true) {
+            return ['valid' => false, 'file_count' => 0, 'error' => 'ZipArchive::open() returned code ' . $opened];
+        }
+        $count = $zip->numFiles;
+        $zip->close();
+        return ['valid' => true, 'file_count' => $count, 'error' => ''];
+    }
+
+    /**
      * Move the archive from temp location to final destination.
      * Falls back to copy + unlink when rename() fails across filesystem boundaries
      * (e.g. temp dir on a RAM disk or separate partition from wp-content/uploads).

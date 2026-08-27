@@ -23,6 +23,7 @@ use DeployGuard\Import\ImportCleanupHooks;
 use DeployGuard\Import\MaintenanceMode;
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Notifications\UpdateNotificationHooks;
+use DeployGuard\Notifications\DailySummaryHooks;
 
 /**
  * Central bootstrap: registers every hook-owning class the plugin needs, and
@@ -56,6 +57,7 @@ class Plugin
         (new AutoBackupHooks())->register();
         (new AutoUpdateHooks())->register();
         (new UpdateNotificationHooks())->register();
+        (new DailySummaryHooks())->register();
         (new ImportCleanupHooks())->register();
 
         // Front-end-only enforcement of a restore's continuous "maintenance
@@ -142,6 +144,10 @@ class Plugin
             wp_schedule_event(time(), 'hourly', ImportCleanupHooks::CRON_HOOK);
         }
 
+        if (!wp_next_scheduled(DailySummaryHooks::CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', DailySummaryHooks::CRON_HOOK);
+        }
+
         // Seed the deploy change-tracker on a genuinely first-ever activation
         // only — the existence check (not just "is this activate() running")
         // stops a plain deactivate/reactivate cycle from silently wiping real
@@ -156,5 +162,6 @@ class Plugin
     public static function deactivate(): void
     {
         wp_clear_scheduled_hook(ImportCleanupHooks::CRON_HOOK);
+        wp_clear_scheduled_hook(DailySummaryHooks::CRON_HOOK);
     }
 }

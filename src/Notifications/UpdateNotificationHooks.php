@@ -52,6 +52,12 @@ defined('ABSPATH') || exit;
  * same update run (see captureBackupFile()) — this is the one piece of
  * information neither WordPress's native email nor a bare "updated" message
  * provides, telling the admin exactly where their safety net is.
+ *
+ * Every completed update is ALSO logged to DailySummaryLog (see
+ * maybeNotify()), independent of notify_core/notify_plugins_themes/scope —
+ * DailySummaryHooks' own daily digest is a separate opt-in channel that keeps
+ * working even when the instant per-event settings above are configured to
+ * suppress everything.
  */
 class UpdateNotificationHooks
 {
@@ -190,25 +196,30 @@ class UpdateNotificationHooks
             return;
         }
 
-        $settings = (array) get_option('deployguard_update_notify', []);
+        // Snapshot-and-clear immediately, before any of the early returns below.
+        // WordPress's background auto-updater processes multiple plugins/themes
+        // sequentially within ONE PHP request — each item runs its own
+        // upgrader_pre_install (which fires deployguard_backup_created ->
+        // captureBackupFile()) followed by its own upgrader_process_complete.
+        // $this->backup_files is a single instance property shared across all
+        // of them; without resetting it here, it keeps accumulating across
+        // every item in the run, so the LAST item's email would list every
+        // earlier item's backup too. Cleared unconditionally — even when this
+        // item's own notification ends up suppressed below — so a later item's
+        // email can never be contaminated by this one's leftover filenames.
+        $backup_files        = $this->backup_files;
+        $this->backup_files  = [];
 
-        $scope = $settings['scope'] ?? 'auto_only';
-        if ($scope === 'auto_only' && !$this->isAutomaticUpdate($upgrader)) {
-            return;
-        }
-
+        // Lines are resolved BEFORE any settings gate below — Daily Summary
+        // (DailySummaryLog::append()) needs every completed update regardless
+        // of the instant-email settings, since it's designed to keep working
+        // even when those are configured to suppress instant emails entirely.
         $type  = $hook_extra['type'] ?? '';
         $lines = [];
 
         if ($type === 'plugin' || $type === 'theme') {
-            if (!($settings['notify_plugins_themes'] ?? true)) {
-                return;
-            }
             $lines = $type === 'plugin' ? $this->pluginLines($hook_extra) : $this->themeLines($hook_extra);
         } elseif ($type === 'core') {
-            if (!($settings['notify_core'] ?? false)) {
-                return;
-            }
             $lines[] = $this->coreLine();
         }
 
@@ -219,7 +230,27 @@ class UpdateNotificationHooks
             return;
         }
 
-        $this->sendEmail($lines, $settings);
+        // No-op internally if Daily Summary is disabled (DailySummaryLog::isEnabled()).
+        DailySummaryLog::append($type, $lines, $backup_files);
+
+        $settings = (array) get_option('deployguard_update_notify', []);
+
+        $scope = $settings['scope'] ?? 'auto_only';
+        if ($scope === 'auto_only' && !$this->isAutomaticUpdate($upgrader)) {
+            return;
+        }
+
+        if ($type === 'plugin' || $type === 'theme') {
+            if (!($settings['notify_plugins_themes'] ?? true)) {
+                return;
+            }
+        } elseif ($type === 'core') {
+            if (!($settings['notify_core'] ?? false)) {
+                return;
+            }
+        }
+
+        $this->sendEmail($lines, $settings, $backup_files);
     }
 
     /**
@@ -324,14 +355,17 @@ class UpdateNotificationHooks
      * for consistency. $lines/backup filenames are still plain strings, escaped
      * here; only the admin-supplied heading is trusted as-is (already sanitized
      * with wp_kses_post() on save — see SettingsAdmin::saveUpdateNotify()).
+     *
+     * @param string[] $backup_files Only the backup(s) created for THIS item
+     *                               (see maybeNotify()'s snapshot-and-clear) —
+     *                               never read from $this->backup_files
+     *                               directly, to avoid re-introducing the
+     *                               cross-item accumulation bug this replaced.
      */
-    private function sendEmail(array $lines, array $settings): void
+    private function sendEmail(array $lines, array $settings, array $backup_files): void
     {
-        $to = trim((string) ($settings['email'] ?? ''));
-        if ($to === '' || !is_email($to)) {
-            $to = get_option('admin_email');
-        }
-        if (!$to || !is_email($to)) {
+        $to = self::resolveNotifyEmail();
+        if ($to === '') {
             return;
         }
 
@@ -341,9 +375,9 @@ class UpdateNotificationHooks
         $items_html = '<ul><li>' . implode('</li><li>', array_map('esc_html', $lines)) . '</li></ul>';
 
         $backup_html = '';
-        if (!empty($this->backup_files)) {
+        if (!empty($backup_files)) {
             $backup_html = '<p>' . esc_html__('Backup package(s) created for this update:', 'deployguard') . '</p>'
-                . '<ul><li>' . implode('</li><li>', array_map('esc_html', $this->backup_files)) . '</li></ul>';
+                . '<ul><li>' . implode('</li><li>', array_map('esc_html', $backup_files)) . '</li></ul>';
         }
 
         $site    = get_bloginfo('name') ?: get_site_url();
@@ -361,5 +395,23 @@ class UpdateNotificationHooks
     public function htmlMailContentType(): string
     {
         return 'text/html';
+    }
+
+    /**
+     * The destination address for both the instant per-update email
+     * (sendEmail()) and DailySummaryHooks' digest — a single shared source of
+     * truth so the two channels can never disagree about where notifications
+     * go. Falls back to admin_email when deployguard_update_notify['email']
+     * is blank or invalid; returns '' only if even admin_email isn't a valid
+     * address (callers treat that as "don't send").
+     */
+    public static function resolveNotifyEmail(): string
+    {
+        $settings = (array) get_option('deployguard_update_notify', []);
+        $to = trim((string) ($settings['email'] ?? ''));
+        if ($to === '' || !is_email($to)) {
+            $to = (string) get_option('admin_email');
+        }
+        return is_email($to) ? $to : '';
     }
 }

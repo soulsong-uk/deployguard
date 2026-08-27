@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.31
+Stable tag: 1.8.34
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,16 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.34 =
+* Fix: "Email on Update" for Plugins & Themes no longer stays effectively on when the setting was never explicitly saved, and an auto-update run no longer lists unrelated earlier plugins' backup files in a later plugin's notification email
+* Add: optional Daily Summary email — one digest per day of every update (manual, Safe Update, or automatic), sent at an admin-chosen hour regardless of the other Email on Update settings, skipped on days with no updates
+
+= 1.8.33 =
+* Fix: cancelling an import no longer leaves maintenance mode stuck — ImportManager::cancel() now clears both the per-request .maintenance file (in case an earlier tick was killed before its own cleanup ran) and the continuous front-end maintenance flag, matching what rollback() already does
+
+= 1.8.32 =
+* Add: optional "Chunked Build (Large Sites)" setting for Full Backup — spreads the file-listing walk and archive building across multiple requests instead of one continuous process, avoiding a reverse-proxy timeout on very large sites; off by default, opt-in only
 
 = 1.8.31 =
 * Add: Export and Import Wizards now show clear, actionable error messages (with mode-specific suggestions) for server/gateway errors like a 504 timeout, instead of silently failing with no feedback

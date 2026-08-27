@@ -75,11 +75,22 @@ $plugins_native_enabled = !empty($native_auto_update_plugins);
 
 $notify_settings   = (array) get_option('deployguard_update_notify', []);
 $notify_core       = !isset($notify_settings['notify_core']) ? false : (bool) $notify_settings['notify_core'];
-$notify_plugtheme  = !isset($notify_settings['notify_plugins_themes']) ? false : (bool) $notify_settings['notify_plugins_themes'];
+// Defaults to checked (true) when never saved — matches
+// UpdateNotificationHooks::maybeNotify()'s own default-on behavior for this
+// setting (see its class docblock: "Plugins & Themes has no such native
+// equivalent and defaults on"). Defaulting the checkbox to unchecked here
+// while the enforcement code defaults to enabled meant a site that never
+// saved this form showed "off" while still emailing on every update — the
+// admin had no reason to click Save on a checkbox that already looked correct.
+$notify_plugtheme  = !isset($notify_settings['notify_plugins_themes']) ? true : (bool) $notify_settings['notify_plugins_themes'];
 $notify_email      = $notify_settings['email'] ?? '';
 $notify_scope      = ($notify_settings['scope'] ?? 'auto_only') === 'all' ? 'all' : 'auto_only';
 $notify_heading_text = $notify_settings['heading_text'] ?? '';
 $notify_any_enabled  = $notify_core || $notify_plugtheme;
+
+$daily_summary_settings = (array) get_option('deployguard_daily_summary', []);
+$daily_summary_enabled  = !isset($daily_summary_settings['enabled']) ? false : (bool) $daily_summary_settings['enabled'];
+$daily_summary_hour     = isset($daily_summary_settings['hour']) ? max(0, min(23, (int) $daily_summary_settings['hour'])) : 6;
 ?>
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Settings', 'deployguard'); ?></h1>
@@ -374,6 +385,30 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
                         </label>
                         <p class="description">
                             <?php esc_html_e('"Automatic updates only" excludes updates you (or Safe Update / Reinstall) triggered yourself — you already know about those.', 'deployguard'); ?>
+                        </p>
+                    </fieldset>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row"><?php esc_html_e('Daily Summary', 'deployguard'); ?></th>
+                <td>
+                    <fieldset>
+                        <label>
+                            <input type="checkbox" name="deployguard_daily_summary_enabled" id="deployguard-daily-summary-enabled" value="1" <?php checked($daily_summary_enabled); ?> />
+                            <?php esc_html_e('Send a daily summary email', 'deployguard'); ?>
+                        </label>
+                        <p class="description">
+                            <?php esc_html_e('One email per day listing everything that updated — independent of the Email on Update and Which Updates settings above, so it keeps working even if those are configured to send nothing. Covers manual, Safe Update, and automatic updates alike, sent to the Notify Email address below. Skipped on days with no updates.', 'deployguard'); ?>
+                        </p>
+                        <p style="margin-top:8px">
+                            <label for="deployguard-daily-summary-hour"><?php esc_html_e('Send around:', 'deployguard'); ?></label>
+                            <select name="deployguard_daily_summary_hour" id="deployguard-daily-summary-hour">
+                                <?php for ($h = 0; $h < 24; $h++) :
+                                    $label = date_i18n('g:i A', strtotime(sprintf('%02d:00', $h))); ?>
+                                    <option value="<?php echo esc_attr($h); ?>" <?php selected($daily_summary_hour, $h); ?>><?php echo esc_html($label); ?></option>
+                                <?php endfor; ?>
+                            </select>
+                            <span class="description"><?php esc_html_e('Site time. Checked hourly, so the actual send may land up to an hour after this.', 'deployguard'); ?></span>
                         </p>
                     </fieldset>
                 </td>
