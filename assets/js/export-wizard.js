@@ -42,6 +42,33 @@
     // request would be blocked client-side before it's ever sent.
     var deployguardIsPro = !!(window.deployguard && deployguard.is_pro);
 
+    // "Include Plugin Files"/"Include Generated Image Sizes" are Pro-only
+    // features wrapped in the same paired wporg-strip markers used elsewhere
+    // in this file (see build-strip-pro.ps1) in every template that has
+    // them — wporg's build strips those blocks (and the elements inside
+    // them) entirely, unlike the Free build, which keeps them as a visible-
+    // but-disabled upsell. Every read/write against one of those elements
+    // must go through these two helpers rather than a bare
+    // document.getElementById(id).checked, or the wporg build throws
+    // "Cannot read property 'checked' of null" the moment this file runs.
+    // Defaults to true (not false) when the element is missing — these
+    // fields default to "include everything, no shrinking" (the safe,
+    // Pro-gated-off behavior), which is also what ExportAjax::jobFromPost()
+    // forces server-side on non-Pro regardless of what's submitted, so a
+    // missing checkbox must read the same way a checked one would.
+    function deployguardChecked(id) {
+        var el = document.getElementById(id);
+        return el ? el.checked : true;
+    }
+    function deployguardOnChange(id, handler) {
+        var el = document.getElementById(id);
+        if (el) { el.addEventListener('change', handler); }
+    }
+    function deployguardSetChecked(id, value) {
+        var el = document.getElementById(id);
+        if (el) { el.checked = value; }
+    }
+
     var WIZARD_STEPS = [
         { id: '1',      label: S.wizardStepLabels.content },
         { id: '2',      label: S.wizardStepLabels.navigation },
@@ -582,7 +609,10 @@
         if (picker) { picker.style.display = this.checked ? '' : 'none'; }
         // "Include Plugin Files" (WordPress.org fetch-instead-of-bundle) only
         // makes sense when plugins are actually part of this export at all.
-        document.getElementById('deployguard-selective-plugin-repo-wrap').style.display = this.checked ? '' : 'none';
+        // Null-checked: this whole wrap doesn't exist at all in the wporg
+        // build (its own DG_UPSELL block is stripped), same as the picker above.
+        var repoWrap = document.getElementById('deployguard-selective-plugin-repo-wrap');
+        if (repoWrap) { repoWrap.style.display = this.checked ? '' : 'none'; }
     });
 
     // ── Page picker show/hide ─────────────────────────────────────────
@@ -1753,8 +1783,8 @@
         }
 
         var includeCore = document.getElementById('deployguard-include-core').checked;
-        var includePluginFiles = document.getElementById('deployguard-include-plugin-files').checked;
-        var includeImageSizes = document.getElementById('deployguard-include-image-sizes').checked;
+        var includePluginFiles = deployguardChecked('deployguard-include-plugin-files');
+        var includeImageSizes = deployguardChecked('deployguard-include-image-sizes');
         var excluded     = gatherExcludeFolders();
 
         var wpContentIncluded = lastFetchedDirs.filter(function (d) {
@@ -1828,8 +1858,8 @@
             exclude_folders: gatherExcludeFolders(),
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
-            include_plugin_files: document.getElementById('deployguard-include-plugin-files').checked,
-            include_image_sizes: document.getElementById('deployguard-include-image-sizes').checked,
+            include_plugin_files: deployguardChecked('deployguard-include-plugin-files'),
+            include_image_sizes: deployguardChecked('deployguard-include-image-sizes'),
             chunked_build:   document.getElementById('deployguard-chunked-build').checked,
             database_only:   document.getElementById('deployguard-database-only').checked
         };
@@ -1847,10 +1877,10 @@
             document.getElementById('deployguard-include-core').checked = true;
         }
         if (s.include_plugin_files) {
-            document.getElementById('deployguard-include-plugin-files').checked = true;
+            deployguardSetChecked('deployguard-include-plugin-files', true);
         }
         if (s.include_image_sizes) {
-            document.getElementById('deployguard-include-image-sizes').checked = true;
+            deployguardSetChecked('deployguard-include-image-sizes', true);
         }
         if (s.chunked_build) {
             document.getElementById('deployguard-chunked-build').checked = true;
@@ -1867,10 +1897,10 @@
     document.getElementById('deployguard-include-core').addEventListener('change', function () {
         saveFullBackupSettings();
     });
-    document.getElementById('deployguard-include-plugin-files').addEventListener('change', function () {
+    deployguardOnChange('deployguard-include-plugin-files', function () {
         saveFullBackupSettings();
     });
-    document.getElementById('deployguard-include-image-sizes').addEventListener('change', function () {
+    deployguardOnChange('deployguard-include-image-sizes', function () {
         saveFullBackupSettings();
     });
     document.getElementById('deployguard-chunked-build').addEventListener('change', function () {
@@ -1887,12 +1917,16 @@
     // (server-rendered disabled there for the free tier) rather than this
     // handler blindly re-enabling them the first time it runs.
     function applyPluginBackupVersionModeState() {
-        var includeFiles = document.getElementById('deployguard-plugin-backup-include-files').checked;
-        document.getElementById('deployguard-plugin-backup-version-wrap').style.display = includeFiles ? 'none' : '';
+        // Whole feature (this checkbox, the version-mode wrap, and both
+        // radios) is one DG_UPSELL block, stripped together on wporg — if
+        // the checkbox is gone, so is everything else this touches.
+        var includeFilesEl = document.getElementById('deployguard-plugin-backup-include-files');
+        if (!includeFilesEl) { return; }
+        document.getElementById('deployguard-plugin-backup-version-wrap').style.display = includeFilesEl.checked ? 'none' : '';
         document.getElementById('deployguard-plugin-backup-version-installed').disabled = !deployguard.is_pro;
         document.getElementById('deployguard-plugin-backup-version-latest').disabled = !deployguard.is_pro;
     }
-    document.getElementById('deployguard-plugin-backup-include-files').addEventListener('change', applyPluginBackupVersionModeState);
+    deployguardOnChange('deployguard-plugin-backup-include-files', applyPluginBackupVersionModeState);
     applyPluginBackupVersionModeState();
 
     // ── gatherJob ─────────────────────────────────────────────────────
@@ -1909,7 +1943,7 @@
             return {
                 plugin_backup:       '1',
                 plugin_backup_slugs: gatherPluginSlugs(),
-                include_plugin_files: document.getElementById('deployguard-plugin-backup-include-files').checked ? '1' : '',
+                include_plugin_files: deployguardChecked('deployguard-plugin-backup-include-files') ? '1' : '',
                 plugin_backup_version_mode: pbVersionModeEl ? pbVersionModeEl.value : 'installed',
                 package_name:        document.getElementById('deployguard-package-name-plugin').value.trim(),
                 exclude_extensions:  exts
@@ -1929,8 +1963,8 @@
             return {
                 full_backup:        '1',
                 include_core:       document.getElementById('deployguard-include-core').checked ? '1' : '',
-                include_plugin_files: document.getElementById('deployguard-include-plugin-files').checked ? '1' : '',
-                include_image_sizes: document.getElementById('deployguard-include-image-sizes').checked ? '1' : '',
+                include_plugin_files: deployguardChecked('deployguard-include-plugin-files') ? '1' : '',
+                include_image_sizes: deployguardChecked('deployguard-include-image-sizes') ? '1' : '',
                 chunked_build:      document.getElementById('deployguard-chunked-build').checked ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
@@ -1942,7 +1976,7 @@
         if (isMediaBackup()) {
             return {
                 media_backup:       '1',
-                include_image_sizes: document.getElementById('deployguard-media-backup-include-image-sizes').checked ? '1' : '',
+                include_image_sizes: deployguardChecked('deployguard-media-backup-include-image-sizes') ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-media').value.trim(),
                 // No extension-filter UI in this mode's panel — the checkboxes
                 // gatherExcludeExtensions() reads live in the Selective/Full
@@ -1976,7 +2010,7 @@
             // 'installed' default; Selective Deploy never exposes a "latest
             // version" choice, since a deploy should always match what's
             // actually running here.
-            include_plugin_files: document.getElementById('deployguard-selective-include-plugin-files').checked ? '1' : '',
+            include_plugin_files: deployguardChecked('deployguard-selective-include-plugin-files') ? '1' : '',
             include_themes:     document.getElementById('deployguard-include-themes').checked  ? '1' : '',
             theme_slugs:        gatherThemeSlugs(),
             plugin_slugs:       gatherPluginFileSlugs(),

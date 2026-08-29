@@ -252,19 +252,6 @@ $deployguard_tooltip = function (string $full): string {
                     <p class="description" style="margin:2px 0 8px 24px"><?php echo esc_html(Strings::get('plugin_files_desc')); ?></p>
 
 
-                    <div id="deployguard-selective-plugin-repo-wrap" style="display:none;margin:0 0 16px 24px">
-                        <label>
-                            <input type="checkbox" id="deployguard-selective-include-plugin-files"<?php echo $deployguard_is_pro ? '' : ' checked disabled'; ?> />
-                            <?php echo esc_html(Strings::get('include_plugin_files_label')); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?>
-                        </label>
-                        <p class="description" style="margin:2px 0 0 24px"><?php echo esc_html(Strings::get('selective_include_plugin_files_desc')); ?></p>
-                        <?php if (!$deployguard_is_pro) : ?>
-                        <p class="description" style="margin:2px 0 0 24px">
-                            <?php echo esc_html(Strings::get('include_plugin_files_pro_notice')); ?>
-                            <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php echo esc_html(Strings::get('upgrade_to_pro')); ?></a>
-                        </p>
-                        <?php endif; ?>
-                    </div>
 
                     <label>
                         <input type="checkbox" class="deployguard-option-group" value="plugin_settings" />
@@ -347,31 +334,6 @@ $deployguard_tooltip = function (string $full): string {
             <div id="deployguard-plugin-opts" style="display:none">
 
 
-                <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_plugin_files_label')); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-plugin-backup-include-files"<?php echo $deployguard_is_pro ? '' : ' checked disabled'; ?> />
-                        <?php echo esc_html(Strings::get('plugin_backup_include_files_desc')); ?>
-                    </label>
-                    <?php if (!$deployguard_is_pro) : ?>
-                    <p class="description" style="margin:4px 0 0 24px">
-                        <?php echo esc_html(Strings::get('include_plugin_files_pro_notice')); ?>
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php echo esc_html(Strings::get('upgrade_to_pro')); ?></a>
-                    </p>
-                    <?php endif; ?>
-
-                    <div id="deployguard-plugin-backup-version-wrap">
-                        <p class="deployguard-option-section" style="margin-top:20px"><?php echo esc_html(Strings::get('plugin_backup_version_mode_label')); ?></p>
-                        <label style="display:block">
-                            <input type="radio" name="deployguard_plugin_backup_version_mode" id="deployguard-plugin-backup-version-installed" value="installed" checked<?php echo $deployguard_is_pro ? '' : ' disabled'; ?> />
-                            <?php echo esc_html(Strings::get('plugin_backup_version_installed_desc')); ?>
-                        </label>
-                        <label style="display:block">
-                            <input type="radio" name="deployguard_plugin_backup_version_mode" id="deployguard-plugin-backup-version-latest" value="latest"<?php echo $deployguard_is_pro ? '' : ' disabled'; ?> />
-                            <?php echo esc_html(Strings::get('plugin_backup_version_latest_desc')); ?>
-                        </label>
-                    </div>
-                </div>
 
                 <div class="deployguard-section">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
@@ -410,19 +372,6 @@ $deployguard_tooltip = function (string $full): string {
             <!-- ── Media Files backup options ─────────────────────── -->
             <div id="deployguard-media-opts" style="display:none">
 
-                <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_image_sizes_label')); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-media-backup-include-image-sizes"<?php echo $deployguard_is_pro ? '' : ' checked disabled'; ?> />
-                        <?php echo esc_html(Strings::get('include_image_sizes_desc')); ?>
-                    </label>
-                    <?php if (!$deployguard_is_pro) : ?>
-                    <p class="description" style="margin:4px 0 0 24px">
-                        <?php echo esc_html(Strings::get('include_image_sizes_pro_notice')); ?>
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php echo esc_html(Strings::get('upgrade_to_pro')); ?></a>
-                    </p>
-                    <?php endif; ?>
-                </div>
 
                 <div class="deployguard-section">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
@@ -458,33 +407,7 @@ $deployguard_tooltip = function (string $full): string {
                     </label>
                 </div>
 
-                <div class="deployguard-section deployguard-full-file-row">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_plugin_files_label')); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-include-plugin-files"<?php echo $deployguard_is_pro ? '' : ' checked disabled'; ?> />
-                        <?php echo esc_html(Strings::get('include_plugin_files_desc')); ?>
-                    </label>
-                    <?php if (!$deployguard_is_pro) : ?>
-                    <p class="description" style="margin:4px 0 0 24px">
-                        <?php echo esc_html(Strings::get('include_plugin_files_pro_notice')); ?>
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php echo esc_html(Strings::get('upgrade_to_pro')); ?></a>
-                    </p>
-                    <?php endif; ?>
-                </div>
 
-                <div class="deployguard-section deployguard-full-file-row">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_image_sizes_label')); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-include-image-sizes"<?php echo $deployguard_is_pro ? '' : ' checked disabled'; ?> />
-                        <?php echo esc_html(Strings::get('include_image_sizes_desc')); ?>
-                    </label>
-                    <?php if (!$deployguard_is_pro) : ?>
-                    <p class="description" style="margin:4px 0 0 24px">
-                        <?php echo esc_html(Strings::get('include_image_sizes_pro_notice')); ?>
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php echo esc_html(Strings::get('upgrade_to_pro')); ?></a>
-                    </p>
-                    <?php endif; ?>
-                </div>
 
                 <div class="deployguard-section deployguard-full-file-row">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('exclude_folders_label')); ?></p>
