@@ -73,7 +73,7 @@ class PreflightAction
         }
 
         $mode           = $manifest['mode'] ?? '';
-        $is_backup_mode = in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup'], true);
+        $is_backup_mode = in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true);
 
         if ($is_backup_mode) {
             // Files-only package, no database involved — but it can only restore
@@ -101,6 +101,27 @@ class PreflightAction
                 'ok'   => $core_exists,
                 'note' => $note,
             ];
+
+            // Plugin Backup's own opt-in mirror of full_backup's equivalent
+            // check below (see that branch for the full reasoning) — only
+            // Plugin Backup mode can carry plugins_from_repo at all.
+            $plugins_from_repo = $manifest['plugin_backup']['plugins_from_repo'] ?? [];
+            if (!empty($plugins_from_repo)) {
+                $count = count($plugins_from_repo);
+                if (Environment::canDownload()) {
+                    $checks[] = [
+                        'name' => 'Plugin files',
+                        'ok'   => true,
+                        'note' => $count . ' plugin(s) not included in this backup will be downloaded from WordPress.org during install.',
+                    ];
+                } else {
+                    $checks[] = [
+                        'name' => 'Plugin files',
+                        'ok'   => false,
+                        'note' => $count . ' plugin(s) were left out of this backup to be fetched from WordPress.org, but this server cannot download files (enable cURL or allow_url_fopen).',
+                    ];
+                }
+            }
         } else {
             // DB connection
             if ($db_host || $db_user || $db_name) {
@@ -132,6 +153,30 @@ class PreflightAction
                     $checks[] = ['name' => 'WordPress core', 'ok' => true, 'note' => $note];
                 } else {
                     $checks[] = ['name' => 'WordPress core', 'ok' => false, 'note' => 'No WP core in ZIP, WP not installed, and server cannot download files (enable cURL or allow_url_fopen).'];
+                }
+
+                // "Include Plugin Files" was unchecked on export — plugins_from_repo
+                // lists which plugin directories are NOT in this ZIP and need
+                // fetching from WordPress.org during install (see TickFilesAction's
+                // 'plugins_download' phase). Re-checked against WordPress.org again
+                // at that point, not just trusted from export time — this check is
+                // only about whether THIS server can reach WordPress.org at all.
+                $plugins_from_repo = $manifest['full_backup']['plugins_from_repo'] ?? [];
+                if (!empty($plugins_from_repo)) {
+                    $count = count($plugins_from_repo);
+                    if (Environment::canDownload()) {
+                        $checks[] = [
+                            'name' => 'Plugin files',
+                            'ok'   => true,
+                            'note' => $count . ' plugin(s) not included in this backup will be downloaded from WordPress.org during install (each is re-verified as still available at that point).',
+                        ];
+                    } else {
+                        $checks[] = [
+                            'name' => 'Plugin files',
+                            'ok'   => false,
+                            'note' => $count . ' plugin(s) were left out of this backup to be fetched from WordPress.org, but this server cannot download files (enable cURL or allow_url_fopen). Re-export with "Include Plugin Files" checked, or fix downloading on this server.',
+                        ];
+                    }
                 }
             }
         }

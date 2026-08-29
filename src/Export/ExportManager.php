@@ -77,8 +77,13 @@ class ExportManager
      * Build a FileExporter configured with the job's excluded extensions.
      * Created per-call so the job's choices are always reflected.
      */
-    private function makeFileExporter(ExportJob $job, array $extra_patterns = [], array $top_level_excludes = [], bool $exclude_top_level_files = false): FileExporter
-    {
+    private function makeFileExporter(
+        ExportJob $job,
+        array $extra_patterns = [],
+        array $top_level_excludes = [],
+        bool $exclude_top_level_files = false,
+        array $exact_excludes = []
+    ): FileExporter {
         $patterns = array_map(function (string $ext): string {
             $ext = ltrim(trim($ext), '.');
             return $ext !== '' ? ('*.' . $ext) : '';
@@ -91,7 +96,7 @@ class ExportManager
             }
         }
 
-        return new FileExporter(array_filter(array_merge($patterns, $extra_patterns)), $top_level_excludes, $exclude_top_level_files);
+        return new FileExporter(array_filter(array_merge($patterns, $extra_patterns)), $top_level_excludes, $exclude_top_level_files, $exact_excludes);
     }
 
     /**
@@ -136,10 +141,60 @@ class ExportManager
      * FileExporter's $top_level_excludes) rather than a glob pattern, so a
      * sibling WordPress install's own nested wp-content folder — real content —
      * is never mistaken for the site's own top-level one. Any other prefix
-     * passes through $default unchanged.
+     * passes through $default unchanged, except 'files/wp-content/' — see the
+     * "Include Plugin Files" branch below.
      */
-    private function resolveScanFileExporter(ExportJob $job, string $dir, string $prefix, FileExporter $default): FileExporter
+    private function resolveScanFileExporter(ExportJob $job, string $dir, string $prefix, FileExporter $default, ?string $image_size_excludes_file = null): FileExporter
     {
+        // "Include Plugin Files" unchecked: job->plugins_from_repo (decided once,
+        // at init() time — see resolvePluginRepoAvailability()) lists the plugin
+        // slugs confirmed re-fetchable from WordPress.org; exclude just those
+        // directories from the wp-content walk, leaving mu-plugins, drop-ins,
+        // themes, and any plugin NOT on that list (custom/commercial/unarchived
+        // version) to be scanned and included as real files exactly as today.
+        if ($prefix === 'files/wp-content/') {
+            $extra_patterns = empty($job->plugins_from_repo) ? [] : $this->pluginExcludePatterns($job->plugins_from_repo);
+            // Chunked scan calls this once PER TICK (potentially hundreds of
+            // times on a large site) — passing $image_size_excludes_file (a
+            // path computed ONCE by tickFilesScanChunked()'s bootstrap block)
+            // avoids re-running the whole-media-library query and re-unserializing
+            // every attachment's metadata on every single tick, which was
+            // confirmed during review to risk OOM/timeout on a large library.
+            // The unchunked tickFilesScan() path calls this once per dir (two
+            // calls total for a whole export), where recomputing fresh really
+            // is cheap enough not to bother caching — it never passes this param.
+            if ($job->include_image_sizes) {
+                $exact_excludes = [];
+            } elseif ($image_size_excludes_file !== null) {
+                $exact_excludes = file_exists($image_size_excludes_file)
+                    ? file($image_size_excludes_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []
+                    : [];
+            } else {
+                $exact_excludes = $this->resolveGeneratedSizeExcludeSet();
+            }
+            if (empty($extra_patterns) && empty($exact_excludes)) {
+                return $default;
+            }
+            return $this->makeFileExporter($job, $extra_patterns, [], false, $exact_excludes);
+        }
+
+        // Media Files mode (media_backup) — its scan is rooted directly at the
+        // uploads dir (see resolveBackupDirs()), so exclude paths need to be
+        // bare uploads-relative (resolveGeneratedSizeRelPaths()), not the
+        // wp-content-relative shape the 'files/wp-content/' branch above uses.
+        if ($prefix === 'uploads/') {
+            if ($job->include_image_sizes) {
+                return $default;
+            }
+            $exact_excludes = $image_size_excludes_file !== null
+                ? (file_exists($image_size_excludes_file) ? file($image_size_excludes_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] : [])
+                : $this->resolveGeneratedSizeRelPaths();
+            if (empty($exact_excludes)) {
+                return $default;
+            }
+            return $this->makeFileExporter($job, [], [], false, $exact_excludes);
+        }
+
         if ($prefix !== 'files/core/') {
             return $default;
         }
@@ -173,6 +228,244 @@ class ExportManager
         return $this->makeFileExporter($job, $extra, $top_level, !$job->include_core);
     }
 
+    /**
+     * "Include Plugin Files" unchecked: checks every installed plugin against
+     * WordPress.org's plugin_information API and returns which ones can be
+     * safely excluded from the file scan (their EXACT installed version is
+     * still archived there — the installer re-downloads it on restore
+     * instead) versus which should stay as real files.
+     *
+     * Shares its version-resolution decision with ReinstallAjax.php via
+     * PluginVersionResolver — the "exact version no longer archived" case is
+     * handled in exactly one place, not reimplemented per caller.
+     *
+     * One blocking HTTP call per installed plugin (api.wordpress.org) — real
+     * wall-clock cost for a large plugin count. plugins_api() has no caching
+     * of its own, so the result is cached here in a short-lived transient:
+     * scan() (the Export Wizard's preview) and init() (when the export
+     * actually starts) both call this method, and without caching, a normal
+     * "scan, then click start" flow would pay this network cost TWICE in a
+     * row. 5 minutes is long enough to cover that flow but short enough that
+     * installing/removing a plugin mid-flow can't leave a stale answer for
+     * long — and even a stale answer is low-risk: anything not confirmed
+     * fetchable just falls back to being included as real files, never lost.
+     *
+     * DeployGuard's own plugin is never a candidate here — inherited for free
+     * from PluginDirs::all()'s own hard self-exclusion (same reasoning as
+     * AutoUpdateHooks's self-exclusion from WordPress's native auto-updater):
+     * replacing DeployGuard's own files while its own AJAX tick loop is
+     * mid-restore risks a later tick loading a half-written copy of itself.
+     * So DeployGuard's plugin is always backed up as real files, regardless
+     * of "Include Plugin Files", and never re-downloaded by the installer.
+     *
+     * @param string[] $only_slugs   Empty = every installed plugin (full_backup's
+     *        own use). Non-empty = check only these slugs (Plugin Backup mode,
+     *        via its own $plugin_backup_slugs, gated the same as full_backup
+     *        by the shared $include_plugin_files flag) —
+     *        narrower and typically cheap enough not to need the transient
+     *        cache below, which is scoped to the all-slugs/installed-mode
+     *        case only so the two call shapes can never collide.
+     * @param string   $version_mode 'installed' (pin to whatever's currently
+     *        installed — full_backup's only mode) or 'latest' (always resolve
+     *        to whatever WordPress.org currently serves, regardless of what's
+     *        installed here — Plugin Backup's own opt-in switch).
+     * @return array{fetchable: array<string,array{version:string,download_url:string,name:string}>, warnings: string[]}
+     */
+    private function resolvePluginRepoAvailability(array $only_slugs = [], string $version_mode = 'installed'): array
+    {
+        $use_cache = empty($only_slugs) && $version_mode === 'installed';
+        if ($use_cache) {
+            $cached = get_transient('deployguard_plugin_repo_availability');
+            if (is_array($cached) && isset($cached['fetchable'], $cached['warnings'])) {
+                return $cached;
+            }
+        }
+
+        if (!function_exists('plugins_api')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin-install.php';
+        }
+
+        $all = PluginDirs::all();
+        if (!empty($only_slugs)) {
+            $all = array_intersect_key($all, array_flip($only_slugs));
+        }
+
+        $fetchable = [];
+        $warnings  = [];
+
+        foreach ($all as $slug => $info) {
+            $installed_version = $info['version'];
+            $plugin_info = plugins_api('plugin_information', [
+                'slug'   => $slug,
+                'fields' => PluginVersionResolver::trimmedFields(),
+            ]);
+
+            $resolved = PluginVersionResolver::resolveDownloadUrl($plugin_info, $installed_version, $version_mode);
+            if ($resolved['download_url'] !== null) {
+                $fetchable[$slug] = [
+                    'version'      => $resolved['version'] ?? $installed_version,
+                    'download_url' => $resolved['download_url'],
+                    'name'         => $info['name'],
+                ];
+            } elseif ($resolved['on_repo']) {
+                // Hosted on WordPress.org, but this exact version is no longer
+                // archived there (an old site, or a pruned version) — the
+                // "dead link" case. Falls back to including real files rather
+                // than silently installing a different version on restore.
+                // Never fires in 'latest' mode — there's no specific version
+                // being pinned there to go missing.
+                $warnings[] = sprintf(
+                    'Plugin "%s" version %s is no longer archived on WordPress.org — its files were included in this backup instead of being fetched during restore.',
+                    $info['name'],
+                    $installed_version
+                );
+            }
+            // Not on WordPress.org at all (commercial/custom/private plugin)
+            // -> silently keep as real files, no warning; that's the expected,
+            // common case, not something worth alarming the admin about.
+        }
+
+        $result = ['fetchable' => $fetchable, 'warnings' => $warnings];
+        if ($use_cache) {
+            set_transient('deployguard_plugin_repo_availability', $result, 5 * MINUTE_IN_SECONDS);
+        }
+        return $result;
+    }
+
+    /**
+     * Thin wrapper around resolvePluginRepoAvailability() that also stores
+     * the result onto $job — the one place every "Include Plugin Files"
+     * mode (full_backup, plugin_backup, Selective/Tracking Deploy) writes
+     * $job->plugins_from_repo/$job->plugin_repo_warnings, so a future
+     * behavior change to how that result is applied only needs to happen
+     * here, not once per caller in init().
+     */
+    private function applyPluginRepoAvailability(ExportJob $job, array $slugs, string $version_mode): void
+    {
+        $availability              = $this->resolvePluginRepoAvailability($slugs, $version_mode);
+        $job->plugins_from_repo    = $availability['fetchable'];
+        $job->plugin_repo_warnings = $availability['warnings'];
+    }
+
+    /**
+     * True when $slug's directory should be left out of a file scan/archive
+     * entirely because "Include Plugin Files" is unchecked and this exact
+     * slug was confirmed fetchable from WordPress.org at init() time (see
+     * applyPluginRepoAvailability()) — shared by every mode's own directory-
+     * resolution method (resolveBackupDirs()'s plugin_backup case,
+     * resolveSelectiveFileDirs()'s plugin case) so the same decision is
+     * never reimplemented per caller.
+     */
+    private function isPluginFetchedFromRepo(ExportJob $job, string $slug): bool
+    {
+        return !$job->include_plugin_files && isset($job->plugins_from_repo[$slug]);
+    }
+
+    /**
+     * Glob patterns excluding each confirmed-fetchable plugin's directory from
+     * the wp-content walk — same '*\/folder/*' shape $job->exclude_folders
+     * already converts to (see makeFileExporter()), and matches a bare
+     * directory entry too since FileExporter::classifyEntry() appends a
+     * trailing '/' to a directory's own check path before matching.
+     *
+     * @param array<string,array{version:string,download_url:string,name:string}> $fetchable
+     * @return string[]
+     */
+    private function pluginExcludePatterns(array $fetchable): array
+    {
+        return array_map(fn(string $slug): string => '*/plugins/' . $slug . '/*', array_keys($fetchable));
+    }
+
+    /**
+     * "Include Image Sizes" unchecked: one bulk query across every
+     * attachment's postmeta (not per-attachment — the Full-Backup-scale
+     * generalization of resolveAttachmentPaths()'s equivalent per-attachment
+     * sizes loop, used by Selective Deploy's "related media" mode) building
+     * every generated-size file's path relative to WP_CONTENT_DIR (e.g.
+     * 'uploads/2024/03/photo-150x150.jpg') — an exact-match set for
+     * FileExporter's O(1) $exact_excludes, not a glob pattern (see
+     * FileExporter's constructor docblock for why: a media library can have
+     * tens of thousands of these, and a glob-pattern-per-file approach would
+     * make the scan scale with exclude count).
+     *
+     * Only ever excludes a SIZE file, never the original — an attachment's
+     * original stays in the backup regardless, so restore always has
+     * something to regenerate from.
+     *
+     * @param string $rel_prefix Prepended to every returned path — empty for a
+     *        walk based at WP_CONTENT_DIR (resolveScanFileExporter()'s real
+     *        'files/wp-content/' archiving pass), or 'wp-content/' for scan()'s
+     *        single whole-root estimate walk, which is based at ABSPATH instead.
+     * @return string[] paths relative to $rel_prefix's own base directory
+     */
+    private function resolveGeneratedSizeExcludeSet(string $rel_prefix = ''): array
+    {
+        global $wpdb;
+
+        // Derived rather than hardcoded as 'uploads/' — a site defining the
+        // UPLOADS constant, the legacy upload_path option, or (on multisite)
+        // a non-default per-site uploads location would otherwise make every
+        // exclude path silently never match anything this walk produces, so
+        // the checkbox would do nothing with no visible error. Bails out
+        // entirely (excluding nothing) if uploads somehow lives outside
+        // wp-content altogether, since neither of resolveScanFileExporter()'s
+        // two walks (wp-content, or the whole root) could exclude it anyway —
+        // Media Files mode (media_backup) doesn't have this limitation at all,
+        // since its own scan is rooted directly at the uploads dir regardless
+        // of where that is; see resolveGeneratedSizeRelPaths() for that case.
+        $basedir     = rtrim(str_replace('\\', '/', wp_get_upload_dir()['basedir']), '/');
+        $wpc         = rtrim(str_replace('\\', '/', WP_CONTENT_DIR), '/');
+        if (strpos($basedir . '/', $wpc . '/') !== 0) {
+            return [];
+        }
+        $uploads_rel = ltrim(substr($basedir, strlen($wpc)), '/') . '/';
+
+        $bare = $this->resolveGeneratedSizeRelPaths();
+        return array_values(array_unique(array_map(
+            fn(string $rel): string => $rel_prefix . $uploads_rel . $rel,
+            $bare
+        )));
+    }
+
+    /**
+     * Core query behind resolveGeneratedSizeExcludeSet() above, factored out
+     * so Media Files mode (media_backup) — whose own scan is rooted directly
+     * at the uploads dir, not wp-content — can use the SAME query without
+     * that method's wp-content-relative prefix math, which doesn't apply to
+     * a walk that's already based at the uploads folder itself.
+     *
+     * @return string[] paths relative to the uploads dir itself (e.g. '2024/03/photo-150x150.jpg')
+     */
+    private function resolveGeneratedSizeRelPaths(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $rows = $wpdb->get_results(
+            "SELECT pm1.meta_value AS attached_file, pm2.meta_value AS metadata
+             FROM `{$wpdb->postmeta}` pm1
+             INNER JOIN `{$wpdb->postmeta}` pm2 ON pm1.post_id = pm2.post_id AND pm2.meta_key = '_wp_attachment_metadata'
+             WHERE pm1.meta_key = '_wp_attached_file'"
+        );
+
+        $excludes = [];
+        foreach ($rows as $row) {
+            $meta = @unserialize($row->metadata, ['allowed_classes' => false]);
+            if (!is_array($meta) || empty($meta['sizes'])) {
+                continue;
+            }
+            $dir = dirname((string) $row->attached_file);
+            foreach ($meta['sizes'] as $size) {
+                if (empty($size['file'])) {
+                    continue;
+                }
+                $excludes[] = ($dir !== '' && $dir !== '.') ? $dir . '/' . $size['file'] : $size['file'];
+            }
+        }
+
+        return array_values(array_unique($excludes));
+    }
+
     // =========================================================================
     // Scan
     // =========================================================================
@@ -192,16 +485,46 @@ class ExportManager
             $warnings[] = 'PHP ZipArchive extension is not available.';
         }
 
-        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
             $fe   = new FileExporter();
             $dirs = $this->getBackupDirs($job);
+            $plugin_repo_warnings = [];
+            // Mirrors full_backup's own scan()-time inline availability check
+            // below — $job->plugins_from_repo isn't populated until init()
+            // runs (scan() is a separate, earlier preview request), so
+            // getBackupDirs() above still returns every plugin's directory
+            // at this point. Narrow the SIZE ESTIMATE only, here, without
+            // mutating $job — init() makes the real, persisted decision.
+            if ($job->plugin_backup && !$job->include_plugin_files) {
+                $availability   = $this->resolvePluginRepoAvailability($job->plugin_backup_slugs, $job->plugin_backup_version_mode);
+                $fetchable_dirs = array_map(
+                    fn(string $slug): string => WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $slug,
+                    array_keys($availability['fetchable'])
+                );
+                $dirs = array_diff_key($dirs, array_flip($fetchable_dirs));
+                // Advisory only, same as full_backup's equivalent below — kept
+                // in a SEPARATE variable and merged only into the returned
+                // 'warnings' key, never into $warnings itself, so a plugin
+                // whose exact version is no longer archived (still backed up
+                // as real files either way) never blocks can_proceed the way
+                // a real problem (unwritable dir, missing ZipArchive) does.
+                $plugin_repo_warnings = $availability['warnings'];
+            }
+            // Media Files' own "Include Generated Image Sizes" estimate —
+            // its scan is rooted directly at the uploads dir (see
+            // resolveBackupDirs()'s media_backup case), so the exclude set
+            // needs the bare uploads-relative paths, not resolveGeneratedSizeExcludeSet()'s
+            // wp-content-relative ones (see resolveGeneratedSizeRelPaths()'s own docblock).
+            if ($job->media_backup && !$job->include_image_sizes) {
+                $fe = new FileExporter([], [], false, $this->resolveGeneratedSizeRelPaths());
+            }
             $size = array_sum(array_map([$fe, 'estimateSize'], array_keys($dirs)));
-            $mode = $job->plugin_backup ? 'plugin_backup' : ($job->theme_backup ? 'theme_backup' : 'core_backup');
+            $mode = $job->plugin_backup ? 'plugin_backup' : ($job->theme_backup ? 'theme_backup' : ($job->media_backup ? 'media_backup' : 'core_backup'));
             return [
                 'mode'         => $mode,
                 'content_size' => $size,
                 'writable'     => $writable,
-                'warnings'     => $warnings,
+                'warnings'     => array_merge($warnings, $plugin_repo_warnings),
                 'can_proceed'  => $writable && class_exists('ZipArchive') && empty($warnings),
             ];
         }
@@ -224,10 +547,18 @@ class ExportManager
             // Database Only never scans/zips any files — skip the (potentially slow,
             // whole-root) size walk entirely rather than estimating a number the
             // export itself will never actually use.
+            $plugin_repo_warnings = [];
             if ($job->database_only) {
                 $content_size = 0;
             } else {
-                $fe           = $this->makeFileExporter($job, [], $this->coreFolderTopLevelExcludes($job), !$job->include_core);
+                $extra_excludes = [];
+                if (!$job->include_plugin_files) {
+                    $availability         = $this->resolvePluginRepoAvailability();
+                    $extra_excludes       = $this->pluginExcludePatterns($availability['fetchable']);
+                    $plugin_repo_warnings = $availability['warnings'];
+                }
+                $exact_excludes = $job->include_image_sizes ? [] : $this->resolveGeneratedSizeExcludeSet('wp-content/');
+                $fe           = $this->makeFileExporter($job, $extra_excludes, $this->coreFolderTopLevelExcludes($job), !$job->include_core, $exact_excludes);
                 $content_size = $fe->estimateSize(ABSPATH);
             }
 
@@ -241,7 +572,11 @@ class ExportManager
                 'table_counts' => $this->verboseExportLogging() ? $table_counts : null,
                 'content_size' => $content_size,
                 'writable'     => $writable,
-                'warnings'     => $warnings,
+                // Advisory only, mirrors the selective-scan $advisory_warnings pattern
+                // below — a plugin whose exact version is no longer archived on
+                // WordPress.org still gets backed up as real files (see
+                // resolvePluginRepoAvailability()), so this never blocks can_proceed.
+                'warnings'     => array_merge($warnings, $plugin_repo_warnings),
                 'can_proceed'  => $writable && class_exists('ZipArchive') && empty($warnings),
             ];
         }
@@ -363,12 +698,75 @@ class ExportManager
 
     public function init(ExportJob $job): string
     {
+        // Plugin/Theme/Core Backup have no Chunked Build control of their own —
+        // the Export Wizard's checkbox is Full-Backup-only (templates/export/
+        // wizard.php's .deployguard-full-file-row, export-wizard.js's
+        // gatherJob() only sets it in the isFullBackup() branch), and Safe
+        // Update's own bulk backup (assets/js/safe-update.js, potentially a
+        // dozen-plus whole plugin/theme directory trees bundled into ONE job)
+        // has no UI at all — yet both run through the exact same unchunked,
+        // single-call tickFilesScan()/tickFilesZipExec() shape Chunked Build
+        // exists to fix for Full Backup. Confirmed root cause of a real report:
+        // a 17-plugin Safe Update backup's single unchunked file-listing walk
+        // or single unchunked `zip` exec() call exceeded either PHP's
+        // max_execution_time or the host's own reverse-proxy/FPM read timeout,
+        // returning an HTML error page that broke the AJAX JSON response.
+        // Forced on unconditionally here rather than exposed as a setting —
+        // both chunked code paths already complete in a single tick when the
+        // work fits within one budget, so a small single-plugin backup costs
+        // the same number of ticks it always has; there is no downside to
+        // always chunking these three modes. full_backup is deliberately NOT
+        // touched — it keeps its explicit, user-controlled opt-in checkbox.
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
+            $job->chunked_build = true;
+        }
+
+        // "Include Plugin Files" unchecked: resolve which installed plugins are
+        // confirmed present on WordPress.org at their exact installed version
+        // BEFORE the job is serialized into state, so resolveBackupDirs()'s/
+        // resolveSelectiveFileDirs()'s file scan and ManifestBuilder both see
+        // the same, once-decided exclusion list — mirrors this method's own
+        // existing "decide once at init, not per-tick" approach for
+        // chunked_build above. Every mode sharing this flag (full_backup,
+        // plugin_backup, and Selective Deploy including its Tracking Deploy
+        // variant) funnels through the one applyPluginRepoAvailability()
+        // helper below — see its own docblock for why each call passes what
+        // it does. Skipped for Database Only (no file scan happens at all)
+        // and for theme/core Backup modes, which never touch this flag.
+        if ($job->full_backup && !$job->include_plugin_files && !$job->database_only) {
+            $this->applyPluginRepoAvailability($job, [], 'installed');
+        }
+
+        // Plugin Backup's own opt-in mirror of the above — only the
+        // specifically selected slugs are checked (not every installed
+        // plugin), and 'latest' mode resolves to whatever WordPress.org
+        // currently serves rather than pinning to what's installed here.
+        // Never applies to Safe Update's or Reinstall's own plugin_backup
+        // jobs (assets/js/safe-update.js), which build the job directly via
+        // POST and always explicitly send include_plugin_files=1 — see
+        // ExportJob's own docblock for why.
+        if ($job->plugin_backup && !$job->include_plugin_files) {
+            $this->applyPluginRepoAvailability($job, $job->plugin_backup_slugs, $job->plugin_backup_version_mode);
+        }
+
+        // Selective Deploy's own mirror of the above (also covers Tracking
+        // Deploy — export-wizard.js's gatherTrackingJob() sets the same
+        // $job->include_plugins/include_plugin_files fields, so it's
+        // indistinguishable from a manually configured Selective Deploy job
+        // here) — hardcoded to 'installed' rather than a version-mode field:
+        // neither has a version-mode UI at all, since a deploy should always
+        // match the exact version currently running here, never WordPress.org's
+        // 'latest'.
+        if ($job->include_plugins && !$job->include_plugin_files) {
+            $this->applyPluginRepoAvailability($job, $job->plugin_slugs, 'installed');
+        }
+
         $state_data = [
             'job'      => $job->toArray(),
             'progress' => 0,
         ];
 
-        if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
             $plugin_info = [];
             if ($job->plugin_backup) {
                 // Capture plugin info at init time so the manifest can record versions
@@ -482,7 +880,7 @@ class ExportManager
             $job  = ExportJob::fromArray($data['job']);
             $tick = $data['next_tick'];
 
-            if ($job->plugin_backup || $job->theme_backup || $job->core_backup) {
+            if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
                 return $this->tickFilesBackup($state, $data, $job, $tick, $job_id);
             }
 
@@ -780,13 +1178,32 @@ class ExportManager
                 $indexed[] = ['dir' => $dir, 'prefix' => $prefix];
             }
 
+            // Computed once here, not per-tick — see resolveScanFileExporter()'s
+            // own docblock for why re-running this whole-media-library query on
+            // every chunked tick was a real OOM/timeout risk on a large site.
+            // Scoped to full_backup/media_backup only — plugin/theme/core
+            // backup have no include_image_sizes concept at all (their own
+            // scan prefixes never match resolveScanFileExporter()'s image-
+            // exclude branches below), so there's nothing to compute for them.
+            // media_backup's own scan is rooted directly at the uploads dir
+            // (see resolveBackupDirs()), so it needs the bare uploads-relative
+            // paths (resolveGeneratedSizeRelPaths()), not the wp-content-relative
+            // ones full_backup's 'files/wp-content/' walk needs.
+            $image_size_excludes_file = null;
+            if (($job->full_backup || $job->media_backup) && !$job->include_image_sizes) {
+                $image_size_excludes_file = $tmp_dir . '/image_size_excludes.txt';
+                $excludes = $job->media_backup ? $this->resolveGeneratedSizeRelPaths() : $this->resolveGeneratedSizeExcludeSet();
+                file_put_contents($image_size_excludes_file, implode("\n", $excludes));
+            }
+
             $state->update([
-                'chunked_scan_dirs'    => $indexed,
-                'chunked_scan_idx'     => 0,
-                'chunked_scan_cursor'  => null,
-                'chunked_scan_map'     => [],
-                'chunked_scan_total'   => 0,
-                'chunked_scan_warning' => !empty($missing) ? ('Skipped (not found on disk): ' . implode(', ', $missing)) : null,
+                'chunked_scan_dirs'         => $indexed,
+                'chunked_scan_idx'          => 0,
+                'chunked_scan_cursor'       => null,
+                'chunked_scan_map'          => [],
+                'chunked_scan_total'        => 0,
+                'chunked_scan_warning'      => !empty($missing) ? ('Skipped (not found on disk): ' . implode(', ', $missing)) : null,
+                'image_size_excludes_file'  => $image_size_excludes_file,
             ]);
             $data = $state->get();
         }
@@ -804,7 +1221,7 @@ class ExportManager
         $entry_dir    = $dirs[$idx]['dir'];
         $entry_prefix = $dirs[$idx]['prefix'];
         $fe           = $this->makeFileExporter($job);
-        $scan_fe      = $this->resolveScanFileExporter($job, $entry_dir, $entry_prefix, $fe);
+        $scan_fe      = $this->resolveScanFileExporter($job, $entry_dir, $entry_prefix, $fe, $data['image_size_excludes_file'] ?? null);
 
         $list_file = $tmp_dir . '/' . sanitize_key($entry_prefix) . '_chunked_list.txt';
         $list      = new FileList($list_file);
@@ -1535,6 +1952,18 @@ class ExportManager
                 if ($narrow !== null && !isset($narrow[$slug])) {
                     continue;
                 }
+                // "Include Plugin Files" unchecked (Selective/Tracking
+                // Deploy's own default — same shared field/off-by-default
+                // polarity as full_backup/plugin_backup, see ExportJob's
+                // docblock): confirmed fetchable from WordPress.org at the
+                // exact installed version (job->plugins_from_repo, decided
+                // once at init() time — see applyPluginRepoAvailability()),
+                // so this plugin's directory is skipped entirely; the Import
+                // Wizard fetches it during restore instead
+                // (ImportManager::tickRestorePluginRepoDownload()).
+                if ($this->isPluginFetchedFromRepo($job, $slug)) {
+                    continue;
+                }
                 $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $slug;
                 if (is_dir($real_path) && !isset($dirs[$real_path])) {
                     $dirs[$real_path] = 'plugins/' . $slug . '/';
@@ -2173,8 +2602,9 @@ class ExportManager
         }
 
         // Bundled into every installer-eligible package (full_backup,
-        // plugin_backup, theme_backup, core_backup — ManifestBuilder only sets
-        // 'installer' for those, never for 'selective'), not just Full Backup —
+        // plugin_backup, theme_backup, core_backup, media_backup —
+        // ManifestBuilder only sets 'installer' for those, never for
+        // 'selective'), not just Full Backup —
         // the standalone download (ExportAjax::download_installer()) now serves
         // a package-agnostic, un-zipped extractor loader that expects
         // dg-installer/ to already be bundled inside whatever package it's
@@ -2308,13 +2738,13 @@ class ExportManager
         Fs::putContents($dest_path . '.meta', json_encode($this->buildMeta($job)));
 
         // Only a genuine Selective Deploy export advances the change-tracker —
-        // Plugin/Theme/Core Backup are same-site pre-update safety snapshots,
-        // not a deploy to another site, and Full Backup was never in scope
-        // either. See DeployTracker's class docblock. The Settings → Misc
-        // on/off toggle only gates this automatic path — resetAll() (seed on
-        // activation, toggle turned on, the manual "Reset baseline" button)
+        // Plugin/Theme/Core/Media Backup are same-site pre-update safety
+        // snapshots, not a deploy to another site, and Full Backup was never
+        // in scope either. See DeployTracker's class docblock. The Settings →
+        // Misc on/off toggle only gates this automatic path — resetAll() (seed
+        // on activation, toggle turned on, the manual "Reset baseline" button)
         // always runs regardless, since those are explicit actions.
-        if (!$job->plugin_backup && !$job->theme_backup && !$job->core_backup && !$job->full_backup) {
+        if (!$job->plugin_backup && !$job->theme_backup && !$job->core_backup && !$job->full_backup && !$job->media_backup) {
             $tracker = new DeployTracker();
             if ($tracker->isEnabled()) {
                 $tracker->updateAfterExport($job);
@@ -2384,6 +2814,20 @@ class ExportManager
                         if ($file === $self) {
                             break;
                         }
+                        // "Include Plugin Files" unchecked for this slug (the
+                        // same shared flag full_backup uses): it's confirmed
+                        // fetchable from WordPress.org (job->plugins_from_repo,
+                        // decided once at init() time — see resolvePluginRepoAvailability()),
+                        // so no directory is scanned for it here at all; the installer
+                        // fetches it during restore instead (TickFilesAction's
+                        // tickFilesBackupMode() download step). Counted as found, not
+                        // missing — a deliberate omission, never Safe Update's own or
+                        // Reinstall's plugin_backup jobs, which always explicitly send
+                        // include_plugin_files=1.
+                        if ($this->isPluginFetchedFromRepo($job, $real_dir)) {
+                            $found = true;
+                            break;
+                        }
                         $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
                         if (is_dir($real_path)) {
                             $dirs[$real_path] = 'plugins/' . $real_dir . '/';
@@ -2430,6 +2874,20 @@ class ExportManager
                     $abs . '/wp-admin'    => 'core/wp-admin/',
                     $abs . '/wp-includes' => 'core/wp-includes/',
                 ],
+                'missing' => [],
+            ];
+        }
+
+        if ($job->media_backup) {
+            // No per-item picker (unlike plugin/theme backup) — it's always
+            // every attachment, so there's nothing meaningful to select.
+            // uses wp_get_upload_dir() rather than assuming WP_CONTENT_DIR .
+            // '/uploads', so a site with a custom UPLOADS path/legacy
+            // upload_path option/multisite per-site uploads dir is still
+            // backed up correctly.
+            $uploads_dir = rtrim(str_replace('\\', '/', wp_get_upload_dir()['basedir']), '/');
+            return [
+                'dirs'    => [$uploads_dir => 'uploads/'],
                 'missing' => [],
             ];
         }
@@ -2492,6 +2950,7 @@ class ExportManager
         if ($job->plugin_backup) { return 'plugin-backup'; }
         if ($job->theme_backup)  { return 'theme-backup'; }
         if ($job->core_backup)   { return 'core-backup'; }
+        if ($job->media_backup)  { return 'media-backup'; }
         if ($job->full_backup)   { return 'full-backup'; }
         if ($job->tracking)      { return 'tracked'; }
         return 'content';
@@ -2532,6 +2991,7 @@ class ExportManager
         if ($job->plugin_backup) { return ['mode' => 'plugin_backup', 'subjects' => $job->plugin_backup_slugs]; }
         if ($job->theme_backup)  { return ['mode' => 'theme_backup',  'subjects' => $job->theme_backup_slugs]; }
         if ($job->core_backup)   { return ['mode' => 'core_backup',   'subjects' => []]; }
+        if ($job->media_backup)  { return ['mode' => 'media_backup',  'subjects' => []]; }
         if ($job->full_backup)   { return ['mode' => 'full_backup',   'subjects' => []]; }
         return ['mode' => 'selective', 'subjects' => $job->post_types ?: []];
     }

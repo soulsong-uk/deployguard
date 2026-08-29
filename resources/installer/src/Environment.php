@@ -53,6 +53,11 @@ class Environment
         switch ($mode) {
             case 'theme_backup': return ['prefix' => 'themes/',  'dest' => DEPLOYGUARD_INSTALLER_ROOT . '/wp-content/themes'];
             case 'core_backup':  return ['prefix' => 'core/',    'dest' => DEPLOYGUARD_INSTALLER_ROOT];
+            // Assumes the standard wp-content/uploads location — same
+            // documented limitation the plugin/theme cases above already
+            // have (no WordPress loaded here to ask wp_get_upload_dir() for
+            // a custom UPLOADS path/legacy upload_path option), not a new gap.
+            case 'media_backup': return ['prefix' => 'uploads/',  'dest' => DEPLOYGUARD_INSTALLER_ROOT . '/wp-content/uploads'];
             default:              return ['prefix' => 'plugins/', 'dest' => DEPLOYGUARD_INSTALLER_ROOT . '/wp-content/plugins'];
         }
     }
@@ -131,5 +136,80 @@ class Environment
             return null;
         }
         return $rel;
+    }
+
+    /**
+     * Drops a self-deleting mu-plugin that regenerates any attachment's image
+     * sizes missing on disk (see ThumbnailRegenerator — same class the live
+     * in-admin restore uses, delegated to rather than duplicated here so
+     * there's one implementation of the actual scan/regenerate logic).
+     * Shared by TickSqlAction (Full Backup's SQL-phase completion) and
+     * TickFilesAction (Media Files backup restore's completion — a mode that
+     * never reaches the SQL phase) since neither reaches WordPress on their
+     * own to run this.
+     *
+     * Regenerating potentially hundreds/thousands of images can't run as a
+     * single wp_loaded call — it would stall whatever request triggers it
+     * first. Instead this schedules a short recurring WP-Cron event that
+     * processes one time-budgeted batch per run (ThumbnailRegenerator::
+     * scanForMissing()'s own budget bounds each run), tracking its resume
+     * point in a small option, and unschedules + deletes itself once a full
+     * pass finds nothing left missing. Degrades gracefully (logs and gives
+     * up) if DeployGuard's own class isn't loadable for any reason, rather
+     * than looping forever or fataling a real visitor's request.
+     * If WP-Cron never fires at all (DISABLE_WP_CRON is common on managed
+     * hosts, and a Full Backup that included core restores wp-config.php
+     * verbatim), nothing would ever unschedule this event or delete this
+     * file — a fixed expiry (checked on the ONE event this mu-plugin's own
+     * add_action() call registers, so it costs nothing on requests that
+     * never fire it) bounds that to one week rather than forever.
+     * DAY_IN_SECONDS is a WordPress constant — not available here, this
+     * file runs entirely outside WordPress like the rest of the installer.
+     */
+    public static function dropRegenThumbsMuPlugin(string $mu_dir): void
+    {
+        @mkdir($mu_dir, 0755, true);
+        $regen_thumbs_deadline = time() + 7 * 86400;
+        file_put_contents(
+            $mu_dir . DIRECTORY_SEPARATOR . 'deployguard-regen-thumbs.php',
+            "<?php\n"
+            . "add_filter('cron_schedules', function (\$s) {\n"
+            . "    \$s['deployguard_regen_thumbs'] = ['interval' => 60, 'display' => 'DeployGuard thumbnail regeneration'];\n"
+            . "    return \$s;\n"
+            . "});\n"
+            . "if (!wp_next_scheduled('deployguard_regen_thumbs_event')) {\n"
+            . "    wp_schedule_event(time(), 'deployguard_regen_thumbs', 'deployguard_regen_thumbs_event');\n"
+            . "}\n"
+            . "add_action('deployguard_regen_thumbs_event', function () {\n"
+            . "    if (time() > " . (int) $regen_thumbs_deadline . ") {\n"
+            . "        wp_clear_scheduled_hook('deployguard_regen_thumbs_event');\n"
+            . "        delete_option('deployguard_regen_thumbs_cursor');\n"
+            . "        @unlink(__FILE__);\n"
+            . "        return;\n"
+            . "    }\n"
+            . "    if (!class_exists('DeployGuard\\\\Media\\\\ThumbnailRegenerator')) {\n"
+            . "        error_log('[DeployGuard] Thumbnail regeneration mu-plugin: DeployGuard class unavailable, giving up.');\n"
+            . "        wp_clear_scheduled_hook('deployguard_regen_thumbs_event');\n"
+            . "        @unlink(__FILE__);\n"
+            . "        return;\n"
+            . "    }\n"
+            . "    \$regenerator = new DeployGuard\\Media\\ThumbnailRegenerator();\n"
+            . "    \$last_id = (int) get_option('deployguard_regen_thumbs_cursor', 0);\n"
+            . "    \$scan = \$regenerator->scanForMissing(\$last_id);\n"
+            . "    if (\$scan['done']) {\n"
+            . "        if (!empty(\$scan['missing_ids'])) {\n"
+            . "            \$regenerator->regenerateBatch(\$scan['missing_ids']);\n"
+            . "        }\n"
+            . "        delete_option('deployguard_regen_thumbs_cursor');\n"
+            . "        wp_clear_scheduled_hook('deployguard_regen_thumbs_event');\n"
+            . "        @unlink(__FILE__);\n"
+            . "        return;\n"
+            . "    }\n"
+            . "    update_option('deployguard_regen_thumbs_cursor', \$scan['last_id'], false);\n"
+            . "    if (!empty(\$scan['missing_ids'])) {\n"
+            . "        \$regenerator->regenerateBatch(\$scan['missing_ids']);\n"
+            . "    }\n"
+            . "});\n"
+        );
     }
 }

@@ -16,6 +16,7 @@ use DeployGuard\Admin\Ajax\ImportHistoryAjax;
 use DeployGuard\Admin\Ajax\PackageAjax;
 use DeployGuard\Admin\Ajax\ReinstallAjax;
 use DeployGuard\Admin\Ajax\SafeUpdateAjax;
+use DeployGuard\Admin\Ajax\ThumbnailRegenAjax;
 use DeployGuard\Export\DeployTracker;
 use DeployGuard\AutoBackup\AutoBackupHooks;
 use DeployGuard\AutoUpdate\AutoUpdateHooks;
@@ -83,6 +84,7 @@ class Plugin
             (new ExportAjax())->register();
             (new ImportAjax())->register();
             (new ImportHistoryAjax())->register();
+            (new ThumbnailRegenAjax())->register();
             (new PackageAjax())->register();
 
             // These 3 classes are physically absent from the free build's zip

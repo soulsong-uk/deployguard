@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.35
+Stable tag: 1.8.39
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,34 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.39 =
+* Add: "Include Plugin Files" and "Include Generated Image Sizes" are now Pro-only everywhere they appear (Full Backup, Plugin Backup, Media Files, Selective Deploy, Tracking Deploy) — enforced server-side, not just in the UI, so a crafted request can't bypass it on Free/wporg
+* Fix: automatic pre-update plugin backups now always bundle real plugin files instead of silently relying on a WordPress.org re-fetch during restore, matching their own safety-first design intent
+* Add: dev-only "(Pro)" badge shown next to every Pro-gated feature when logged in as the plugin's own developer, to make Free/Pro boundaries visible while working in the Pro source tree
+* Add: redesigned the Settings screen's Upgrade tab with a hero section and an icon-based feature-card grid for Free and Pro, viewable by the developer on the Pro build without switching to a Free build
+* Add: dark-mode support for the Upgrade tab's feature-card panels, matching the rest of DeployGuard's existing dark-mode styling
+
+= 1.8.38 =
+* Add: new "Media Files" export type for backing up the whole uploads folder on its own, with the same "Include Generated Image Sizes" option as Full Backup — restorable via both the Import Wizard and the standalone installer
+* Add: Selective Deploy's media option is now "Files used by post types" (the old whole-library "all uploads" mode was removed)
+* Add: "Include Plugin Files" option for Selective Deploy and Tracking Deploy, re-downloading confirmed WordPress.org plugins during import instead of bundling them, always using the exact version installed here (no "latest version" choice, unlike Plugin Backup)
+* Fix: a Full Backup restored through the in-admin Import Wizard (as opposed to the standalone installer) now also re-downloads WordPress.org plugins that were excluded via "Include Plugin Files", instead of leaving them missing on disk after restore
+* Fix: Full Backup's Exclude Folders picker now rescans available folders immediately before every Scan and Build, instead of only when first switching to Full Backup mode, so it no longer offers deleted folders or misses newly created ones
+* Fix: the Export Wizard's "type of deploy" radio buttons no longer become selectable again once a build finishes
+* Add: an animated spinner and live elapsed-time counter next to every Scan button, since a WordPress.org plugin-availability check can take a long time with no other progress feedback
+* Fix: DeployGuard's own admin panels, notices, and package/import lists now switch to dark grey under third-party WordPress dark-mode plugins instead of staying white
+* Change: Plugin Backup's "Version to Fetch" section is now hidden (not just disabled) when "Include Plugin Files" is checked; on Selective Deploy, Theme Settings moved directly after Theme Files
+* Housekeeping: standardized and corrected the "Include Plugin Files" description text across Full Backup, Plugin Backup, Selective Deploy, and Tracking Deploy to accurately reflect each mode's real behavior
+
+= 1.8.37 =
+* Add: new "Include Plugin Files" option for Full Backup — plugins confirmed available on WordPress.org can be left out of the backup and re-downloaded from WordPress.org during install instead, shrinking backup size; warns if a plugin's exact installed version is no longer archived there so it's included as a real file instead
+* Fix: restoring a Full Backup through the in-admin Import (as opposed to the standalone installer) now always skips DeployGuard's own plugin folder, since overwriting its own running files mid-restore risked corrupting the import
+* Housekeeping: Full Backup's WordPress.org plugin-availability check no longer runs twice in a row (once during scan, again when the export starts) — the scan's result is now reused, so a site with many plugins no longer waits through the same check twice
+
+= 1.8.36 =
+* Fix: Safe Update could fail with a JSON error when backing up many plugins at once (e.g. 17) — the combined backup job's file-listing and archiving steps ran as one unchunked call that could exceed the server's execution or reverse-proxy timeout; Plugin/Theme/Core Backup jobs now always build in chunks like Full Backup's optional Chunked Build setting, and Safe Update's own error handling now shows a real message instead of a raw JSON parse error and cleans up a failed job's temp files immediately
+* Add: Tracking Deploy now also detects a plugin or theme that was changed by manually replacing its files (FTP, a plugin ZIP re-upload, etc.) even when its version number didn't change, using the same modification-time approach already used for pages/posts
 
 = 1.8.35 =
 * Fix: package name fields (Tracking Deploy, Full Backup, Plugin Backup, Theme Backup) no longer bleed a typed name across different browser tabs/windows — now per-tab only via sessionStorage instead of localStorage/a site-wide option, and every mode gets a real editable default instead of a bare placeholder

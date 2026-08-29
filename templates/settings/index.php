@@ -10,6 +10,10 @@
  */
 defined('ABSPATH') || exit;
 $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
+// Dev-only visual aid (see DevPreview's own docblock) — '' for every real
+// user; only ever renders anything for the plugin's own developer, so this
+// is safe to echo unescaped everywhere below (it already escapes itself).
+$deployguard_pro_badge = \DeployGuard\Licensing\DevPreview::badge();
 
 // Computed before $deployguard_tabs so the Cleanup tab below can be added
 // conditionally — like the Upgrade tab, it only exists in the tab list at
@@ -533,6 +537,17 @@ $daily_summary_hour     = isset($daily_summary_settings['hour']) ? max(0, min(23
         <input type="hidden" name="action" value="deployguard_reset_settings" />
         <?php submit_button(__('Reset All Settings', 'deployguard'), 'secondary', 'submit', false); ?>
     </form>
+    </div>
+
+    <div class="deployguard-section">
+    <p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></p>
+    <p class="description">
+        <?php esc_html_e('A Full Backup made with "Include Generated Image Sizes" unchecked regenerates thumbnail/medium/large sizes automatically during restore. Use this if that didn\'t complete on its own (e.g. WP-Cron not running), or to repair any attachment with missing image sizes for any other reason. Safe to run any time — it only regenerates what\'s actually missing on disk.', 'deployguard'); ?>
+    </p>
+    <p>
+        <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></button>
+        <span id="deployguard-regen-thumbs-status" style="margin-left:8px"></span>
+    </p>
     </div>
     </div>
     <?php endif; ?>

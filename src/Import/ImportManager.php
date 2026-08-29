@@ -135,7 +135,7 @@ class ImportManager
 
             $import_mode = $manifest['mode'] ?? 'selective';
 
-            if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup'], true)) {
+            if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true)) {
                 $state->set([
                     'job'       => $job->toArray(),
                     'manifest'  => $manifest,
@@ -284,7 +284,7 @@ class ImportManager
             $tick        = $data['next_tick'];
             $import_mode = ($data['manifest']['mode'] ?? 'selective');
 
-            if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup'], true)) {
+            if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true)) {
                 $result = $this->tickBackupRestore($state, $data, $job, $tick, $import_mode);
             } elseif ($job->full_restore) {
                 $result = $this->tickFullRestore($state, $data, $job, $tick);
@@ -329,9 +329,20 @@ class ImportManager
             // Unified restore ticks
             case 'restore_backup_scan':  return $this->tickRestoreBackupScan($state, $data, $mode);
             case 'restore_backup_batch': return $this->tickRestoreBackupBatch($state, $data, $mode);
+            case 'restore_plugin_repo_download': return $this->tickRestorePluginRepoDownload($state, $data, $mode);
             case 'done':
                 $this->recordBackupRestoreHistory($data, $mode);
-                return $this->tickDone($state, $state->id(), $job);
+                $response = $this->tickDone($state, $state->id(), $job);
+                // No database restore in this mode to wait for (files-only,
+                // like every other backup-restore mode) — safe to signal the
+                // client to start polling deployguard_regen_thumbs_tick
+                // immediately, unlike full_restore/selective which must wait
+                // for $swapper->swap()/upsert() to finish first (see swap()'s
+                // own comment on this).
+                if ($mode === 'media_backup' && empty($data['manifest']['media_backup']['include_image_sizes'])) {
+                    $response['regen_thumbs'] = true;
+                }
+                return $response;
         }
         return ['error' => 'Unknown backup restore tick: ' . $tick, 'done' => true];
     }
@@ -367,6 +378,11 @@ class ImportManager
             case 'core_backup':
                 $subjects = ($manifest['core_backup']['dirs'] ?? []) ?: ['wp-admin', 'wp-includes'];
                 break;
+            case 'media_backup':
+                // No per-item picker for media_backup (always the whole
+                // uploads folder) — nothing to list, unlike the other modes.
+                $subjects = ['uploads'];
+                break;
         }
         $subjects = array_values(array_filter($subjects));
 
@@ -383,11 +399,37 @@ class ImportManager
         );
     }
 
+    /**
+     * Plugin Backup's own opt-in mirror of the standalone installer's
+     * plugins_download phase (TickFilesAction::tickPluginsDownload()) — a
+     * package built with "Include Plugin Files" unchecked never had files for
+     * its confirmed-fetchable plugins in the ZIP at all, so every completion
+     * point below (system-unzip's immediate done, the PHP-ZipArchive
+     * fallback's zero-files case, and the normal batch-extraction finish)
+     * must route through this instead of straight to 'done' whenever any
+     * are pending — otherwise this live restore path would silently finish
+     * "successfully" with those plugins simply missing, which is exactly
+     * the bug reported: dg-installer.php downloads them correctly because
+     * it already has this phase; this in-admin path never did.
+     */
+    private function nextTickAfterBackupFiles(array $data, string $mode): string
+    {
+        if ($mode === 'plugin_backup' && !empty($data['manifest']['plugin_backup']['plugins_from_repo'] ?? [])) {
+            return 'restore_plugin_repo_download';
+        }
+        return 'done';
+    }
+
     private function backupPrefixDest(string $mode): array
     {
         switch ($mode) {
             case 'theme_backup': return ['prefix' => 'themes/', 'dest' => get_theme_root()];
             case 'core_backup':  return ['prefix' => 'core/',   'dest' => rtrim(str_replace('\\', '/', ABSPATH), '/')];
+            // wp_get_upload_dir() rather than assuming WP_CONTENT_DIR . '/uploads' —
+            // matches ExportManager::resolveBackupDirs()'s own media_backup case,
+            // so a custom UPLOADS path/legacy upload_path option is honored on
+            // restore the same way it was on export.
+            case 'media_backup': return ['prefix' => 'uploads/', 'dest' => rtrim(str_replace('\\', '/', wp_get_upload_dir()['basedir']), '/')];
             default:             return ['prefix' => 'plugins/', 'dest' => WP_PLUGIN_DIR];
         }
     }
@@ -444,19 +486,20 @@ class ImportManager
 
             if ($unzip_ok) {
                 $this->clearUpdateCache($mode);
-                $state->update(['next_tick' => 'done', 'progress' => 95]);
+                $next = $this->nextTickAfterBackupFiles($data, $mode);
+                $state->update(['next_tick' => $next, 'progress' => 95]);
                 return [
                     'tick'      => 'restore_backup_scan',
                     'done'      => false,
                     'progress'  => 95,
-                    'next_tick' => 'done',
+                    'next_tick' => $next,
                     'message'   => 'Files restored',
                 ];
             }
             // Fall through to the PHP ZipArchive path below on unzip failure.
         }
 
-        return $this->tickRestoreBackupScanPhpZipFallback($state, $zip_path, $tmp_dir, $prefix, $dest, $selected_slugs);
+        return $this->tickRestoreBackupScanPhpZipFallback($state, $data, $mode, $zip_path, $tmp_dir, $prefix, $dest, $selected_slugs);
     }
 
     /**
@@ -468,6 +511,8 @@ class ImportManager
      */
     private function tickRestoreBackupScanPhpZipFallback(
         ImportState $state,
+        array $data,
+        string $mode,
         string $zip_path,
         string $tmp_dir,
         string $prefix,
@@ -489,8 +534,9 @@ class ImportManager
             $total = count($entries);
         }
 
+        $next_when_empty = $this->nextTickAfterBackupFiles($data, $mode);
         $state->update([
-            'next_tick'       => $total > 0 ? 'restore_backup_batch' : 'done',
+            'next_tick'       => $total > 0 ? 'restore_backup_batch' : $next_when_empty,
             'files_total'     => $total,
             'files_offset'    => 0,
             'files_list_file' => $list_file,
@@ -503,7 +549,7 @@ class ImportManager
             'total'     => $total,
             'done'      => false,
             'progress'  => 20,
-            'next_tick' => $total > 0 ? 'restore_backup_batch' : 'done',
+            'next_tick' => $total > 0 ? 'restore_backup_batch' : $next_when_empty,
             'message'   => "Found {$total} files to restore",
         ];
     }
@@ -530,10 +576,11 @@ class ImportManager
             $this->clearUpdateCache($mode);
         }
 
+        $next = $done ? $this->nextTickAfterBackupFiles($data, $mode) : 'restore_backup_batch';
         $state->update([
             'files_offset' => $result['new_offset'],
             'progress'     => $progress,
-            'next_tick'    => $done ? 'done' : 'restore_backup_batch',
+            'next_tick'    => $next,
         ]);
 
         return [
@@ -541,7 +588,7 @@ class ImportManager
             'extracted' => $result['extracted'],
             'done'      => false,
             'progress'  => $progress,
-            'next_tick' => $done ? 'done' : 'restore_backup_batch',
+            'next_tick' => $next,
             'message'   => $this->verboseImportLogging()
                 ? 'Restoring files (' . $result['new_offset'] . '/' . $total . ')'
                 : ($done ? "Restored {$total} files" : ''),
@@ -552,6 +599,178 @@ class ImportManager
     {
         if ($mode === 'plugin_backup') { delete_site_transient('update_plugins'); }
         if ($mode === 'theme_backup')  { delete_site_transient('update_themes');  }
+    }
+
+    /**
+     * Per-mode config for tickRestorePluginRepoDownload(): which manifest key
+     * holds this restore's plugins_from_repo list, and what slice of the
+     * overall progress bar this phase occupies. Plugin Backup's own restore
+     * has nothing left after this but 'done'; Selective Deploy still has
+     * theme files/media/swap potentially ahead of it (see progressFor()'s
+     * map); Full Restore continues on to its own swap-preview step (see
+     * afterFullRestoreFiles()) — a live in-admin mirror of the standalone
+     * installer's TickFilesAction::tickPluginsDownload() phase for a Full
+     * Backup restore, which Full Restore never had until now.
+     *
+     * @return array{manifest_key: string, progress_base: int, progress_span: int}
+     */
+    private function pluginRepoDownloadConfig(string $mode): array
+    {
+        switch ($mode) {
+            case 'selective':
+                return ['manifest_key' => 'content', 'progress_base' => 77, 'progress_span' => 2];
+            case 'full_restore':
+                return ['manifest_key' => 'full_backup', 'progress_base' => 88, 'progress_span' => 7];
+            default:
+                return ['manifest_key' => 'plugin_backup', 'progress_base' => 90, 'progress_span' => 8];
+        }
+    }
+
+    /**
+     * Shared by Plugin Backup, Selective/Tracking Deploy, and Full Restore's
+     * own live in-admin restore paths — one plugin per tick via WordPress's
+     * own Plugin_Upgrader (the same mechanism ReinstallAjax.php already uses
+     * successfully for its repair-in-place feature), rather than the
+     * standalone installer's raw-cURL + manual ZIP extraction (unnecessary
+     * here since WordPress is already loaded). If the pinned/backed-up
+     * version's own install fails, re-queries plugins_api() for whatever
+     * version WordPress.org currently serves and installs THAT instead
+     * (PluginVersionResolver's 'latest' mode), with a clear warning — same
+     * fallback logic the installer applies, just reached through
+     * plugins_api() instead of a raw JSON call since WordPress is available
+     * here. Only falls through to "not restored" if that also fails.
+     */
+    private function tickRestorePluginRepoDownload(ImportState $state, array $data, string $mode = 'plugin_backup'): array
+    {
+        ['manifest_key' => $manifest_key, 'progress_base' => $progress_base, 'progress_span' => $progress_span]
+            = $this->pluginRepoDownloadConfig($mode);
+        $plugins_from_repo = $data['manifest'][$manifest_key]['plugins_from_repo'] ?? [];
+        $slugs = array_keys($plugins_from_repo);
+        $total = count($slugs);
+        $index = (int) ($data['plugins_download_index'] ?? 0);
+        $warnings = $data['plugin_download_warnings'] ?? [];
+
+        if ($index >= $total) {
+            switch ($mode) {
+                case 'selective':
+                    $next = $this->selectiveNextTick(
+                        'plugin_files_batch_import',
+                        $data['has_media'] ?? false,
+                        $data['has_plugin_files'] ?? false,
+                        $data['has_theme_files'] ?? false
+                    );
+                    $progress = $this->progressFor($next);
+                    break;
+                case 'full_restore':
+                    $next     = 'swap';
+                    $progress = $progress_base + $progress_span;
+                    break;
+                default:
+                    $next     = 'done';
+                    $progress = 98;
+            }
+            $state->update(['next_tick' => $next, 'progress' => $progress]);
+            $msg = 'Plugin files downloaded.' . (!empty($warnings) ? ' ' . count($warnings) . ' warning(s) — see the log.' : '');
+            return ['tick' => 'restore_plugin_repo_download', 'done' => false, 'progress' => $progress, 'next_tick' => $next, 'message' => $msg];
+        }
+
+        $slug  = $slugs[$index];
+        $entry = $plugins_from_repo[$slug];
+        $name  = (string) ($entry['name'] ?? $slug);
+
+        // Split into an announce tick (this one — returns immediately, no
+        // work done yet) and a work tick (the next poll, which actually
+        // blocks on the download) so the log genuinely shows "Downloading
+        // X" BEFORE the slow part happens, not just "Downloaded X" once the
+        // whole thing is already over — Plugin_Upgrader::install() below is
+        // a single blocking call with no progress callback of its own, so
+        // there's no other point during the download itself a message could
+        // come from.
+        if ((int) ($data['plugins_download_announced'] ?? -1) !== $index) {
+            $progress = $progress_base + (int) round($index / max($total, 1) * $progress_span);
+            $state->update([
+                'plugins_download_announced' => $index,
+                'progress'                   => min($progress, $progress_base + $progress_span),
+                'next_tick'                  => 'restore_plugin_repo_download',
+            ]);
+            return [
+                'tick'      => 'restore_plugin_repo_download',
+                'done'      => false,
+                'progress'  => min($progress, $progress_base + $progress_span),
+                'next_tick' => 'restore_plugin_repo_download',
+                'message'   => "Downloading \"{$name}\" from WordPress.org… (" . ($index + 1) . "/{$total})",
+            ];
+        }
+
+        if (!function_exists('plugins_api')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin-install.php';
+        }
+        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader-skin.php';
+        require_once ABSPATH . 'wp-admin/includes/class-plugin-upgrader.php';
+
+        // Reported per-plugin below (not just a bare index count) — each of
+        // these Plugin_Upgrader::install() calls is a real, potentially
+        // slow, blocking download, and this tick's response is the only
+        // point the browser learns anything happened, since the whole
+        // download already finished by the time this method returns.
+        $item_message = '';
+
+        $installed = false;
+        if (class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader') && !empty($entry['download_url'])) {
+            $skin     = new \WP_Ajax_Upgrader_Skin();
+            $upgrader = new \Plugin_Upgrader($skin);
+            $result   = $upgrader->install((string) $entry['download_url'], ['overwrite_package' => true]);
+            $installed = !is_wp_error($result) && $result !== false && $result !== null;
+        }
+
+        if ($installed) {
+            $item_message = "Downloaded \"{$name}\" from WordPress.org.";
+        } else {
+            $info   = plugins_api('plugin_information', ['slug' => $slug, 'fields' => \DeployGuard\Export\PluginVersionResolver::trimmedFields()]);
+            $latest = \DeployGuard\Export\PluginVersionResolver::resolveDownloadUrl($info, (string) ($entry['version'] ?? ''), 'latest');
+            $fallback_installed = false;
+
+            if (!empty($latest['download_url']) && class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader')) {
+                $skin2     = new \WP_Ajax_Upgrader_Skin();
+                $upgrader2 = new \Plugin_Upgrader($skin2);
+                $result2   = $upgrader2->install($latest['download_url'], ['overwrite_package' => true]);
+                $fallback_installed = !is_wp_error($result2) && $result2 !== false && $result2 !== null;
+            }
+
+            if ($fallback_installed) {
+                $item_message = "Downloaded \"{$name}\" (current version — its exact backed-up version is no longer on WordPress.org).";
+                $warnings[] = sprintf(
+                    'Plugin "%s" version %s is no longer available on WordPress.org — installed the current version (%s) instead. Verify it still works as expected.',
+                    $name,
+                    $entry['version'] ?? '?',
+                    $latest['version'] ?? 'latest'
+                );
+            } else {
+                $item_message = "Could not download \"{$name}\" from WordPress.org — skipped.";
+                $warnings[] = sprintf(
+                    'Could not download "%s" from WordPress.org — it was not included in this backup and was not restored. Reinstall it manually if needed.',
+                    $name
+                );
+            }
+        }
+
+        $index++;
+        $progress = $progress_base + (int) round($index / max($total, 1) * $progress_span);
+        $state->update([
+            'plugins_download_index'   => $index,
+            'plugin_download_warnings' => $warnings,
+            'progress'                 => min($progress, $progress_base + $progress_span),
+            'next_tick'                => 'restore_plugin_repo_download',
+        ]);
+
+        return [
+            'tick'      => 'restore_plugin_repo_download',
+            'done'      => false,
+            'progress'  => min($progress, $progress_base + $progress_span),
+            'next_tick' => 'restore_plugin_repo_download',
+            'message'   => "{$item_message} ({$index}/{$total})",
+        ];
     }
 
     private function tickRestorePluginScan(ImportState $state, array $data): array
@@ -637,6 +856,8 @@ class ImportManager
                 return $this->tickRestoreFilesScan($state, $data, $job);
             case 'restore_files_batch':
                 return $this->tickRestoreFilesBatch($state, $data, $job);
+            case 'restore_plugin_repo_download':
+                return $this->tickRestorePluginRepoDownload($state, $data, 'full_restore');
             case 'swap':
                 return $this->tickRestoreSwapPreview($state, $data);
             case 'done':
@@ -740,10 +961,21 @@ class ImportManager
         $zip_path  = $data['job']['package_path'] ?? '';
 
         $importer = new FileImporter();
-        $total    = $importer->listFiles($zip_path, $files_dir . 'wp-content/', $list_file);
+        // Full Backup always includes DeployGuard's own plugin folder (like
+        // any other plugin), and the standalone installer restores it fine —
+        // but THIS is the live, in-admin restore path, running inside
+        // DeployGuard's own actively-executing AJAX tick loop. Overwriting
+        // its own files mid-request risks a later tick loading a half-
+        // written copy of itself, the same reason PluginDirs::all() already
+        // self-excludes everywhere else a plugin gets selected/replaced.
+        // Skip it here unconditionally rather than write it and hope nothing
+        // reloads it before the request ends.
+        $exclude = ['plugins/' . \DeployGuard\Export\PluginDirs::selfSlug() . '/'];
+        $total    = $importer->listFiles($zip_path, $files_dir . 'wp-content/', $list_file, $exclude);
+        $next     = $total > 0 ? 'restore_files_batch' : $this->afterFullRestoreFiles($data);
 
         $state->update([
-            'next_tick'       => $total > 0 ? 'restore_files_batch' : 'swap',
+            'next_tick'       => $next,
             'files_total'     => $total,
             'files_offset'    => 0,
             'files_list_file' => $list_file,
@@ -755,9 +987,31 @@ class ImportManager
             'total'     => $total,
             'done'      => false,
             'progress'  => 62,
-            'next_tick' => $total > 0 ? 'restore_files_batch' : 'swap',
+            'next_tick' => $next,
             'message'   => "Found {$total} files to restore",
         ];
+    }
+
+    /**
+     * Every exit point of Full Restore's files phase (no wp-content files at
+     * all, or the batch loop finishing) must route through
+     * 'restore_plugin_repo_download' first whenever this Full Backup left
+     * any confirmed-WordPress.org-fetchable plugins out of the ZIP
+     * (manifest.full_backup.plugins_from_repo) — mirrors
+     * afterSelectivePluginFiles()'s identical reasoning for Selective/
+     * Tracking Deploy. Without this, a Full Backup built with "Include
+     * Plugin Files" unchecked and restored through the live Import Wizard
+     * (as opposed to the standalone installer, which already has this via
+     * TickFilesAction::tickPluginsDownload()) finished with those plugins
+     * silently missing from disk while the restored active_plugins option
+     * still listed them as active.
+     */
+    private function afterFullRestoreFiles(array $data): string
+    {
+        if (!empty($data['manifest']['full_backup']['plugins_from_repo'])) {
+            return 'restore_plugin_repo_download';
+        }
+        return 'swap';
     }
 
     private function tickRestoreFilesBatch(ImportState $state, array $data, ImportJob $job): array
@@ -778,7 +1032,7 @@ class ImportManager
         $state->update([
             'files_offset' => $result['new_offset'],
             'progress'     => $progress,
-            'next_tick'    => $result['done'] ? 'swap' : 'restore_files_batch',
+            'next_tick'    => $result['done'] ? $this->afterFullRestoreFiles($data) : 'restore_files_batch',
         ]);
 
         $current = $state->get();
@@ -958,6 +1212,10 @@ class ImportManager
 
         if ($tick === 'plugin_files_batch_import') {
             return $this->tickPluginFilesBatchImport($state, $data);
+        }
+
+        if ($tick === 'restore_plugin_repo_download') {
+            return $this->tickRestorePluginRepoDownload($state, $data, 'selective');
         }
 
         if ($tick === 'theme_files_scan_import') {
@@ -1262,6 +1520,33 @@ class ImportManager
         return $response;
     }
 
+    /**
+     * Every exit point of the plugin-files phase (empty selection, system-unzip
+     * fast path, PHP-fallback with nothing to batch, PHP-fallback batch done)
+     * must route through 'restore_plugin_repo_download' first whenever this
+     * package left any confirmed-WordPress.org-fetchable plugins out of the
+     * ZIP (manifest.content.plugins_from_repo — see ExportManager::init()'s
+     * Selective Deploy mirror of plugin_backup's own "Include Plugin Files"
+     * flag) — those were never real files in the package to begin with,
+     * regardless of what's checked in the Import Wizard's restore picker,
+     * same as plugin_backup's own restore already does unconditionally.
+     * $current is passed straight through to selectiveNextTick() unchanged
+     * so the no-repo-download case behaves exactly as it did before this
+     * existed.
+     */
+    private function afterSelectivePluginFiles(array $data, string $current): string
+    {
+        if (!empty($data['manifest']['content']['plugins_from_repo'])) {
+            return 'restore_plugin_repo_download';
+        }
+        return $this->selectiveNextTick(
+            $current,
+            $data['has_media'] ?? false,
+            $data['has_plugin_files'] ?? false,
+            $data['has_theme_files'] ?? false
+        );
+    }
+
     private function tickPluginFilesScanImport(ImportState $state, array $data): array
     {
         $zip_path = $data['job']['package_path'] ?? '';
@@ -1275,12 +1560,7 @@ class ImportManager
         $selected_slugs = $this->sanitizeSlugs($data['manifest']['content']['plugin_slugs'] ?? []);
 
         if (empty($selected_slugs)) {
-            $next = $this->selectiveNextTick(
-                'plugin_files_scan_import',
-                $data['has_media'] ?? false,
-                $data['has_plugin_files'] ?? false,
-                $data['has_theme_files'] ?? false
-            );
+            $next = $this->afterSelectivePluginFiles($data, 'plugin_files_scan_import');
             $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
             return ['tick' => 'plugin_files_scan_import', 'done' => false,
                     'progress' => $this->progressFor($next), 'next_tick' => $next,
@@ -1300,12 +1580,7 @@ class ImportManager
             }
             if ($all_ok) {
                 delete_site_transient('update_plugins');
-                $next = $this->selectiveNextTick(
-                    'plugin_files_batch_import',
-                    $data['has_media'] ?? false,
-                    $data['has_plugin_files'] ?? false,
-                    $data['has_theme_files'] ?? false
-                );
+                $next = $this->afterSelectivePluginFiles($data, 'plugin_files_batch_import');
                 $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
                 return ['tick' => 'plugin_files_scan_import', 'done' => false,
                         'progress' => $this->progressFor($next), 'next_tick' => $next,
@@ -1327,12 +1602,7 @@ class ImportManager
         file_put_contents($list_file, json_encode($entries));
         $total = count($entries);
 
-        $next = $total > 0 ? 'plugin_files_batch_import' : $this->selectiveNextTick(
-            'plugin_files_scan_import',
-            $data['has_media'] ?? false,
-            $data['has_plugin_files'] ?? false,
-            $data['has_theme_files'] ?? false
-        );
+        $next = $total > 0 ? 'plugin_files_batch_import' : $this->afterSelectivePluginFiles($data, 'plugin_files_scan_import');
         $state->update(['next_tick' => $next, 'plugin_files_offset' => 0, 'progress' => $this->progressFor($next)]);
         return ['tick' => 'plugin_files_scan_import', 'files' => $total, 'done' => false,
                 'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => "Found {$total} plugin files…"];
@@ -1356,12 +1626,7 @@ class ImportManager
 
         if ($result['done']) {
             delete_site_transient('update_plugins');
-            $next = $this->selectiveNextTick(
-                'plugin_files_batch_import',
-                $data['has_media'] ?? false,
-                $data['has_plugin_files'] ?? false,
-                $data['has_theme_files'] ?? false
-            );
+            $next = $this->afterSelectivePluginFiles($data, 'plugin_files_batch_import');
             $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
             return ['tick' => 'plugin_files_batch_import', 'extracted' => $result['extracted'], 'done' => false,
                     'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => 'Plugin files extracted'];
@@ -2094,6 +2359,32 @@ class ImportManager
             }
 
             $response = array_merge($result, ['done' => true, 'progress' => 100]);
+
+            // Tells the client to start polling the existing
+            // deployguard_regen_thumbs_tick action (ThumbnailRegenAjax — the
+            // same one the Settings page's manual button uses) AFTER this
+            // response returns, never before: live tables only became real
+            // just now, via $swapper->swap()/upsert() above. Regenerating any
+            // earlier (as an original version of this feature did) reads the
+            // pre-restore database and can silently miss every attachment
+            // the restore just added/updated. Not run as a resumable tick
+            // inside this same tick loop because swap() itself is a single,
+            // non-resumable call the wizard never polls again after —
+            // there's no further tick of THIS loop for a thumbnail step to
+            // hook into.
+            //
+            // A Full Restore always runs this — it replaces the whole media
+            // library's metadata wholesale, so there's no cheaper way to know
+            // whether it's needed than just checking. A Selective Deploy only
+            // runs it when Media Files was actually part of THIS import
+            // ($job->include_media) — gated, unlike full_restore, because
+            // scanForMissing() walks every attachment site-wide regardless of
+            // what changed, and most selective deploys don't touch media at
+            // all; running a full-library scan after every one of those would
+            // be pure overhead for no benefit.
+            if ($job->full_restore || $job->include_media) {
+                $response['regen_thumbs'] = true;
+            }
 
             // Post-import sanity check, run here (not tickDone()) since this is the actual
             // single point both the interactive Preview -> Confirm & Apply flow (ajax_swap()
@@ -3012,6 +3303,7 @@ class ImportManager
             'sql_options'               => 72,
             'plugin_files_scan_import'  => 74,
             'plugin_files_batch_import' => 77,
+            'restore_plugin_repo_download' => 78,
             'theme_files_scan_import'   => 79,
             'theme_files_batch_import'  => 81,
             'media_scan_import'         => 83,

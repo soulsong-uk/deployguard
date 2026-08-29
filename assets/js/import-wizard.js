@@ -25,6 +25,7 @@
     var isPluginBackup  = false;
     var isThemeBackup   = false;
     var isCoreBackup    = false;
+    var isMediaBackup   = false;
     var sourceUrl       = '';
     var jobId           = null;
     var pollInterval    = null;
@@ -267,6 +268,7 @@
             isPluginBackup = (manifest && manifest.mode === 'plugin_backup');
             isThemeBackup  = (manifest && manifest.mode === 'theme_backup');
             isCoreBackup   = (manifest && manifest.mode === 'core_backup');
+            isMediaBackup  = (manifest && manifest.mode === 'media_backup');
             renderAnalysis(data);
 
             // A backup containing exactly one plugin or theme has nothing to
@@ -299,6 +301,7 @@
         var modeLabel = isPluginBackup ? S.modeLabels.plugin
                        : isThemeBackup  ? S.modeLabels.theme
                        : isCoreBackup   ? S.modeLabels.core
+                       : isMediaBackup  ? S.modeLabels.media
                        : isFullBackup   ? S.modeLabels.full
                        : S.modeLabels.selective;
         html += '<tr><th>' + S.labelPackageMode + '</th><td><strong>' + modeLabel + '</strong></td></tr>';
@@ -330,6 +333,9 @@
         } else if (isCoreBackup) {
             var cbDirs = (m.core_backup && m.core_backup.dirs) || ['wp-admin', 'wp-includes'];
             html += '<tr><th>' + S.labelDirectories + '</th><td>' + escHtml(cbDirs.join(', ')) + '</td></tr>';
+        } else if (isMediaBackup) {
+            var mb = m.media_backup || {};
+            html += '<tr><th>' + S.labelFiles + '</th><td>' + S.mediaBackupFilesRow(!!mb.include_image_sizes) + '</td></tr>';
         } else if (isFullBackup) {
             var tables = (m.full_backup && m.full_backup.tables) ? m.full_backup.tables : [];
             html += '<tr><th>' + S.labelTables + '</th><td>' + S.tablesCount(tables.length) + '</td></tr>';
@@ -368,11 +374,11 @@
         }
         html += '</tbody></table>';
 
-        if (!isPluginBackup && !isThemeBackup && !isCoreBackup && data.url_mismatch) {
+        if (!isPluginBackup && !isThemeBackup && !isCoreBackup && !isMediaBackup && data.url_mismatch) {
             html += '<div class="notice notice-warning"><p>' + S.urlMismatchNotice(escHtml(data.source_url), escHtml(data.destination_url)) + '</p></div>';
         }
 
-        if (!isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup && data.conflicts && data.conflicts.length) {
+        if (!isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup && !isMediaBackup && data.conflicts && data.conflicts.length) {
             html += '<div class="notice notice-info"><p><strong>' + S.potentialConflictsHeading + '</strong></p><ul>';
             data.conflicts.forEach(function (c) { html += '<li>' + escHtml(c.description) + '</li>'; });
             html += '</ul></div>';
@@ -399,12 +405,16 @@
             renderCoreRestoreInfo(m.core_backup || {});
         }
 
+        if (isMediaBackup) {
+            html += '<div class="notice notice-info"><p>' + S.mediaBackupNotice + '</p></div>';
+        }
+
         document.getElementById('deployguard-analysis-results').innerHTML = html;
 
         var hasRoles  = false;
         var rolesWrap = document.getElementById('deployguard-roles-warning-wrap');
 
-        if (!isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup) {
+        if (!isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup && !isMediaBackup) {
             var rolesKey = ((m.source && m.source.db_prefix) || 'wp_') + 'user_roles';
             hasRoles     = !!(m.options_keys && m.options_keys.indexOf(rolesKey) !== -1);
         }
@@ -429,7 +439,7 @@
         sourceUrl = data.source_url;
 
         // Show/hide the correct action button and options form for this package mode
-        var isFileOnlyRestore = isFullBackup || isPluginBackup || isThemeBackup || isCoreBackup;
+        var isFileOnlyRestore = isFullBackup || isPluginBackup || isThemeBackup || isCoreBackup || isMediaBackup;
         var optionsWrap  = document.getElementById('deployguard-import-options-wrap');
         var btnStart     = document.getElementById('deployguard-btn-start-import');
         var btnConfigure = document.getElementById('deployguard-btn-options');
@@ -609,6 +619,8 @@
             showStep('3-theme');
         } else if (isCoreBackup) {
             showStep('3-core');
+        } else if (isMediaBackup) {
+            showStep('3-media');
         } else if (isFullBackup) {
             showStep('3-full');
         }
@@ -618,6 +630,7 @@
     document.getElementById('deployguard-btn-back-2-plugin').addEventListener('click', function () { skippedStep2 ? goToStep1() : showStep(2); });
     document.getElementById('deployguard-btn-back-2-theme').addEventListener('click', function () { skippedStep2 ? goToStep1() : showStep(2); });
     document.getElementById('deployguard-btn-back-2-core').addEventListener('click', function () { showStep(2); });
+    document.getElementById('deployguard-btn-back-2-media').addEventListener('click', function () { showStep(2); });
 
     // Full restore confirm checkbox gates the start button
     document.getElementById('deployguard-full-restore-confirm').addEventListener('change', function () {
@@ -663,6 +676,10 @@
     });
 
     document.getElementById('deployguard-btn-start-core-restore').addEventListener('click', function () {
+        startBackupRestore(this);
+    });
+
+    document.getElementById('deployguard-btn-start-media-restore').addEventListener('click', function () {
         startBackupRestore(this);
     });
 
@@ -776,16 +793,26 @@
             if (data.new_posts && data.new_posts.length) {
                 console.log('[DEPLOYGUARD] new_posts seen by ConflictResolver:', data.new_posts);
             }
-            var isBackupRestore = isPluginBackup || isThemeBackup || isCoreBackup;
+            var isBackupRestore = isPluginBackup || isThemeBackup || isCoreBackup || isMediaBackup;
+            // Exception to the "no intermediate log lines" rule below: each of
+            // these ticks is one real, potentially slow WordPress.org download
+            // (Plugin Backup's own opt-in "Include Plugin Files" override,
+            // confirmed-fetchable plugins not included in the ZIP) — unlike
+            // the fast, numerous file-copy ticks the suppression exists for,
+            // silence here reads as a stalled/broken import while it's
+            // actually just downloading, which is the whole reason this
+            // needs to be visible.
+            var isPluginRepoDownload = data.tick === 'restore_plugin_repo_download';
 
-            // For backup restores: only move the bar, no intermediate log lines.
-            // For everything else: log every message as before, with the server-side
-            // elapsed time appended so a slow step is visible without server access.
+            // For backup restores: only move the bar, no intermediate log lines
+            // (except the repo-download exception above). For everything else:
+            // log every message as before, with the server-side elapsed time
+            // appended so a slow step is visible without server access.
             var tickLabel = data.message || '';
             if (tickLabel && typeof data.elapsed_ms === 'number') {
                 tickLabel += ' (' + data.elapsed_ms + 'ms)';
             }
-            updateProgress(data.progress || 0, isBackupRestore ? '' : tickLabel);
+            updateProgress(data.progress || 0, (isBackupRestore && !isPluginRepoDownload) ? '' : tickLabel);
 
             if (data.tick === 'preview') {
                 stopPolling();
@@ -840,6 +867,17 @@
                     document.getElementById('deployguard-btn-accept').style.display   = 'none';
                     document.getElementById('deployguard-done-decision-note').style.display = 'none';
                     document.getElementById('deployguard-link-import-history').style.display = 'none';
+                } else if (isMediaBackup) {
+                    document.getElementById('deployguard-done-title').textContent = S.mediaFilesRestoredTitle;
+                    document.getElementById('deployguard-done-text').textContent  = S.mediaFilesRestoredText;
+                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
+                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
+                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
+                    document.getElementById('deployguard-link-import-history').style.display = 'none';
+                    // See ImportManager::tickBackupRestore()'s 'done' case — set
+                    // when this package's "Include Generated Image Sizes" was
+                    // unchecked, so restored files need their thumbnails rebuilt.
+                    if (data.regen_thumbs) { pollThumbnailRegen(0); }
                 } else if (data.auto_applied) {
                     // Selective import with nothing staged in tmp tables (a files/settings-
                     // only package, or post types/menus both deselected) — tickSwapPreview()
@@ -867,6 +905,14 @@
                 }
                 document.getElementById('deployguard-done-wrap').style.display = '';
                 scrollToPanelTop();
+                // Covers the auto-applied path (tickSwapPreview() calling
+                // swap() internally when there's nothing to preview) — the
+                // two explicit "Confirm" button handlers below cover the
+                // interactive Preview -> Confirm & Apply path themselves,
+                // since that one never reaches this generic polling branch.
+                if (data.regen_thumbs) {
+                    pollThumbnailRegen(0);
+                }
             } else {
                 schedulePoll();
             }
@@ -1150,19 +1196,59 @@
             renderPostImportWarnings(data.warnings);
             document.getElementById('deployguard-done-wrap').style.display = '';
             updateProgress(100, S.deployedLabel);
+            if (data && data.regen_thumbs) {
+                pollThumbnailRegen(0);
+            }
         }, function (err) { showError(err); });
     });
+
+    // Polls the same deployguard_regen_thumbs_tick action the Settings
+    // page's manual "Regenerate Missing Image Sizes" button uses — run here,
+    // AFTER swap() has already returned successfully, never before: live
+    // tables only become real once $swapper->swap() completes, so checking
+    // for missing image sizes any earlier would read the pre-restore
+    // database and could silently miss every attachment the restore just
+    // added (a real bug caught during this feature's own review). Errors
+    // here are logged but never block the wizard from reaching "done" —
+    // this is a self-heal, not a required step; the Settings page button
+    // remains available as a fallback if it doesn't finish.
+    function pollThumbnailRegen(lastId, totalRegenerated, totalErrors) {
+        totalRegenerated = totalRegenerated || 0;
+        totalErrors = totalErrors || 0;
+        ajax('deployguard_regen_thumbs_tick', { last_id: lastId }, function (data) {
+            totalRegenerated += data.regenerated || 0;
+            totalErrors += (data.errors && data.errors.length) || 0;
+            if (data.done) {
+                if (totalRegenerated > 0 || totalErrors > 0) {
+                    var msg = 'Regenerated image sizes for ' + totalRegenerated + ' attachment(s)';
+                    if (totalErrors > 0) {
+                        msg += ' (' + totalErrors + ' could not be regenerated — see Settings to retry)';
+                    }
+                    updateProgress(100, msg);
+                }
+                return;
+            }
+            pollThumbnailRegen(data.last_id, totalRegenerated, totalErrors);
+        }, function () {
+            // Silent — this is a background self-heal; a network hiccup here
+            // shouldn't surface as an error on an otherwise-successful restore.
+            // The Settings page button covers finishing the job manually.
+        });
+    }
 
     // ---- Confirm full restore swap ----
     document.getElementById('deployguard-btn-confirm-restore').addEventListener('click', function () {
         if (!confirm(S.confirmFullRestore)) { return; }
         var btn = this;
         btn.disabled = true;
-        ajax('deployguard_import_swap', { job_id: jobId, plugins_to_disable: gatherFullRestorePluginsToDisable() }, function () {
+        ajax('deployguard_import_swap', { job_id: jobId, plugins_to_disable: gatherFullRestorePluginsToDisable() }, function (data) {
             pendingDecision = true;
             document.getElementById('deployguard-full-preview-wrap').style.display = 'none';
             document.getElementById('deployguard-done-wrap').style.display = '';
             updateProgress(100, S.restoreCompleteLabel);
+            if (data && data.regen_thumbs) {
+                pollThumbnailRegen(0);
+            }
         }, function (err) {
             // Re-enable so a failed swap (e.g. a slow restore that hit the
             // server's execution-time limit) doesn't leave this button

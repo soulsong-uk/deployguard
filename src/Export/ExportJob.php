@@ -16,6 +16,34 @@ class ExportJob
     // Mode: full backup vs selective deploy
     public bool   $full_backup       = false;
     public bool   $include_core      = false; // include WordPress core files in full backup
+    // Off by default, mirroring include_core's polarity: when off, any plugin
+    // confirmed present on WordPress.org at its exact installed version is
+    // excluded from the file scan, and the installer re-downloads it from
+    // WordPress.org during restore instead (see ExportManager::resolvePluginRepoAvailability()).
+    // Shared verbatim by Plugin Backup mode (same wording, same field, same
+    // default) — the Export Wizard's own manual Plugin Backup panel sets
+    // this the same way full_backup's checkbox does. Safe Update's automatic
+    // pre-update backup and Reinstall (assets/js/safe-update.js) build
+    // plugin_backup jobs directly via POST and explicitly send
+    // include_plugin_files=1 there, since their whole purpose is a same-
+    // request, no-network-dependency safety copy that must never depend on
+    // WordPress.org being reachable later — never left to this field's
+    // default the way the wizard path is.
+    public bool   $include_plugin_files = false;
+    // Computed by ExportManager::init()/scan(), never read from POST (see
+    // ExportAjax::jobFromPost() — these two keys are deliberately never set
+    // there, so a client can't spoof them). slug => ['version' => ..., 'download_url' => ...]
+    // and a list of human-readable warning strings, respectively.
+    public array  $plugins_from_repo     = [];
+    public array  $plugin_repo_warnings  = [];
+    // Off by default, same polarity as include_plugin_files: when off, every
+    // WordPress-generated image size (thumbnail/medium/large/custom sizes) is
+    // excluded from the file scan — only the original upload is backed up —
+    // and the restore side regenerates them via wp_generate_attachment_metadata()
+    // (see ThumbnailRegenerator). Unlike plugins, no manifest list of "which
+    // files were skipped" is needed: the restore side self-detects any
+    // attachment whose recorded size file isn't actually on disk.
+    public bool   $include_image_sizes = false;
     public bool   $database_only     = false; // full backup: skip all file export, database tables only
     // Opt-in "Chunked Build (Large Sites)" — spreads the file-listing walk and the
     // system-zip archiving step (the two unchunked, single-request operations in an
@@ -56,6 +84,14 @@ class ExportJob
     // Plugin Backup mode: back up specific plugin directories before updating them.
     public bool   $plugin_backup       = false;
     public array  $plugin_backup_slugs = []; // directory names, e.g. ['woocommerce', 'elementor']
+    // 'installed' (default, pins to whatever version is currently on this
+    // site — matches full_backup's $include_plugin_files behavior exactly)
+    // or 'latest' (always resolves to whatever WordPress.org currently
+    // serves as the plugin's newest version, regardless of what's installed
+    // here — e.g. for building a "current baseline" package not tied to this
+    // specific site's installed versions). Only meaningful when
+    // $include_plugin_files (above, shared with full_backup) is off.
+    public string $plugin_backup_version_mode = 'installed';
 
     // Theme Backup mode: back up specific theme directories before updating them.
     public bool   $theme_backup       = false;
@@ -63,6 +99,14 @@ class ExportJob
 
     // Core Backup mode: back up wp-admin and wp-includes before a core update.
     public bool   $core_backup = false;
+
+    // Media Files mode: back up the whole uploads folder on its own, no
+    // per-item picker (unlike plugin/theme backup) since there's nothing
+    // meaningful to select — it's always every attachment. Shares
+    // $include_image_sizes with full_backup (same field, same wording, same
+    // default-off polarity — see that field's own docblock) for the
+    // all-generated-sizes-vs-just-the-original-file choice.
+    public bool   $media_backup = false;
 
     // Option groups to include (group slugs from OptionsWhitelist::getGroups()).
     // Empty = all groups. Nothing is pre-selected in the UI.

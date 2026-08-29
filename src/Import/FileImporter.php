@@ -26,7 +26,16 @@ class FileImporter
      * Enumerate all file entries in the ZIP under $zip_prefix and save to a JSON list file.
      * Returns total number of files found.
      */
-    public function listFiles(string $zip_path, string $zip_prefix, string $list_file): int
+    /**
+     * @param string[] $exclude_rel_prefixes Entries whose path (relative to
+     *        $zip_prefix) starts with any of these are left out of the list
+     *        entirely — used by ImportManager's live in-admin Full Restore to
+     *        skip DeployGuard's own plugin folder (see PluginDirs::selfSlug()),
+     *        since overwriting the currently-running plugin's own files
+     *        mid-request risks corrupting it. Empty by default — every other
+     *        caller (plugin/theme/media restore) is unaffected.
+     */
+    public function listFiles(string $zip_path, string $zip_prefix, string $list_file, array $exclude_rel_prefixes = []): int
     {
         if (!class_exists('ZipArchive')) {
             return 0;
@@ -51,6 +60,16 @@ class FileImporter
             $rel = substr($name, $prefix_len);
             if (empty($rel) || substr($rel, -1) === '/') {
                 continue; // skip directories
+            }
+            $excluded = false;
+            foreach ($exclude_rel_prefixes as $excl) {
+                if (strncmp($rel, $excl, strlen($excl)) === 0) {
+                    $excluded = true;
+                    break;
+                }
+            }
+            if ($excluded) {
+                continue;
             }
             $entries[] = [$i, $rel];
         }

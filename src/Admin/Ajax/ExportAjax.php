@@ -480,11 +480,18 @@ PHP;
 
         $raw['plugin_backup']       = !empty($_POST['plugin_backup']);
         $raw['plugin_backup_slugs'] = array_map('sanitize_key', (array) ($_POST['plugin_backup_slugs'] ?? []));
+        $raw['plugin_backup_version_mode'] = sanitize_key($_POST['plugin_backup_version_mode'] ?? 'installed') === 'latest' ? 'latest' : 'installed';
         $raw['theme_backup']        = !empty($_POST['theme_backup']);
         $raw['theme_backup_slugs']  = array_map('sanitize_key', (array) ($_POST['theme_backup_slugs'] ?? []));
         $raw['core_backup']         = !empty($_POST['core_backup']);
+        $raw['media_backup']        = !empty($_POST['media_backup']);
         $raw['full_backup']         = !empty($_POST['full_backup']);
         $raw['include_core']        = !empty($_POST['include_core']);
+        // Shared verbatim by full_backup and plugin_backup — see ExportJob's
+        // own docblock for why Safe Update/Reinstall's plugin_backup jobs
+        // must always explicitly send this rather than relying on its default.
+        $raw['include_plugin_files'] = !empty($_POST['include_plugin_files']);
+        $raw['include_image_sizes'] = !empty($_POST['include_image_sizes']);
         $raw['database_only']       = !empty($_POST['database_only']);
         $raw['chunked_build']       = !empty($_POST['chunked_build']);
         $raw['post_types']      = array_map('sanitize_text_field', (array) ($_POST['post_types'] ?? []));
@@ -538,6 +545,17 @@ PHP;
         // jobFromPost(), so it is unaffected either way — matches the free/pro
         // matrix where auto-backup stays free.
         if (!Tier::isPro()) {
+            // Shrinking a package by excluding regenerable content (confirmed-
+            // WordPress.org-fetchable plugins, generated image sizes) is Pro-
+            // only — force both back to their "include everything" checked
+            // state regardless of what was POSTed, so an unchecked box can't
+            // be forced through via a crafted request either. This is also
+            // exactly the value Safe Update's/Reinstall's own plugin_backup
+            // jobs already explicitly send (see ExportJob's own docblock) —
+            // forcing true here is a no-op for them, never a behavior change.
+            $raw['include_plugin_files'] = true;
+            $raw['include_image_sizes']  = true;
+
             if ($raw['plugin_backup']) {
                 $raw['plugin_backup_slugs'] = array_keys(PluginDirs::all());
             }

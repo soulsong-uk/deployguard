@@ -3,6 +3,7 @@
 namespace DeployGuard\Installer\Actions;
 
 use DeployGuard\Installer\Db;
+use DeployGuard\Installer\Environment;
 use DeployGuard\Installer\Maintenance;
 use DeployGuard\Installer\Sql\SqlEscaping;
 use DeployGuard\Installer\State;
@@ -346,6 +347,17 @@ class TickSqlAction
                 $mu_dir . DIRECTORY_SEPARATOR . 'deployguard-flush-rules.php',
                 "<?php\nadd_action('wp_loaded', function () {\n    flush_rewrite_rules(true);\n    @unlink(__FILE__);\n});\n"
             );
+
+            // Second self-deleting mu-plugin: regenerates any attachment's image
+            // sizes missing on disk. Shared with Media Files backup restore's own
+            // completion point (TickFilesAction) — see Environment::
+            // dropRegenThumbsMuPlugin()'s docblock for the full reasoning.
+            // Deliberately unconditional (not gated on include_image_sizes) —
+            // ThumbnailRegenerator::scanForMissing() self-detects nothing to do
+            // and exits cheaply, so this also self-heals sizes missing for any
+            // OTHER reason (truncated ZIP entry, a per-file extraction failure),
+            // not just the ones this feature intentionally excluded at export.
+            Environment::dropRegenThumbsMuPlugin($mu_dir);
 
             $state['phase'] = 'done';
 

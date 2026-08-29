@@ -92,6 +92,13 @@ class AutoBackupHooks
             $job = new ExportJob();
             $job->plugin_backup       = true;
             $job->plugin_backup_slugs = [$slug];
+            // A same-request safety copy before WordPress overwrites this
+            // plugin's files must never depend on WordPress.org being
+            // reachable later during a restore — see ExportJob's own
+            // docblock. Explicit here since ExportJob's own default is
+            // false (the wizard's own opt-in shrink-the-package behavior),
+            // which is wrong for this automatic, safety-first flow.
+            $job->include_plugin_files = true;
 
         } elseif ($type === 'theme') {
             // Default: themes enabled

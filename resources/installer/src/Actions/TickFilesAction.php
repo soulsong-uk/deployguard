@@ -38,7 +38,7 @@ class TickFilesAction
             Maintenance::enable();
         }
 
-        if (in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup'], true)) {
+        if (in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true)) {
             return $this->tickFilesBackupMode($state, $mode, $budget, $start);
         }
 
@@ -196,6 +196,10 @@ class TickFilesAction
             return ['done' => false, 'progress' => 33, 'message' => "Clearing existing wp-content… ({$idx}/{$num})"];
         }
 
+        if ($state['files_phase'] === 'plugins_download') {
+            return $this->tickPluginsDownload($state, $budget, $start, $dest_dir);
+        }
+
         // ── Phase B/C: extract from backup ZIP ───────────────────────────────
         $is_core     = ($state['files_phase'] === 'core');
         $prefix      = $is_core ? 'files/core/' : 'files/wp-content/';
@@ -243,9 +247,21 @@ class TickFilesAction
                 State::write($state);
                 return ['done' => false, 'progress' => 33, 'message' => 'Core extracted. Extracting wp-content…'];
             } else {
-                // Done — write wp-config.php if needed, then move to SQL phase
+                // Done extracting the ZIP's own files — write wp-config.php if
+                // needed, then either fetch any repo-confirmed plugins the
+                // export left out (see the 'plugins_download' phase below) or
+                // move straight to the SQL phase if there are none.
                 if (!$state['wp_config_exists']) {
                     $this->writeWpConfig($state);
+                }
+                $plugins_from_repo = $state['manifest']['full_backup']['plugins_from_repo'] ?? [];
+                if (!empty($plugins_from_repo)) {
+                    $state['files_phase']            = 'plugins_download';
+                    $state['files_index']            = 0;
+                    $state['files_num']              = 0;
+                    $state['plugins_download_index'] = 0;
+                    State::write($state);
+                    return ['done' => false, 'progress' => 66, 'message' => 'Files extracted. Downloading plugin files from WordPress.org…'];
                 }
                 $state['phase'] = 'sql';
                 State::write($state);
@@ -257,6 +273,210 @@ class TickFilesAction
         return ['done' => false, 'progress' => $progress, 'message' => $msg];
     }
 
+    // ── Phase D: download confirmed-fetchable plugins from WordPress.org ──
+    // Reached only when the export had "Include Plugin Files" unchecked and
+    // plugins_from_repo (slug => {version, download_url, name}) is non-empty —
+    // see ExportManager::resolvePluginRepoAvailability(). One plugin at a
+    // time: download its whole ZIP in one blocking call (same shape as the
+    // WordPress-core download in Phase A), then extract it across as many
+    // ticks as needed. If the pinned version's own download fails (a real
+    // signal it was pulled from WordPress.org since export — time can pass
+    // between backup and restore), re-queries the plugin_information JSON
+    // API (fetchLatestPluginInfo() — this installer runs outside WordPress
+    // with no plugins_api() available) for whatever version WordPress.org
+    // currently serves and installs THAT instead, with a clear warning that
+    // it isn't the exact backed-up version. Only falls all the way through
+    // to "not restored" if even that fails (plugin fully delisted, or this
+    // server can't reach WordPress.org at all).
+    private function tickPluginsDownload(array $state, float $budget, float $start, string $dest_dir, string $manifest_key = 'full_backup'): array
+    {
+        $plugins_from_repo = $state['manifest'][$manifest_key]['plugins_from_repo'] ?? [];
+        $slugs             = array_keys($plugins_from_repo);
+        $total             = count($slugs);
+        $index             = (int) ($state['plugins_download_index'] ?? 0);
+        // full_backup's overall progress spans files(0-66%) -> this phase
+        // (66-100%); a plugin_backup restore has no earlier SQL/core phase
+        // to share the scale with, so this phase alone covers 90-100%
+        // (files extraction above already covers 0-90%).
+        $pct_base  = $manifest_key === 'plugin_backup' ? 90 : 66;
+        $pct_range = $manifest_key === 'plugin_backup' ? 10 : 34;
+
+        while ($index < $total && (microtime(true) - $start) < $budget) {
+            $slug  = $slugs[$index];
+            $entry = $plugins_from_repo[$slug];
+            $plugin_zip = $state['tmp_dir'] . DIRECTORY_SEPARATOR . 'plugin-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $slug) . '.zip';
+            $name = (string) ($entry['name'] ?? $slug);
+
+            // Announce tick: returns immediately, no work done yet, so the
+            // log genuinely shows "Downloading X" BEFORE the slow blocking
+            // download call below happens — not just "Downloaded X" once
+            // it's already over. Only fires once per plugin (skipped once
+            // $plugin_zip exists, meaning the download already happened on
+            // an earlier tick and we're just resuming extraction).
+            if (!file_exists($plugin_zip) && (int) ($state['plugins_download_announced'] ?? -1) !== $index) {
+                $state['plugins_download_announced'] = $index;
+                State::write($state);
+                $pct = $pct_base + (int) round($index / max($total, 1) * $pct_range);
+                return ['done' => false, 'progress' => min($pct, 99), 'message' => "Downloading \"{$name}\" from WordPress.org… (" . ($index + 1) . "/{$total})"];
+            }
+
+            if (!file_exists($plugin_zip)) {
+                $result = Db::downloadUrlToFile((string) ($entry['download_url'] ?? ''), $plugin_zip);
+                if (!$result['ok']) {
+                    $latest = self::fetchLatestPluginInfo($slug);
+                    $fallback_ok = false;
+                    if ($latest !== null && !empty($latest['download_link'])) {
+                        $fallback_result = Db::downloadUrlToFile($latest['download_link'], $plugin_zip);
+                        if ($fallback_result['ok']) {
+                            $fallback_ok = true;
+                            $state['plugin_download_warnings'][] = 'Plugin "' . $name . '" version '
+                                . ($entry['version'] ?? '?') . ' is no longer available on WordPress.org — '
+                                . 'installed the current version (' . ($latest['version'] ?? 'latest') . ') instead. '
+                                . 'Verify it still works as expected.';
+                        }
+                    }
+                    if (!$fallback_ok) {
+                        $state['plugin_download_warnings'][] = 'Could not download "' . $name
+                            . '" from WordPress.org (' . ($result['error'] ?? 'unknown error') . ') — it was not '
+                            . 'included in this backup and was not restored. Reinstall it manually if needed.';
+                        @unlink($plugin_zip);
+                        $index++;
+                        $state['files_index'] = 0;
+                        $state['files_num']   = 0;
+                        continue;
+                    }
+                }
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($plugin_zip) !== true) {
+                $state['plugin_download_warnings'][] = 'Downloaded "' . ($entry['name'] ?? $slug)
+                    . '" but could not open it as a ZIP — it was not restored. Reinstall it manually if needed.';
+                @unlink($plugin_zip);
+                $index++;
+                $state['files_index'] = 0;
+                $state['files_num']   = 0;
+                continue;
+            }
+
+            $num = $zip->numFiles;
+            if ((int) ($state['files_num'] ?? 0) === 0) {
+                $state['files_num'] = $num;
+            }
+            $dest_base = $dest_dir . DIRECTORY_SEPARATOR . 'wp-content' . DIRECTORY_SEPARATOR . 'plugins' . DIRECTORY_SEPARATOR . $slug;
+
+            $idx2 = (int) ($state['files_index'] ?? 0);
+            for (; $idx2 < $num && (microtime(true) - $start) < $budget; $idx2++) {
+                // Deliberately NOT $name — that already holds this plugin's
+                // display name for the progress message below; reusing it
+                // here for the raw ZIP entry path was a real bug (silently
+                // clobbered the name shown to the admin) caught while adding
+                // that message.
+                $entry_name = $zip->getNameIndex($idx2);
+                if ($entry_name === false || substr($entry_name, -1) === '/') { continue; }
+                // A WordPress.org plugin ZIP's own top-level folder isn't
+                // contractually guaranteed to equal $slug — strip whatever
+                // single top-level folder it actually uses, same approach as
+                // the WordPress-core ZIP's 'wordpress/' prefix above, rather
+                // than assuming it matches.
+                $rel = preg_replace('#^[^/]+/#', '', $entry_name, 1);
+                if ($rel === '' || $rel === $entry_name) { continue; }
+                $rel = Environment::safeRelPath($rel);
+                if ($rel === null) { continue; }
+                $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+                @mkdir(dirname($dest), 0755, true);
+                $stream = $zip->getStream($entry_name);
+                if ($stream !== false) {
+                    $fp = @fopen($dest, 'wb');
+                    if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
+                    fclose($stream);
+                }
+            }
+            $zip->close();
+            $state['files_index'] = $idx2;
+
+            if ($idx2 >= $num) {
+                // Fully extracted — clean up this plugin's temp zip, move to the next.
+                @unlink($plugin_zip);
+                $index++;
+                $state['files_index'] = 0;
+                $state['files_num']   = 0;
+            } else {
+                // Ran out of budget mid-extraction — persist and resume this
+                // exact plugin/offset next tick.
+                $state['plugins_download_index'] = $index;
+                State::write($state);
+                $pct = $pct_base + (int) round($index / max($total, 1) * $pct_range);
+                return ['done' => false, 'progress' => min($pct, 99), 'message' => "Extracting \"{$name}\"… (" . ($index + 1) . "/{$total})"];
+            }
+        }
+
+        $state['plugins_download_index'] = $index;
+
+        if ($index >= $total) {
+            $warnings = $state['plugin_download_warnings'] ?? [];
+            $msg = 'Plugin files downloaded.' . (!empty($warnings) ? ' ' . count($warnings) . ' warning(s) — see the install log.' : '');
+            if ($manifest_key === 'plugin_backup') {
+                // No SQL phase for a Plugin Backup restore (files only) — this
+                // is the actual end, matching tickFilesBackupMode()'s own
+                // completion branch (mirrored here since that branch is
+                // skipped entirely once files_phase routes here instead).
+                $state['phase'] = 'done';
+                if (!empty($state['maintenance_enabled'])) {
+                    Maintenance::disable();
+                }
+                State::write($state);
+                return ['done' => true, 'progress' => 100, 'message' => $msg !== '' ? $msg : 'Files restored.'];
+            }
+            $state['phase'] = 'sql';
+            State::write($state);
+            return ['done' => true, 'progress' => 66, 'message' => $msg];
+        }
+
+        State::write($state);
+        $pct = $pct_base + (int) round($index / max($total, 1) * $pct_range);
+        $next_name = isset($slugs[$index]) ? (string) ($plugins_from_repo[$slugs[$index]]['name'] ?? $slugs[$index]) : '';
+        return ['done' => false, 'progress' => min($pct, 99), 'message' => "Downloading \"{$next_name}\" from WordPress.org… (" . ($index + 1) . "/{$total})"];
+    }
+
+    /**
+     * Queries WordPress.org's public plugin_information JSON endpoint for
+     * whatever version it currently serves for $slug — used only as a
+     * fallback once the pinned/backed-up version's own download has already
+     * failed (see tickPluginsDownload()). A plain GET with array-style query
+     * params (request[slug]=..., request[fields][...]=0) returns JSON
+     * directly; this is NOT the same wire format plugins_api() itself uses
+     * internally (a POST with a PHP-serialized request body) — that format
+     * isn't necessary here since this simpler GET+JSON form is genuinely
+     * supported by the same public endpoint and avoids needing to replicate
+     * PHP's serialize()/unserialize() wire contract in a context with no
+     * WordPress loaded. Verified against the live API before shipping.
+     *
+     * @return array{version: ?string, download_link: ?string}|null null on any failure (network, JSON, or WordPress.org error response)
+     */
+    private static function fetchLatestPluginInfo(string $slug): ?array
+    {
+        $url = 'https://api.wordpress.org/plugins/info/1.2/?action=plugin_information'
+            . '&request[slug]=' . rawurlencode($slug)
+            . '&request[fields][sections]=0&request[fields][description]=0'
+            . '&request[fields][reviews]=0&request[fields][banners]=0&request[fields][icons]=0';
+
+        $result = Db::fetchUrl($url);
+        if (!$result['ok'] || $result['body'] === null) {
+            return null;
+        }
+
+        $data = json_decode($result['body'], true);
+        if (!is_array($data) || !empty($data['error']) || empty($data['download_link'])) {
+            return null;
+        }
+
+        return [
+            'version'       => isset($data['version']) ? (string) $data['version'] : null,
+            'download_link' => (string) $data['download_link'],
+        ];
+    }
+
     /**
      * Simplified single-phase file extraction for Plugin/Theme/Core Backup
      * packages: no WordPress core download, no wp-config writing, no SQL phase —
@@ -266,6 +486,15 @@ class TickFilesAction
      */
     private function tickFilesBackupMode(array $state, string $mode, float $budget, float $start): array
     {
+        // Plugin Backup's own opt-in mirror of full_backup's plugins_download
+        // phase (Phase D above) — reuses the exact same tickPluginsDownload()
+        // logic (pinned-version download, latest-version fallback, warnings),
+        // just reading manifest.plugin_backup instead of manifest.full_backup
+        // and writing into the plugin_backup destination dirs.
+        if (($state['files_phase'] ?? '') === 'plugins_download') {
+            return $this->tickPluginsDownload($state, $budget, $start, DEPLOYGUARD_INSTALLER_ROOT, 'plugin_backup');
+        }
+
         ['prefix' => $prefix, 'dest' => $dest_base] = Environment::backupPrefixDest($mode);
         $prefix_len = strlen($prefix);
 
@@ -300,6 +529,27 @@ class TickFilesAction
         $progress = $num > 0 ? (int) round($idx / $num * 100) : 100;
 
         if ($idx >= $num) {
+            $plugins_from_repo = $mode === 'plugin_backup' ? ($state['manifest']['plugin_backup']['plugins_from_repo'] ?? []) : [];
+            if (!empty($plugins_from_repo)) {
+                $state['files_phase']            = 'plugins_download';
+                $state['files_index']            = 0;
+                $state['files_num']              = 0;
+                $state['plugins_download_index'] = 0;
+                State::write($state);
+                return ['done' => false, 'progress' => 90, 'message' => 'Files restored. Downloading plugin files from WordPress.org…'];
+            }
+
+            // Media Files backup restores never reach the SQL phase (there is no
+            // SQL phase for this mode), so this is their only completion point —
+            // drop the same self-deleting regen-thumbs mu-plugin Full Backup's
+            // SQL-phase completion drops, when the package was exported without
+            // every generated image size. See Environment::dropRegenThumbsMuPlugin()'s
+            // docblock for the full reasoning.
+            if ($mode === 'media_backup' && empty($state['manifest']['media_backup']['include_image_sizes'])) {
+                $mu_dir = DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . 'wp-content' . DIRECTORY_SEPARATOR . 'mu-plugins';
+                Environment::dropRegenThumbsMuPlugin($mu_dir);
+            }
+
             $state['phase'] = 'done';
             // Lift maintenance mode now the restore has actually finished — see the
             // matching fix/comment in TickSqlAction.php's SQL-phase completion path

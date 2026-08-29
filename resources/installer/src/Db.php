@@ -105,5 +105,39 @@ class Db
         file_put_contents($dest, $data);
         return ['ok' => true, 'http_code' => $code, 'error' => null];
     }
+
+    /**
+     * Same cURL/file_get_contents fallback pair as downloadUrlToFile(), but
+     * returns the response body as a string instead of writing it to a file —
+     * for the small JSON API calls (WordPress.org's plugin_information
+     * endpoint) that need the body itself, not a download.
+     * Returns ['ok' => bool, 'body' => ?string, 'error' => ?string].
+     */
+    public static function fetchUrl(string $url, int $timeout = 15): array
+    {
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => $timeout]);
+            $body = curl_exec($ch);
+            $err  = curl_error($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($err || $body === false || $code < 200 || $code >= 300) {
+                return ['ok' => false, 'body' => null, 'error' => $err ?: "HTTP {$code}"];
+            }
+            return ['ok' => true, 'body' => $body, 'error' => null];
+        }
+
+        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => $timeout]]);
+        $body    = @file_get_contents($url, false, $context);
+        $code    = 0;
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
+            $code = (int) $m[1];
+        }
+        if ($body === false || $code < 200 || $code >= 300) {
+            return ['ok' => false, 'body' => null, 'error' => 'Cannot reach wordpress.org. Enable cURL or allow_url_fopen.'];
+        }
+        return ['ok' => true, 'body' => $body, 'error' => null];
+    }
 }
 // phpcs:enable WordPress.DB.RestrictedFunctions, WordPress.Security.EscapeOutput.ExceptionNotEscaped, WordPress.WP.AlternativeFunctions

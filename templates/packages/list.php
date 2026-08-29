@@ -17,6 +17,7 @@ defined('ABSPATH') || exit; ?>
 .deployguard-type-full_backup{background:#e8f0fe;color:#1a56a0}
 .deployguard-type-selective{background:#fff3cd;color:#6d4c00}
 .deployguard-type-core_backup{background:#f0f0f1;color:#50575e}
+.deployguard-type-media_backup{background:#e0f2f1;color:#00695c}
 .deployguard-auto-badge{background:#fef9c3;color:#713f12;margin-left:4px}
 .deployguard-pkg-group-note{font-weight:normal;font-size:.85em;color:#50575e;margin-left:8px}
 </style>

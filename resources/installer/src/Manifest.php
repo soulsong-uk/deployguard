@@ -107,11 +107,11 @@ class Manifest
             throw new \Exception('manifest.json is invalid.');
         }
         $mode = $manifest['mode'] ?? '';
-        $supported = ['full_backup', 'plugin_backup', 'theme_backup', 'core_backup'];
+        $supported = ['full_backup', 'plugin_backup', 'theme_backup', 'core_backup', 'media_backup'];
         if (!in_array($mode, $supported, true)) {
             throw new \Exception(
                 $mode === 'selective'
-                    ? 'Selective packages must be restored via the Import Wizard inside wp-admin (Selective Deploy -> Import) - this standalone installer only supports Full Backup, Plugin Backup, Theme Backup, and Core Backup packages.'
+                    ? 'Selective packages must be restored via the Import Wizard inside wp-admin (Selective Deploy -> Import) - this standalone installer only supports Full Backup, Plugin Backup, Theme Backup, Core Backup, and Media Files packages.'
                     : 'Unsupported package type for this installer. Got mode: ' . ($mode ?: 'unknown')
             );
         }

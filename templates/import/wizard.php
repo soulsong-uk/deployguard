@@ -227,6 +227,25 @@ defined('ABSPATH') || exit; ?>
         </p>
     </div>
 
+    <!-- Step 3e: Media Files backup restore -->
+    <div id="deployguard-step-3-media" class="deployguard-step" style="display:none">
+        <h2><?php esc_html_e('Step 2: Restore Media Files', 'deployguard'); ?></h2>
+
+        <div class="notice notice-warning inline">
+            <p>
+                <strong><?php esc_html_e('This will overwrite your uploads folder with the backed-up files.', 'deployguard'); ?></strong>
+                <?php esc_html_e('The database is not changed.', 'deployguard'); ?>
+            </p>
+        </div>
+
+        <p>
+            <button id="deployguard-btn-back-2-media" class="button">&larr; <?php esc_html_e('Back', 'deployguard'); ?></button>
+            <button id="deployguard-btn-start-media-restore" class="button button-primary">
+                <?php esc_html_e('Restore Media Files &rarr;', 'deployguard'); ?>
+            </button>
+        </p>
+    </div>
+
     <!-- Step 3: Progress & Confirm -->
     <div id="deployguard-step-4" class="deployguard-step" style="display:none">
         <h2><?php esc_html_e('Step 3: Importing', 'deployguard'); ?></h2>

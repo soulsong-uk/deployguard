@@ -31,7 +31,7 @@ class StartAction
         $manifest = Manifest::readManifest($real_zip);
         $mode     = $manifest['mode'] ?? 'full_backup';
 
-        if (in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup'], true)) {
+        if (in_array($mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true)) {
             return $this->startBackupMode($real_zip, $manifest);
         }
 

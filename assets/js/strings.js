@@ -22,6 +22,7 @@ window.DeployGuardStrings = {
             full_backup:   'Full Backup',
             selective:     'Content',
             core_backup:   'WP Core',
+            media_backup:  'Media Files',
         },
         autoBadgeTitle: 'Created automatically before an update',
         autoBadgeText: 'Auto',
@@ -78,6 +79,7 @@ window.DeployGuardStrings = {
             plugin_backup: 'Plugin',
             theme_backup:  'Theme',
             core_backup:   'WP Core',
+            media_backup:  'Media Files',
         },
         statusLabels: {
             pending:     'Pending',
@@ -145,9 +147,16 @@ window.DeployGuardStrings = {
             plugin: 'Plugin Backup',
             theme: 'Theme Backup',
             core: 'Core Backup',
+            media: 'Media Files',
             full: 'Full Backup',
             selective: 'Selective Deploy',
         },
+        mediaBackupFilesRow: function (includeImageSizes) {
+            return includeImageSizes
+                ? 'All uploads, including every generated image size'
+                : 'All uploads (originals only — other sizes are regenerated during restore)';
+        },
+        mediaBackupNotice: 'This package restores your uploads folder only — no database changes will be made.',
         labelPlugins: 'Plugins',
         noPluginsRecorded: 'No plugins recorded.',
         labelThemes: 'Themes',
@@ -202,6 +211,8 @@ window.DeployGuardStrings = {
         themeFilesRestoredText: 'Theme files have been restored. No database changes were made.',
         coreRestoredTitle: 'WordPress Core Restored!',
         coreRestoredText: 'Core files have been restored. No database changes were made.',
+        mediaFilesRestoredTitle: 'Media Files Restored!',
+        mediaFilesRestoredText: 'Your uploads folder has been restored. No database changes were made.',
         importCompleteTitle: 'Import Complete!',
         settingsAppliedDirectlyText: 'Settings were applied directly to the database — there was no other content to preview first. Rollback can still undo just this settings change.',
         nothingToReviewText: 'No content required a database change, so nothing needed review — rollback is not applicable.',
@@ -261,6 +272,12 @@ window.DeployGuardStrings = {
         closeButton: 'Close',
         preparing: 'Preparing…',
         requestFailed: function (message) { return 'Request failed: ' + message; },
+        errorGatewayTimeout: function (status) { return 'The server (or a proxy in front of it) timed out while building the backup (HTTP ' + status + '). Try backing up fewer plugins/themes at once.'; },
+        errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
+        errorServerError: function (status) { return 'The server returned an error (HTTP ' + status + ') and the backup could not continue.'; },
+        errorHttpGeneric: function (status, statusText) { return 'Request failed (HTTP ' + status + (statusText ? ' ' + statusText : '') + ').'; },
+        errorInvalidResponse: 'The server sent an unexpected response instead of the usual result — it may have crashed, run out of memory, or been interrupted partway through.',
+        errorTimedOut: 'This step took too long and your browser gave up waiting for a reply — the server may still be working, or the connection may have been silently dropped.',
         backupFailedStatus: 'Backup failed.',
         noChangesMadeLog: 'No changes were made. Use the standard Update button to update without a backup.',
         backupCompleteStatus: 'Backup complete.',
@@ -318,6 +335,12 @@ window.DeployGuardStrings = {
         errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
         errorTimedOut: 'This step took too long and your browser gave up waiting for a reply — the server may still be working, or the connection may have been silently dropped.',
         scanningInProgress: 'Scanning… this can take several minutes on a large site.',
+        // Appended to scanningInProgress once a second while a scan runs — a
+        // scan has no real progress percentage to report (see
+        // showScanningIndicator()'s own comment), so a ticking elapsed-time
+        // count is the only concrete feedback available for a WordPress.org
+        // plugin-availability check that can genuinely run long.
+        scanningElapsedSuffix: function (seconds) { return ' (' + seconds + 's)'; },
         suggestionChunkedBuild: 'Enable "Chunked Build (Large Sites)" below to build the archive in smaller batches across several requests instead of one continuous process.',
         suggestionDatabaseOnly: 'Try "Database Only" to skip scanning wp-content files entirely.',
         suggestionExcludeFolders: 'Exclude large folders (e.g. uploads, cache, node_modules) using Exclude Folders below, then try again.',
@@ -343,7 +366,6 @@ window.DeployGuardStrings = {
         wizardStepLabels: {
             content: 'Content',
             navigation: 'Navigation',
-            media: 'Media',
             files: 'Files',
             settings: 'Settings',
             review: 'Review',
@@ -360,6 +382,19 @@ window.DeployGuardStrings = {
         changesMediaLabel: function (n) { return n + ' media file' + (n === 1 ? '' : 's') + ' added'; },
         changesPluginsLabel: function (n) { return n + ' plugin' + (n === 1 ? '' : 's') + ' changed'; },
         changesThemesLabel: function (n) { return n + ' theme' + (n === 1 ? '' : 's') + ' changed'; },
+        // Same feature/wording as Selective Deploy's own
+        // selective_include_plugin_files_desc (src/Strings.php) — kept as a
+        // separate constant since Tracking Deploy's panel is client-rendered
+        // (this file) rather than server-rendered (Strings::get()), not a
+        // different behavior. See that string's own comment for why this
+        // says "import" not "install" and omits the "warning shown here"
+        // clause Full/Plugin Backup's wording has.
+        trackingIncludePluginFilesLabel: 'Include Plugin Files',
+        trackingIncludePluginFilesDesc: 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during import if not included. Always fetches the exact version currently installed on this site. Custom, commercial, or unarchived plugins are always included as real files regardless of this checkbox.',
+        // Same feature/reasoning as Full/Plugin Backup's own
+        // include_plugin_files_pro_notice (src/Strings.php) — this checkbox
+        // stays checked and disabled on Free/wporg.
+        trackingIncludePluginFilesProNotice: 'Unchecking this to shrink your package by re-downloading confirmed plugins from WordPress.org during restore instead is a DeployGuard Pro feature — plugin files always stay included on Free.',
         showChangedListLabel: 'Show list',
         includeRelatedMediaLabel: 'Also include related media',
         selectTheseChanges: 'Select these',
@@ -397,6 +432,11 @@ window.DeployGuardStrings = {
         selectAtLeastOneToExport: 'Please go back and select at least one item to export.',
         rootFolderHint: '(WordPress\'s own wp-admin/wp-includes are controlled by "Include WordPress Core Files" above, not listed here)',
         couldNotLoadFolderList: 'Could not load folder list.',
+        // Mirrors src/Strings.php's 'scanning_folders' — that PHP string only
+        // renders the loading paragraph's initial text once, at page load;
+        // this JS copy is needed to restore it after a prior failed refresh
+        // left couldNotLoadFolderList showing (see loadFolderGrid()).
+        scanningFolders: 'Scanning folders…',
         excludeFolderPlaceholder: 'e.g. uploads/client-files',
 
         labelDatabase: 'Database',
@@ -404,6 +444,12 @@ window.DeployGuardStrings = {
         databaseOnlyFilesValue: 'Not included (Database Only)',
         labelWpCoreFiles: 'WordPress core files',
         wpCoreFilesIncludedValue: 'Included (wp-admin, wp-includes, index.php, wp-config.php, and the rest of the WordPress root)',
+        labelPluginFiles: 'Plugin files',
+        pluginFilesIncludedValue: 'Included (all installed plugins)',
+        pluginFilesRepoValue: 'Not included for plugins confirmed available on WordPress.org — re-downloaded during install. Other plugins (custom, commercial, or an unarchived version) are still included.',
+        labelImageSizes: 'Generated image sizes',
+        imageSizesIncludedValue: 'Included (every thumbnail/medium/large size)',
+        imageSizesRegenValue: 'Not included — only originals are backed up; other sizes are regenerated during restore.',
         labelWpContent: 'wp-content/',
         labelOtherRootFolders: 'Other WordPress-root folders',
         labelExcludedFolders: 'Excluded folders',

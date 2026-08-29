@@ -29,6 +29,19 @@ defined('ABSPATH') || exit;
  */
 final class PluginDirs
 {
+    /**
+     * DeployGuard's own directory slug (e.g. 'deployguard') — the single
+     * source of truth for "is this DeployGuard's own plugin", reused by
+     * all()'s self-exclusion below and by anything else (e.g. ImportManager's
+     * live in-admin Full Restore) that needs to recognize/skip DeployGuard's
+     * own files for the same self-overwrite-while-running reason.
+     */
+    public static function selfSlug(): string
+    {
+        $self = plugin_basename(DEPLOYGUARD_PLUGIN_FILE);
+        return dirname($self) === '.' ? basename($self, '.php') : dirname($self);
+    }
+
     /** @return array<string,array{file:string,name:string,version:string}> dir slug => plugin info */
     public static function all(): array
     {

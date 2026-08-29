@@ -13,7 +13,8 @@ var zipModes    = {};
 var BACKUP_MODE_LABELS = {
     plugin_backup: 'plugin',
     theme_backup:  'theme',
-    core_backup:   'WordPress core'
+    core_backup:   'WordPress core',
+    media_backup:  'media'
 };
 
 function updateModeUI(mode) {
@@ -41,7 +42,7 @@ function updateModeUI(mode) {
         modeNotice.style.display = 'none';
         document.getElementById('s1-unsupported-notice-msg').textContent =
             (mode === 'selective')
-                ? 'Selective packages must be restored via the Import Wizard inside wp-admin (Selective Deploy -> Import) - this installer only supports Full Backup, Plugin Backup, Theme Backup, and Core Backup packages.'
+                ? 'Selective packages must be restored via the Import Wizard inside wp-admin (Selective Deploy -> Import) - this installer only supports Full Backup, Plugin Backup, Theme Backup, Core Backup, and Media Files packages.'
                 : 'This package type is not supported by this installer.';
         unsupNotice.style.display = '';
         preflightBtn.disabled     = true;

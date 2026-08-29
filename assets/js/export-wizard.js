@@ -45,8 +45,7 @@
     var WIZARD_STEPS = [
         { id: '1',      label: S.wizardStepLabels.content },
         { id: '2',      label: S.wizardStepLabels.navigation },
-        { id: '3',      label: S.wizardStepLabels.media },
-        { id: '4',      label: S.wizardStepLabels.files },
+        { id: '3',      label: S.wizardStepLabels.files },
         { id: 'review', label: S.wizardStepLabels.review },
     ];
 
@@ -223,7 +222,7 @@
                     suggestions = [S.suggestionChunkedBuild].concat(suggestions);
                 }
             }
-        } else if (mode === 'plugin_backup' || mode === 'theme_backup') {
+        } else if (mode === 'plugin_backup' || mode === 'theme_backup' || mode === 'media_backup') {
             suggestions = [S.suggestionFewerBackupItems];
         } else {
             // Selective Deploy and Tracking Deploy share the same options.
@@ -242,6 +241,7 @@
     function isFullBackup()      { return getMode() === 'full_backup'; }
     function isPluginBackup()    { return getMode() === 'plugin_backup'; }
     function isThemeBackup()     { return getMode() === 'theme_backup'; }
+    function isMediaBackup()     { return getMode() === 'media_backup'; }
     function isTrackingDeploy()  { return getMode() === 'tracking'; }
 
     // ---- Panel layout (config → results → progress) ----
@@ -407,14 +407,10 @@
         // Navigation
         html += row(S.labelNavigation, document.getElementById('deployguard-include-menus').checked ? yes(S.navigationMenusValue) : no());
 
-        // Media
+        // Media — "related" is the only mode Selective Deploy supports now
+        // (a whole-library export is the dedicated Media Files export type).
         var mediaChecked = document.getElementById('deployguard-include-media').checked;
-        if (mediaChecked) {
-            var mediaMode = (document.querySelector('input[name="deployguard_media_mode"]:checked') || {}).value || 'all';
-            html += row(S.labelMedia, yes(mediaMode === 'all' ? S.allUploads : S.filesForSelectedPostsOnly));
-        } else {
-            html += row(S.labelMedia, no());
-        }
+        html += row(S.labelMedia, mediaChecked ? yes(S.filesForSelectedPostsOnly) : no());
 
         // Files
         var themesChecked  = document.getElementById('deployguard-include-themes').checked;
@@ -563,7 +559,6 @@
     // ── Media mode show/hide ─────────────────────────────────────────
 
     document.getElementById('deployguard-include-media').addEventListener('change', function () {
-        document.getElementById('deployguard-media-mode-wrap').style.display = this.checked ? '' : 'none';
         autoUpdatePackageName();
     });
 
@@ -585,6 +580,9 @@
         // theme picker above.
         var picker = document.getElementById('deployguard-plugin-file-picker');
         if (picker) { picker.style.display = this.checked ? '' : 'none'; }
+        // "Include Plugin Files" (WordPress.org fetch-instead-of-bundle) only
+        // makes sense when plugins are actually part of this export at all.
+        document.getElementById('deployguard-selective-plugin-repo-wrap').style.display = this.checked ? '' : 'none';
     });
 
     // ── Page picker show/hide ─────────────────────────────────────────
@@ -910,8 +908,6 @@
                 mediaCb.checked = true;
                 mediaCb.dispatchEvent(new Event('change'));
             }
-            var relatedRadio = document.querySelector('input[name="deployguard_media_mode"][value="related"]');
-            if (relatedRadio) { relatedRadio.checked = true; }
         }
 
         if (changes.plugins && changes.plugins.length) {
@@ -1160,6 +1156,14 @@
                 + escHtml(S.changesPluginsLabel(changes.plugins.length))
                 + '</label>'
                 + renderRevealableSlugList(changes.plugins, changes.plugin_names)
+                + '<div id="deployguard-tracking-plugin-repo-wrap" style="margin:6px 0 0 24px">'
+                + '<label>'
+                + '<input type="checkbox" id="deployguard-tracking-include-plugin-files"' + (deployguardIsPro ? '' : ' checked disabled') + '> '
+                + escHtml(S.trackingIncludePluginFilesLabel)
+                + '</label>'
+                + '<p class="description" style="margin:2px 0 0 24px">' + escHtml(S.trackingIncludePluginFilesDesc) + '</p>'
+                + (deployguardIsPro ? '' : '<p class="description" style="margin:2px 0 0 24px">' + escHtml(S.trackingIncludePluginFilesProNotice) + '</p>')
+                + '</div>'
                 + '</div>';
         }
 
@@ -1184,6 +1188,18 @@
         });
 
         target.innerHTML = html;
+
+        // "Include Plugin Files" only makes sense while plugins are actually
+        // part of this deploy at all — same nesting/toggle idea as Selective
+        // Deploy's own #deployguard-selective-plugin-repo-wrap.
+        var trackingPluginsCb = target.querySelector('.deployguard-tracking-plugins');
+        var trackingRepoWrap  = document.getElementById('deployguard-tracking-plugin-repo-wrap');
+        if (trackingPluginsCb && trackingRepoWrap) {
+            trackingRepoWrap.style.display = trackingPluginsCb.checked ? '' : 'none';
+            trackingPluginsCb.addEventListener('change', function () {
+                trackingRepoWrap.style.display = this.checked ? '' : 'none';
+            });
+        }
     }
 
     function deployguardWireTrackingResetButtons() {
@@ -1251,6 +1267,13 @@
         var menuChecked    = !!document.querySelector('.deployguard-tracking-menu:checked');
         var pluginsChecked = !!document.querySelector('.deployguard-tracking-plugins:checked');
         var themesChecked  = !!document.querySelector('.deployguard-tracking-themes:checked');
+        // Same shared include_plugin_files field/off-by-default polarity as
+        // Selective Deploy's own checkbox — no version-mode UI here either,
+        // for the same reason (see ExportManager::init()'s comment): a
+        // Tracking Deploy always wants the exact version currently running
+        // here, so its settings match what's actually installed.
+        var trackingIncludePluginFilesCb = document.getElementById('deployguard-tracking-include-plugin-files');
+        var includePluginFilesChecked    = pluginsChecked && !!(trackingIncludePluginFilesCb && trackingIncludePluginFilesCb.checked);
         var themeSlugs     = (themesChecked && changes && changes.themes) ? changes.themes : [];
         var pluginSlugs    = (pluginsChecked && changes && changes.plugins) ? changes.plugins : [];
 
@@ -1275,6 +1298,7 @@
             include_media:        mediaChecked ? '1' : '',
             media_mode:           'related',
             include_plugins:      pluginsChecked ? '1' : '',
+            include_plugin_files: includePluginFilesChecked ? '1' : '',
             include_themes:       themesChecked ? '1' : '',
             theme_slugs:          themeSlugs,
             plugin_slugs:         pluginSlugs,
@@ -1309,8 +1333,9 @@
         var full     = (mode === 'full_backup');
         var plugin   = (mode === 'plugin_backup');
         var theme    = (mode === 'theme_backup');
+        var media    = (mode === 'media_backup');
         var tracking = (mode === 'tracking');
-        var dedicated = full || plugin || theme || tracking;
+        var dedicated = full || plugin || theme || media || tracking;
 
         updateModeHeading();
 
@@ -1324,6 +1349,7 @@
         document.getElementById('deployguard-full-opts').style.display        = full   ? '' : 'none';
         document.getElementById('deployguard-plugin-opts').style.display      = plugin ? '' : 'none';
         document.getElementById('deployguard-theme-backup-opts').style.display = theme  ? '' : 'none';
+        document.getElementById('deployguard-media-opts').style.display       = media  ? '' : 'none';
         // Null-checked: #deployguard-tracking-opts doesn't exist at all on
         // Free/wporg (its whole DG_UPSELL block is stripped/never rendered).
         var trackingPanel = document.getElementById('deployguard-tracking-opts');
@@ -1412,8 +1438,7 @@
         if (document.getElementById('deployguard-include-menus').checked) { parts.push('menus'); }
 
         if (document.getElementById('deployguard-include-media').checked) {
-            var mode = (document.querySelector('input[name="deployguard_media_mode"]:checked') || {}).value || 'all';
-            parts.push(mode === 'all' ? 'all-media' : 'media');
+            parts.push('media');
         }
 
         var optEls = Array.from(document.querySelectorAll('.deployguard-option-group:checked'));
@@ -1465,9 +1490,6 @@
     });
 
     document.querySelectorAll('.deployguard-post-type, #deployguard-include-menus, .deployguard-option-group, #deployguard-include-themes, #deployguard-include-plugins').forEach(function (el) {
-        el.addEventListener('change', autoUpdatePackageName);
-    });
-    document.querySelectorAll('input[name="deployguard_media_mode"]').forEach(function (el) {
         el.addEventListener('change', autoUpdatePackageName);
     });
 
@@ -1615,18 +1637,38 @@
     // can compute "what will be included" without a second round-trip.
     var lastFetchedDirs = [];
 
-    function loadFolderGrid() {
-        var contentGrid = document.getElementById('deployguard-folder-grid-content');
-        var rootGrid     = document.getElementById('deployguard-folder-grid-root');
-        var loading      = document.getElementById('deployguard-folder-loading');
-        contentGrid.style.display = 'none';
-        rootGrid.style.display    = 'none';
-        contentGrid.innerHTML     = '';
-        rootGrid.innerHTML        = '';
+    /**
+     * Fetches the live wp-content/root folder list and re-renders the
+     * exclude-folders grid from it. Called on every switch to Full Backup
+     * mode (syncModePanels()) AND, since a folder can be created/removed on
+     * disk at any point during a long-lived page session, again right
+     * before each Scan/Build actually runs (see their click handlers below)
+     * — otherwise gatherExcludeFolders() would keep reading whatever
+     * checkboxes were rendered at mode-switch time indefinitely, which is
+     * exactly how stale entries (a deleted folder still offered, or a new
+     * one never offered at all) crept in.
+     *
+     * Deliberately does NOT clear the grid before the request resolves: a
+     * failed refresh must leave the previously-rendered checkboxes (and
+     * their checked state) intact rather than silently wiping out whatever
+     * the admin had already excluded, since gatherExcludeFolders() reads
+     * those checkboxes directly. onComplete fires either way so a caller
+     * gating a scan/build on this never blocks forever on a network hiccup.
+     */
+    function loadFolderGrid(onComplete) {
+        var loading = document.getElementById('deployguard-folder-loading');
+        loading.textContent   = S.scanningFolders;
         loading.style.display = '';
         ajax('deployguard_list_wp_dirs', {},
-            function (data) { loading.style.display = 'none'; renderFolderGrid(data.dirs || []); },
-            function ()     { loading.textContent = S.couldNotLoadFolderList; }
+            function (data) {
+                loading.style.display = 'none';
+                renderFolderGrid(data.dirs || []);
+                if (onComplete) { onComplete(); }
+            },
+            function () {
+                loading.textContent = S.couldNotLoadFolderList;
+                if (onComplete) { onComplete(); }
+            }
         );
     }
 
@@ -1711,6 +1753,8 @@
         }
 
         var includeCore = document.getElementById('deployguard-include-core').checked;
+        var includePluginFiles = document.getElementById('deployguard-include-plugin-files').checked;
+        var includeImageSizes = document.getElementById('deployguard-include-image-sizes').checked;
         var excluded     = gatherExcludeFolders();
 
         var wpContentIncluded = lastFetchedDirs.filter(function (d) {
@@ -1735,6 +1779,12 @@
         html += row(S.labelWpCoreFiles, includeCore
             ? yes(S.wpCoreFilesIncludedValue)
             : '<span style="color:#a7aaad"><em>' + S.notIncluded + '</em></span>');
+        html += row(S.labelPluginFiles, includePluginFiles
+            ? yes(S.pluginFilesIncludedValue)
+            : '<span style="color:#a7aaad"><em>' + S.pluginFilesRepoValue + '</em></span>');
+        html += row(S.labelImageSizes, includeImageSizes
+            ? yes(S.imageSizesIncludedValue)
+            : '<span style="color:#a7aaad"><em>' + S.imageSizesRegenValue + '</em></span>');
         html += row(S.labelWpContent, wpContentIncluded.length ? yes(wpContentIncluded.join(', ')) : noneFound());
         html += row(S.labelOtherRootFolders, rootIncluded.length ? yes(rootIncluded.join(', ')) : noneFound());
         if (excluded.length) {
@@ -1778,6 +1828,8 @@
             exclude_folders: gatherExcludeFolders(),
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
+            include_plugin_files: document.getElementById('deployguard-include-plugin-files').checked,
+            include_image_sizes: document.getElementById('deployguard-include-image-sizes').checked,
             chunked_build:   document.getElementById('deployguard-chunked-build').checked,
             database_only:   document.getElementById('deployguard-database-only').checked
         };
@@ -1794,6 +1846,12 @@
         if (s.include_core) {
             document.getElementById('deployguard-include-core').checked = true;
         }
+        if (s.include_plugin_files) {
+            document.getElementById('deployguard-include-plugin-files').checked = true;
+        }
+        if (s.include_image_sizes) {
+            document.getElementById('deployguard-include-image-sizes').checked = true;
+        }
         if (s.chunked_build) {
             document.getElementById('deployguard-chunked-build').checked = true;
         }
@@ -1809,11 +1867,33 @@
     document.getElementById('deployguard-include-core').addEventListener('change', function () {
         saveFullBackupSettings();
     });
+    document.getElementById('deployguard-include-plugin-files').addEventListener('change', function () {
+        saveFullBackupSettings();
+    });
+    document.getElementById('deployguard-include-image-sizes').addEventListener('change', function () {
+        saveFullBackupSettings();
+    });
     document.getElementById('deployguard-chunked-build').addEventListener('change', function () {
         saveFullBackupSettings();
     });
 
     loadFullBackupSettings();
+
+    // ── Plugin Backup: "Version To Fetch" only matters when a plugin's files
+    // are actually being skipped in favor of a WordPress.org fetch — hide the
+    // whole section whenever "Include Plugin Files" is checked, since there's
+    // nothing to fetch a version for in that case. The radios themselves stay
+    // disabled independent of visibility whenever `!deployguard.is_pro`
+    // (server-rendered disabled there for the free tier) rather than this
+    // handler blindly re-enabling them the first time it runs.
+    function applyPluginBackupVersionModeState() {
+        var includeFiles = document.getElementById('deployguard-plugin-backup-include-files').checked;
+        document.getElementById('deployguard-plugin-backup-version-wrap').style.display = includeFiles ? 'none' : '';
+        document.getElementById('deployguard-plugin-backup-version-installed').disabled = !deployguard.is_pro;
+        document.getElementById('deployguard-plugin-backup-version-latest').disabled = !deployguard.is_pro;
+    }
+    document.getElementById('deployguard-plugin-backup-include-files').addEventListener('change', applyPluginBackupVersionModeState);
+    applyPluginBackupVersionModeState();
 
     // ── gatherJob ─────────────────────────────────────────────────────
 
@@ -1825,9 +1905,12 @@
         var exts = gatherExcludeExtensions();
 
         if (isPluginBackup()) {
+            var pbVersionModeEl = document.querySelector('input[name="deployguard_plugin_backup_version_mode"]:checked');
             return {
                 plugin_backup:       '1',
                 plugin_backup_slugs: gatherPluginSlugs(),
+                include_plugin_files: document.getElementById('deployguard-plugin-backup-include-files').checked ? '1' : '',
+                plugin_backup_version_mode: pbVersionModeEl ? pbVersionModeEl.value : 'installed',
                 package_name:        document.getElementById('deployguard-package-name-plugin').value.trim(),
                 exclude_extensions:  exts
             };
@@ -1846,6 +1929,8 @@
             return {
                 full_backup:        '1',
                 include_core:       document.getElementById('deployguard-include-core').checked ? '1' : '',
+                include_plugin_files: document.getElementById('deployguard-include-plugin-files').checked ? '1' : '',
+                include_image_sizes: document.getElementById('deployguard-include-image-sizes').checked ? '1' : '',
                 chunked_build:      document.getElementById('deployguard-chunked-build').checked ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
@@ -1854,9 +1939,22 @@
             };
         }
 
+        if (isMediaBackup()) {
+            return {
+                media_backup:       '1',
+                include_image_sizes: document.getElementById('deployguard-media-backup-include-image-sizes').checked ? '1' : '',
+                package_name:       document.getElementById('deployguard-package-name-media').value.trim(),
+                // No extension-filter UI in this mode's panel — the checkboxes
+                // gatherExcludeExtensions() reads live in the Selective/Full
+                // Backup panels only, both hidden here. Their defaults (zip,
+                // tar.gz) are real user content inside uploads/, not build
+                // artifacts to strip, so this mode never excludes by extension.
+                exclude_extensions: []
+            };
+        }
+
         var types        = Array.from(document.querySelectorAll('.deployguard-post-type:checked')).map(function (el) { return el.value; });
         var mediaChecked = document.getElementById('deployguard-include-media').checked;
-        var mediaMode    = (document.querySelector('input[name="deployguard_media_mode"]:checked') || {}).value || 'all';
 
         return {
             post_types:          types,
@@ -1867,9 +1965,18 @@
             narrow_post_ids_json: JSON.stringify(deployguardNarrowPostIds),
             options_keys:        deployguardNarrowOptionNames,
             include_menus:      document.getElementById('deployguard-include-menus').checked   ? '1' : '',
+            // "related" is the only mode Selective Deploy supports now — a
+            // whole-library export is the dedicated Media Files export type.
             include_media:      mediaChecked ? '1' : '',
-            media_mode:         mediaMode,
+            media_mode:         'related',
             include_plugins:    document.getElementById('deployguard-include-plugins').checked ? '1' : '',
+            // Shared include_plugin_files field/polarity with Full/Plugin Backup
+            // (unchecked by default there too) — no plugin_backup_version_mode
+            // sent here at all, so the server always resolves to its own
+            // 'installed' default; Selective Deploy never exposes a "latest
+            // version" choice, since a deploy should always match what's
+            // actually running here.
+            include_plugin_files: document.getElementById('deployguard-selective-include-plugin-files').checked ? '1' : '',
             include_themes:     document.getElementById('deployguard-include-themes').checked  ? '1' : '',
             theme_slugs:        gatherThemeSlugs(),
             plugin_slugs:       gatherPluginFileSlugs(),
@@ -1895,7 +2002,18 @@
     }
 
     document.querySelectorAll('.deployguard-scan-btn').forEach(function (btn) {
-        btn.addEventListener('click', doScan);
+        btn.addEventListener('click', function () {
+            var scanBtn = this;
+            // Refresh the exclude-folders grid immediately before gathering the
+            // job — see loadFolderGrid()'s own docblock for why this can't just
+            // rely on the mode-switch-time load.
+            if (isFullBackup()) {
+                saveFullBackupSettings();
+                loadFolderGrid(function () { doScan(scanBtn); });
+            } else {
+                doScan(scanBtn);
+            }
+        });
     });
 
     // A scan has no incremental progress to report (unlike Build's tick loop) and,
@@ -1910,17 +2028,43 @@
         var note = document.createElement('span');
         note.className = 'description deployguard-scanning-note';
         note.style.marginLeft = '8px';
-        note.textContent = S.scanningInProgress;
+
+        // Spinner: a scan is a single blocking request with no tick loop to
+        // report real progress from (see the comment above this function's
+        // definition), so visible motion is the only way to distinguish
+        // "still working" from "silently stuck" — especially for a
+        // WordPress.org plugin-availability check, which is one blocking
+        // HTTP call per installed plugin and can genuinely run long.
+        var spinner = document.createElement('span');
+        spinner.className = 'deployguard-spinner';
+        note.appendChild(spinner);
+
+        var text = document.createElement('span');
+        text.textContent = S.scanningInProgress;
+        note.appendChild(text);
+
         btn.parentNode.insertBefore(note, btn.nextSibling);
-        return note;
+
+        // Elapsed-time counter: the closest thing to "how fast this is
+        // going" available without real server-side progress — ticks every
+        // second so a slow-but-working scan visibly keeps moving forward
+        // rather than sitting on one static message the whole time.
+        var startedAt = Date.now();
+        var timer = setInterval(function () {
+            var seconds = Math.round((Date.now() - startedAt) / 1000);
+            text.textContent = S.scanningInProgress + S.scanningElapsedSuffix(seconds);
+        }, 1000);
+
+        return { note: note, timer: timer };
     }
 
-    function hideScanningIndicator(note) {
-        if (note && note.parentNode) { note.parentNode.removeChild(note); }
+    function hideScanningIndicator(handle) {
+        if (!handle) { return; }
+        clearInterval(handle.timer);
+        if (handle.note && handle.note.parentNode) { handle.note.parentNode.removeChild(handle.note); }
     }
 
-    function doScan() {
-        var scanBtn = this;
+    function doScan(scanBtn) {
         var job  = gatherJob();
         var mode = getMode();
 
@@ -1994,7 +2138,7 @@
     function renderScanResults(data) {
         var html = '';
 
-        if (data.mode === 'plugin_backup' || data.mode === 'theme_backup' || data.mode === 'core_backup') {
+        if (data.mode === 'plugin_backup' || data.mode === 'theme_backup' || data.mode === 'core_backup' || data.mode === 'media_backup') {
             if (data.content_size) {
                 html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
@@ -2052,6 +2196,19 @@
     // ── Build ─────────────────────────────────────────────────────────
 
     document.getElementById('deployguard-btn-build').addEventListener('click', function () {
+        var buildBtn = this;
+        // Same reasoning as the Scan button's own click handler above — refresh
+        // the exclude-folders grid immediately before gathering the job, since
+        // Build gathers its own job independently of whatever Scan last saw.
+        if (isFullBackup()) {
+            saveFullBackupSettings();
+            loadFolderGrid(function () { runBuild(buildBtn); });
+        } else {
+            runBuild(buildBtn);
+        }
+    });
+
+    function runBuild(buildBtn) {
         if (isPluginBackup()) {
             if (!gatherPluginSlugs().length) {
                 showError(S.selectPluginToBackup);
@@ -2065,7 +2222,7 @@
             }
         }
         var mode = getMode();
-        this.disabled = true;
+        buildBtn.disabled = true;
         setModeRadiosDisabled(true);
         showProgress();
         // Fresh run — don't let a previous, unrelated build's failing tick
@@ -2079,7 +2236,7 @@
         }, function (err, isTimeoutLike) {
             showError(err, buildErrorSuggestions(mode, err, isTimeoutLike, 'build'));
         }, 240000);
-    });
+    }
 
     // ── Polling ───────────────────────────────────────────────────────
 
@@ -2090,7 +2247,6 @@
     function stopPolling() {
         if (pollInterval) { clearTimeout(pollInterval); pollInterval = null; }
         jobActive = false;
-        setModeRadiosDisabled(false);
     }
 
     function poll() {
@@ -2117,6 +2273,12 @@
             }
         }, function (err, isTimeoutLike) {
             stopPolling();
+            // Unlike the data.done branch above, a failed build leaves the wizard on
+            // this same step so the admin can change mode and retry — re-enable the
+            // radios only here, not on success, where the wizard has moved on to the
+            // terminal "download ready" screen and changing mode there would be
+            // meaningless (see setModeRadiosDisabled()'s own docblock).
+            setModeRadiosDisabled(false);
             showError(err, buildErrorSuggestions(getMode(), err, isTimeoutLike, 'build'));
             // Best-effort: the server's own tick() already cleans up on a caught PHP
             // exception, but a network-level failure (a reverse-proxy 502/503/504, or

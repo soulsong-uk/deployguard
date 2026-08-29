@@ -141,7 +141,21 @@ class AdminMenu
         );
 
         if (false !== strpos($hook, 'settings')) {
-            return; // settings form — no wizard JS needed
+            // The settings page is otherwise plain admin-post.php forms — no
+            // wizard JS needed — except the "Regenerate Missing Image Sizes"
+            // button, which needs a small tick-loop script of its own.
+            wp_enqueue_script(
+                'deployguard-settings',
+                DEPLOYGUARD_PLUGIN_URL . 'assets/js/settings.js',
+                [],
+                DEPLOYGUARD_VERSION,
+                true
+            );
+            wp_localize_script('deployguard-settings', 'deployguard', [
+                'ajax_url' => admin_url('admin-ajax.php'),
+                'nonce'    => wp_create_nonce('deployguard_ajax'),
+            ]);
+            return;
         } elseif (false !== strpos($hook, 'import-history')) {
             $script = 'import-history';
         } elseif (false !== strpos($hook, 'import')) {

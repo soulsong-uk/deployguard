@@ -249,6 +249,24 @@ class DeployTracker
         $plugins_changed = $this->diffVersionMap($this->currentPluginVersions(), $current['plugins'] ?? []);
         $themes_changed  = $this->diffVersionMap($this->currentThemeVersions(), $current['themes'] ?? []);
 
+        // Version-string comparison alone misses a plugin/theme whose files
+        // were replaced (FTP, a manual "Upload Plugin" ZIP, anything outside
+        // WordPress's own update pipeline) without its Version: header also
+        // changing — a common real workflow for an actively-developed custom/
+        // private plugin. Union in a second, mtime-based signal, mirroring how
+        // posts/media/menus are already compared by modification time rather
+        // than relying on a human-maintained version string. See
+        // diffMainFileMtimes()'s own docblock for the soft-rollout guard that
+        // keeps this from flagging every already-tracked plugin on upgrade.
+        $plugins_changed = array_values(array_unique(array_merge(
+            $plugins_changed,
+            $this->diffMainFileMtimes($this->pluginMainFiles(), $current['plugin_mtimes'] ?? [])
+        )));
+        $themes_changed = array_values(array_unique(array_merge(
+            $themes_changed,
+            $this->diffMainFileMtimes($this->themeMainFiles(), $current['theme_mtimes'] ?? [])
+        )));
+
         // Purely additive display data for the client's revealable "which
         // plugins/themes changed" list (Tracking Deploy panel) — deliberately
         // NOT folded into 'plugins'/'themes' themselves, which stay flat slug
@@ -312,6 +330,79 @@ class DeployTracker
             $names[$slug] = (string) $theme->get('Name');
         }
         return $names;
+    }
+
+    /** @return array<string,string> plugin directory slug => absolute path to its main file */
+    private function pluginMainFiles(): array
+    {
+        $files = [];
+        foreach (PluginDirs::all() as $slug => $info) {
+            $files[$slug] = WP_PLUGIN_DIR . '/' . $info['file'];
+        }
+        return $files;
+    }
+
+    /** @return array<string,string> theme stylesheet slug => absolute path to its style.css */
+    private function themeMainFiles(): array
+    {
+        $files = [];
+        foreach (wp_get_themes() as $slug => $theme) {
+            $files[$slug] = $theme->get_stylesheet_directory() . '/style.css';
+        }
+        return $files;
+    }
+
+    /**
+     * @param array<string,string> $main_files slug => absolute path
+     * @return array<string,int> slug => filemtime() (a slug whose file can't
+     *         be stat'd is simply omitted, not an error — mirrors how a
+     *         missing/renamed plugin is already tolerated elsewhere in this
+     *         class rather than treated as fatal).
+     */
+    private function currentMainFileMtimes(array $main_files): array
+    {
+        $mtimes = [];
+        foreach ($main_files as $slug => $path) {
+            $mtime = @filemtime($path);
+            if ($mtime !== false) {
+                $mtimes[$slug] = $mtime;
+            }
+        }
+        return $mtimes;
+    }
+
+    /**
+     * Second, file-based "did this actually change" signal alongside
+     * diffVersionMap()'s version-string comparison — see computeChanges()'s
+     * own call site for why version alone isn't enough.
+     *
+     * Deliberately skips any slug with NO stored baseline in $stored_mtimes
+     * at all (as opposed to treating a missing baseline as "since forever" /
+     * always changed) — a soft rollout for existing installs: every already-
+     * tracked plugin/theme has no mtime baseline yet the moment this feature
+     * first ships, and treating that as "changed" would flag the admin's
+     * entire plugin/theme list on the very next page load. mtime-based
+     * detection activates for a given slug starting from its next real
+     * baseline (a completed export, or "Reset Current Export Baseline") —
+     * see updateAfterExport()'s matching write side.
+     *
+     * @param array<string,string> $main_files    slug => absolute path (this run)
+     * @param array<string,int>    $stored_mtimes slug => baseline timestamp
+     * @return string[] slugs whose main file is newer than their baseline
+     */
+    private function diffMainFileMtimes(array $main_files, array $stored_mtimes): array
+    {
+        $changed = [];
+        foreach ($main_files as $slug => $path) {
+            if (!isset($stored_mtimes[$slug])) {
+                continue;
+            }
+            $mtime = @filemtime($path);
+            if ($mtime !== false && $mtime > $stored_mtimes[$slug]) {
+                $changed[] = $slug;
+            }
+        }
+        return $changed;
     }
 
     /**
@@ -464,15 +555,23 @@ class DeployTracker
         // behaviour, matching resetAll()'s "always covers everything" intent.
         if ($job->include_plugins) {
             $all_plugin_versions = $this->currentPluginVersions();
+            // Baselined alongside the version map (same narrowing) — see
+            // diffMainFileMtimes()'s docblock for what this activates.
+            $all_plugin_mtimes = $this->currentMainFileMtimes($this->pluginMainFiles());
             if (!empty($job->plugin_slugs)) {
-                $current['plugins'] = $current['plugins'] ?? [];
+                $current['plugins']       = $current['plugins'] ?? [];
+                $current['plugin_mtimes'] = $current['plugin_mtimes'] ?? [];
                 foreach ($job->plugin_slugs as $slug) {
                     if (isset($all_plugin_versions[$slug])) {
                         $current['plugins'][$slug] = $all_plugin_versions[$slug];
                     }
+                    if (isset($all_plugin_mtimes[$slug])) {
+                        $current['plugin_mtimes'][$slug] = $all_plugin_mtimes[$slug];
+                    }
                 }
             } else {
-                $current['plugins'] = $all_plugin_versions;
+                $current['plugins']       = $all_plugin_versions;
+                $current['plugin_mtimes'] = $all_plugin_mtimes;
             }
         }
 
@@ -481,10 +580,15 @@ class DeployTracker
         // in this export doesn't get silently marked "deployed" anyway.
         if ($job->include_themes && !empty($job->theme_slugs)) {
             $all_theme_versions = $this->currentThemeVersions();
-            $current['themes'] = $current['themes'] ?? [];
+            $all_theme_mtimes   = $this->currentMainFileMtimes($this->themeMainFiles());
+            $current['themes']       = $current['themes'] ?? [];
+            $current['theme_mtimes'] = $current['theme_mtimes'] ?? [];
             foreach ($job->theme_slugs as $slug) {
                 if (isset($all_theme_versions[$slug])) {
                     $current['themes'][$slug] = $all_theme_versions[$slug];
+                }
+                if (isset($all_theme_mtimes[$slug])) {
+                    $current['theme_mtimes'][$slug] = $all_theme_mtimes[$slug];
                 }
             }
         }

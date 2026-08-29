@@ -28,6 +28,7 @@ class ManifestBuilder
         if ($job->plugin_backup)      { $mode = 'plugin_backup'; }
         elseif ($job->theme_backup)  { $mode = 'theme_backup'; }
         elseif ($job->core_backup)   { $mode = 'core_backup'; }
+        elseif ($job->media_backup)  { $mode = 'media_backup'; }
         elseif ($job->full_backup)   { $mode = 'full_backup'; }
         else                          { $mode = 'selective'; }
 
@@ -50,6 +51,8 @@ class ManifestBuilder
             $manifest['plugin_backup'] = [
                 'plugins'     => array_values($data['plugin_info'] ?? []),
                 'plugins_dir' => 'plugins/',
+                ...$this->pluginRepoManifestFields($job),
+                'plugin_backup_version_mode' => $job->plugin_backup_version_mode,
             ];
         } elseif ($job->theme_backup) {
             $manifest['theme_backup'] = [
@@ -59,6 +62,16 @@ class ManifestBuilder
         } elseif ($job->core_backup) {
             $manifest['core_backup'] = [
                 'dirs' => ['wp-admin', 'wp-includes'],
+            ];
+        } elseif ($job->media_backup) {
+            $manifest['media_backup'] = [
+                'uploads_dir' => 'uploads/',
+                // Same shared include_image_sizes flag full_backup uses —
+                // see that field's own docblock. No plugins_from_repo-style
+                // list needed: the restore side self-detects any attachment
+                // whose recorded size file isn't actually on disk, same as
+                // full_backup's own thumbnail regeneration.
+                'include_image_sizes' => $job->include_image_sizes,
             ];
         } elseif ($job->full_backup) {
             $excluded_folders = array_map(
@@ -77,6 +90,12 @@ class ManifestBuilder
                 'tables'             => $data['all_tables']        ?? [],
                 'include_files'      => true,
                 'include_core'       => $job->include_core,
+                ...$this->pluginRepoManifestFields($job),
+                // "Include Image Sizes" unchecked: tells both restore paths a
+                // regeneration pass is expected (see ThumbnailRegenerator) —
+                // no per-attachment list needed, restore self-detects what's
+                // actually missing on disk rather than trusting this blindly.
+                'include_image_sizes' => $job->include_image_sizes,
                 'exclude_extensions' => $job->exclude_extensions,
                 'exclude_folders'    => $job->exclude_folders,
                 // slug => display Name (see PluginDirs) for every
@@ -99,6 +118,11 @@ class ManifestBuilder
                 'include_media_files'  => $job->include_media,
                 'media_mode'           => $job->media_mode,
                 'include_plugins'      => $job->include_plugins,
+                // Always resolved against 'installed' (never 'latest') — see
+                // ExportManager::init()'s own comment on why. Covers Tracking
+                // Deploy too, indistinguishable here from a manually
+                // configured Selective Deploy job.
+                ...$this->pluginRepoManifestFields($job),
                 'include_themes'       => $job->include_themes,
                 'post_ids'        => $data['post_ids']       ?? [],
                 'term_ids'        => $data['term_ids_to_export'] ?? [],
@@ -133,7 +157,8 @@ class ManifestBuilder
         // the standalone installer (dg-installer) be rebuilt identically any
         // number of times from the Packages admin page for a given package, and
         // lets the installer refuse to run against a package it wasn't paired
-        // with. Only the four modes the standalone installer actually supports
+        // with. Only the modes the standalone installer actually supports
+        // (full_backup, plugin_backup, theme_backup, core_backup, media_backup)
         // get one; 'selective' packages are restored via the in-wp-admin Import
         // Wizard instead and have no standalone installer.
         if ($mode !== 'selective') {
@@ -159,5 +184,27 @@ class ManifestBuilder
             $names[$slug] = $info['name'];
         }
         return $names;
+    }
+
+    /**
+     * Shared by every mode's manifest section that carries the "Include
+     * Plugin Files" flag (full_backup, plugin_backup, Selective/Tracking
+     * Deploy's 'content') — "Include Plugin Files" unchecked means
+     * plugins_from_repo (slug => {version, download_url, name}) lists
+     * exactly which plugin directories were left OUT of this package
+     * (decided once at export init time — see
+     * ExportManager::applyPluginRepoAvailability()), so the restore side
+     * (standalone installer or live Import) knows what to re-download.
+     * Spread into each mode's own array alongside whatever else that mode
+     * additionally records (e.g. plugin_backup's own version-mode field).
+     *
+     * @return array{include_plugin_files: bool, plugins_from_repo: array}
+     */
+    private function pluginRepoManifestFields(ExportJob $job): array
+    {
+        return [
+            'include_plugin_files' => $job->include_plugin_files,
+            'plugins_from_repo'    => $job->plugins_from_repo,
+        ];
     }
 }

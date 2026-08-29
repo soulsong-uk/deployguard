@@ -71,6 +71,7 @@ class FileExporter
     private array $excludes;
     private array $top_level_excludes;
     private bool  $exclude_top_level_files;
+    private array $exact_excludes;
 
     /**
      * @param string[] $extra_excludes           Glob patterns (e.g. '*\/folder/*'), matched
@@ -89,12 +90,28 @@ class FileExporter
      *                                           out of a non-core-inclusive scan without having
      *                                           to hand-maintain a name list for them the way
      *                                           $top_level_excludes does for folders.
+     * @param string[] $exact_excludes           Exact relative paths (e.g. 'uploads/2024/03/
+     *                                           photo-150x150.jpg'), checked via O(1) hash
+     *                                           lookup rather than glob matching — used for
+     *                                           "Include Image Sizes" unchecked, where a media
+     *                                           library can produce tens of thousands of
+     *                                           individual excluded files; matching each one
+     *                                           against $extra_excludes' glob-pattern loop would
+     *                                           make the scan itself scale with exclude count,
+     *                                           which this avoids entirely.
      */
-    public function __construct(array $extra_excludes = [], array $top_level_excludes = [], bool $exclude_top_level_files = false)
-    {
+    public function __construct(
+        array $extra_excludes = [],
+        array $top_level_excludes = [],
+        bool $exclude_top_level_files = false,
+        array $exact_excludes = []
+    ) {
         $this->excludes                = array_merge(self::DEFAULT_EXCLUDES, $extra_excludes);
         $this->top_level_excludes      = $top_level_excludes;
         $this->exclude_top_level_files = $exclude_top_level_files;
+        // Flipped to a value-less lookup map once here, not per-entry in
+        // classifyEntry() — the whole point is an O(1) isset() check.
+        $this->exact_excludes          = array_flip($exact_excludes);
     }
 
     /**
@@ -281,6 +298,13 @@ class FileExporter
         // stat-ing every file inside) an excluded folder at all, which matters
         // for something the size of a whole sibling WordPress install.
         $rel        = str_replace('\\', '/', ltrim(str_replace($base, '', $abs), '/\\'));
+
+        // O(1) exact-path check, before the (comparatively expensive at scale)
+        // glob-pattern loop below — see the constructor's $exact_excludes docblock.
+        if (!$is_dir_entry && isset($this->exact_excludes[$rel])) {
+            return ['type' => 'skip', 'abs' => $abs];
+        }
+
         $check_path = '/' . $rel . ($is_dir_entry ? '/' : '');
         $excluded   = Excludes::shouldExcludeFile($check_path, $this->excludes);
         if (!empty($excluded['exclude'])) {
