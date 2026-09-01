@@ -16,19 +16,73 @@
 
     var S = window.DeployGuardStrings.exportWizard;
 
+    // Shared with import-wizard.js — see util.js's own docblock. Aliased to
+    // bare names so every existing call site below (ajax(...), showError(...),
+    // etc.) keeps working unchanged.
+    var ajax                          = window.DeployGuardUtil.ajax;
+    var showError                     = window.DeployGuardUtil.showError;
+    var escHtml                       = window.DeployGuardUtil.escHtml;
+    var formatBytes                   = window.DeployGuardUtil.formatBytes;
+    var scrollToPanelTop              = window.DeployGuardUtil.scrollToPanelTop;
+    var classifyHttpError             = window.DeployGuardUtil.classifyHttpError;
+    var isTimeoutLikeStatus           = window.DeployGuardUtil.isTimeoutLikeStatus;
+    var looksLikeServerOrTimeoutError = window.DeployGuardUtil.looksLikeServerOrTimeoutError;
+
+    // Shared by every "select all / select none" checkbox-group toggle below
+    // (pages, themes, theme backup, plugin files, plugin backup) — each call
+    // site stays inside its own existing DG_PRO_ONLY marker pair since that's
+    // what determines whether that particular picker exists on this build;
+    // this definition itself is plain shared logic, not Pro-gated.
+    function wireSelectAllNone(allBtnId, noneBtnId, checkboxSelector) {
+        var allBtn  = document.getElementById(allBtnId);
+        var noneBtn = document.getElementById(noneBtnId);
+        if (allBtn) {
+            allBtn.addEventListener('click', function () {
+                document.querySelectorAll(checkboxSelector).forEach(function (cb) { cb.checked = true; });
+            });
+        }
+        if (noneBtn) {
+            noneBtn.addEventListener('click', function () {
+                document.querySelectorAll(checkboxSelector).forEach(function (cb) { cb.checked = false; });
+            });
+        }
+    }
+
     var jobId            = null;
     var pollInterval     = null;
     var jobActive        = false;
-    // The server's next_tick from the last successfully-completed poll() —
-    // i.e. which tick was about to run when a SUBSEQUENT poll then failed.
-    // Lets buildErrorSuggestions() tell "the file/zip phase timed out"
-    // (suggest Chunked Build) apart from "the SQL phase timed out" (already
-    // fully chunked — suggesting the checkbox there would be noise) apart
-    // from "nothing has ticked yet" (build's own init call failed). Reset to
-    // null at the start of every new build (doScan()'s Database Only /
-    // Exclude Folders suggestions don't need this, and a Build error banner
-    // must never show suggestions carried over from an earlier, unrelated run).
-    var lastTick         = null;
+    // Consecutive timeout-like poll() failures (502/503/504, or a client-side
+    // request timeout) retried so far for the CURRENT tick — reset to 0 on
+    // every successful poll. A large chunked build can run for thousands of
+    // ticks; without this, one transient reverse-proxy blip (most likely
+    // during the slowest/heaviest part of a run, e.g. a big media library)
+    // aborted the entire multi-hour build outright. Retrying the SAME tick is
+    // safe: the server only persists its offset/cursor AFTER committing that
+    // tick's work (see ExportManager's tick handlers), so a retried tick can
+    // at worst redo already-committed work, never skip or duplicate output.
+    var pollRetryCount   = 0;
+    var POLL_MAX_RETRIES = 4;
+    // Stall watchdog — catches the case a network-level timeout can't: a tick
+    // that keeps returning a normal HTTP 200 with valid JSON, but whose
+    // progress/cursor has stopped advancing server-side (e.g. a bug in a
+    // chunked loop). pollRetryCount above only fires on isTimeoutLike
+    // failures (502/503/504, client AbortController) — a "successful"
+    // response that never changes resets it every time and would otherwise
+    // poll at a fixed 400ms interval forever with no error ever shown.
+    // There's nothing to derive a fixed threshold FROM (no code anywhere
+    // reads max_execution_time, and the export tick response carries no
+    // timing data), so the threshold is instead adaptive: a multiple of this
+    // job's OWN observed round-trip time, with a floor/ceiling — a naturally
+    // slow host or a naturally slow tick type gets a proportionally longer
+    // allowance automatically rather than tripping one global guess.
+    var tickDurations         = [];     // rolling window of this job's own round-trip times (ms)
+    var TICK_DURATION_WINDOW  = 10;     // keep only the most recent N samples
+    var STALL_MULTIPLIER      = 8;      // stall threshold = 8x this job's own average tick duration
+    var STALL_FLOOR_MS        = 90000;  // never call it stalled sooner than 90s of zero visible change
+    var STALL_CEILING_MS      = 600000; // never make the threshold longer than 10 minutes
+    var lastProgressFingerprint = null; // last tick's [progress, tick, next_tick, message(s)] snapshot
+    var lastProgressChangeAt    = null; // Date.now() the fingerprint last actually changed
+    var tickRequestSentAt       = null; // Date.now() the in-flight tick request was sent
     var wizardMode       = false;
     var wizardStep       = 0;   // 0-indexed into WIZARD_STEPS
     var nameManuallySet  = false;
@@ -83,128 +137,11 @@
     });
 
     // ---- AJAX ----
-
-    // Classifies a non-2xx HTTP response for display — a scan/build step on a large
-    // site can genuinely exceed a host's reverse-proxy execution time limit, which
-    // returns the PROXY's own HTML error page (502/503/504), never reaching this
-    // plugin's PHP at all. Previously this fell through to a raw JSON-parse-exception
-    // message (or was silently swallowed depending on browser/host behavior) — the
-    // actual reported bug behind this function: a Full Backup scan hitting 504 gave
-    // no visible feedback at all, the scan just appeared to do nothing.
-    function classifyHttpError(status, statusText) {
-        if (status === 502 || status === 503 || status === 504) {
-            return S.errorGatewayTimeout(status);
-        }
-        if (status === 401 || status === 403) {
-            return S.errorAuthExpired;
-        }
-        if (status >= 500) {
-            return S.errorServerError(status);
-        }
-        return S.errorHttpGeneric(status, statusText);
-    }
-
-    // Cloudflare uses its own 520-527 range for origin/timeout-family errors in front
-    // of a proxied site (common on shared hosts) — grouped with the standard
-    // 502/503/504 gateway-timeout family for SUGGESTION purposes even though
-    // classifyHttpError()'s message text differs per status. Deliberately a status-code
-    // check, not a message-text regex — a translated error string would never match a
-    // hardcoded English regex, silently losing the suggestions list for every non-English
-    // install.
-    function isTimeoutLikeStatus(status) {
-        return status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 527);
-    }
-
-    function ajax(action, data, onSuccess, onError, timeoutMs) {
-        // 90s covers a normal chunked tick with margin; scan/init (a single, unchunked
-        // request — see ExportManager::scan()) pass a longer value explicitly at their
-        // call sites below.
-        if (typeof timeoutMs !== 'number') { timeoutMs = 90000; }
-        var body = new FormData();
-        body.append('action', action);
-        body.append('nonce', deployguard.nonce);
-        for (var k in data) {
-            if (Object.prototype.hasOwnProperty.call(data, k)) {
-                var val = data[k];
-                if (Array.isArray(val)) {
-                    val.forEach(function (v) { body.append(k + '[]', v); });
-                } else {
-                    body.append(k, val);
-                }
-            }
-        }
-
-        // Without this, a request that never gets ANY response — a proxy silently
-        // holding the connection open past its own limit, a dropped connection the
-        // browser never detects as a network error — produces no resolve, no reject,
-        // no showError() call, ever. fetch() has no built-in timeout; from the user's
-        // seat that's indistinguishable from "the scan just did nothing". This was the
-        // actual root cause behind a reported Full Backup scan hitting a real
-        // reverse-proxy timeout on shared hosting with no error shown at all — the
-        // HTTP-status classification below only helps when a response actually arrives.
-        var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-        var timedOut   = false;
-        var timer      = controller ? setTimeout(function () { timedOut = true; controller.abort(); }, timeoutMs) : null;
-
-        fetch(deployguard.ajax_url, { method: 'POST', body: body, signal: controller ? controller.signal : undefined })
-            .then(function (r) {
-                if (timer) { clearTimeout(timer); }
-                // Read the body as text first regardless of status — a non-2xx response
-                // might still be this plugin's own JSON error payload (e.g. a WP fatal
-                // wrapped by wp_send_json_error with a non-200 status), or it might be a
-                // reverse proxy's plain HTML error page with no JSON at all. Only the
-                // latter should fall back to a generic HTTP-status message.
-                return r.text().then(function (text) {
-                    var parsed = null;
-                    try { parsed = JSON.parse(text); } catch (e) { /* not JSON — proxy/server error page */ }
-
-                    if (parsed && typeof parsed.success !== 'undefined') {
-                        if (parsed.success) { return { ok: true, data: parsed.data }; }
-                        return { ok: false, message: (parsed.data && parsed.data.message) || S.errorUnknown, isTimeoutLike: false };
-                    }
-                    if (!r.ok) {
-                        return { ok: false, message: classifyHttpError(r.status, r.statusText), isTimeoutLike: isTimeoutLikeStatus(r.status) };
-                    }
-                    // 2xx status but not the expected {success, data} shape — still worth
-                    // surfacing rather than letting onSuccess() run against garbage data.
-                    return { ok: false, message: S.errorInvalidResponse, isTimeoutLike: false };
-                });
-            })
-            .then(function (result) {
-                if (result.ok) { onSuccess(result.data); } else { onError(result.message, result.isTimeoutLike); }
-            })
-            .catch(function (e) {
-                if (timer) { clearTimeout(timer); }
-                // AbortController.abort() rejects with a DOMException named 'AbortError'.
-                if (timedOut || (e && e.name === 'AbortError')) {
-                    onError(S.errorTimedOut, true);
-                    return;
-                }
-                onError((e && e.message) || S.errorNetwork, false);
-            });
-    }
+    // classifyHttpError/isTimeoutLikeStatus/ajax/showError are now shared with
+    // import-wizard.js — see the aliases at the top of this file and util.js's
+    // own docblock.
 
     // ---- Error banner ----
-
-    function showError(msg, suggestions) {
-        document.getElementById('deployguard-error-message').textContent = msg;
-        var list = document.getElementById('deployguard-error-suggestions');
-        if (list) {
-            list.innerHTML = '';
-            if (suggestions && suggestions.length) {
-                suggestions.forEach(function (s) {
-                    var li = document.createElement('li');
-                    li.textContent = s;
-                    list.appendChild(li);
-                });
-                list.style.display = '';
-            } else {
-                list.style.display = 'none';
-            }
-        }
-        document.getElementById('deployguard-error-banner').style.display = '';
-        scrollToPanelTop();
-    }
 
     function hideError() {
         document.getElementById('deployguard-error-banner').style.display = 'none';
@@ -216,39 +153,18 @@
     // rather than just showing a bare error with no next step. Only shown for errors
     // that look like a server/gateway problem — a validation message ("select at least
     // one item") doesn't need "try again later" advice.
-    // Fallback only, for a caller that can't supply ajax()'s own isTimeoutLike flag (see
-    // isTimeoutLikeStatus() above) — e.g. an error message assembled from something
-    // other than ajax()'s onError. A translated message won't match this English-only
-    // regex, so the flag is always preferred when available.
-    function looksLikeServerOrTimeoutError(message) {
-        if (!message) { return false; }
-        return /\b(50[0-9]|gateway|time[-\s]?out|timed out)\b/i.test(message);
-    }
+    // looksLikeServerOrTimeoutError is now shared — see the alias at the top of
+    // this file.
 
-    // Ticks where Chunked Build's own file-listing/archiving work actually
-    // happens — a timeout on any other tick (sql_table, manifest, done, or
-    // null/undefined meaning nothing had ticked yet) isn't something the
-    // checkbox would help with, so suggesting it there would be noise that
-    // erodes trust in the rest of the list. Mirrors exactly which ticks
-    // ExportManager::tickFilesBackup()/tickFullBackup() route through
-    // tickFilesScan()/tickFilesBatch()/tickFilesZipExec().
-    var CHUNKED_BUILD_TICKS = ['files_scan', 'files_batch', 'files_zip_exec'];
-
-    function buildErrorSuggestions(mode, message, isTimeoutLike, phase) {
+    function buildErrorSuggestions(mode, message, isTimeoutLike) {
         if (!isTimeoutLike && !looksLikeServerOrTimeoutError(message)) { return []; }
         var suggestions;
         if (mode === 'full_backup') {
+            // File-listing/archiving is now always batched server-side
+            // (there's no "Chunked Build" checkbox left to suggest enabling),
+            // so a timeout here just gets the same two suggestions as any
+            // other full-backup phase.
             suggestions = [S.suggestionDatabaseOnly, S.suggestionExcludeFolders];
-            // The one-click fix that doesn't ask the user to give up part of
-            // their backup — placed first, ahead of Database Only/Exclude
-            // Folders, and only when it's actually relevant (the build phase
-            // failed on a file/zip tick) and not already checked.
-            if (phase === 'build' && CHUNKED_BUILD_TICKS.indexOf(lastTick) !== -1) {
-                var chunkedBuildEl = document.getElementById('deployguard-chunked-build');
-                if (chunkedBuildEl && !chunkedBuildEl.checked) {
-                    suggestions = [S.suggestionChunkedBuild].concat(suggestions);
-                }
-            }
         } else if (mode === 'plugin_backup' || mode === 'theme_backup' || mode === 'media_backup') {
             suggestions = [S.suggestionFewerBackupItems];
         } else {
@@ -273,15 +189,9 @@
 
     // ---- Panel layout (config → results → progress) ----
 
-    // Swapping panels (config -> results -> progress, or back to config) replaces the
-    // visible content further up the page than wherever the user had scrolled to while
-    // filling out options — without resetting scroll, the newly-shown panel can render
-    // entirely below the fold, making the page look blank until the user manually
-    // scrolls up. Every panel swap goes through one of the three functions below, so
-    // resetting scroll here covers Scan, Build, and Back consistently.
-    function scrollToPanelTop() {
-        window.scrollTo({ top: 0, behavior: 'instant' });
-    }
+    // scrollToPanelTop is now shared — see the alias at the top of this file.
+    // Every panel swap goes through one of the three functions below, so
+    // resetting scroll there covers Scan, Build, and Back consistently.
 
     function showResults() {
         document.querySelector('.deployguard-config-panel').style.display = 'none';
@@ -295,7 +205,18 @@
         document.querySelector('.deployguard-config-panel').style.display = 'none';
         document.getElementById('deployguard-results-panel').style.display = 'none';
         document.getElementById('deployguard-progress-panel').style.display = '';
+        setBuildSpinnerVisible(true);
         scrollToPanelTop();
+    }
+
+    // Rotating spinner next to the progress percentage — see the template's
+    // own comment on why it exists (some phases hold at a flat progress%
+    // for a while and would otherwise look frozen). Shown for the whole
+    // duration a build/restore might still be running; hidden the moment
+    // that stops being true (done, a real error, or a suspected stall).
+    function setBuildSpinnerVisible(visible) {
+        var spinner = document.getElementById('deployguard-build-spinner');
+        if (spinner) { spinner.style.display = visible ? '' : 'none'; }
     }
 
     function showConfig() {
@@ -454,8 +375,8 @@
             if (document.getElementById('deployguard-theme-picker')) {
                 var themeEls = Array.from(document.querySelectorAll('.deployguard-theme-slug:checked'));
                 var themeNames = themeEls.map(function (el) {
-                    var tr = el.closest('tr');
-                    var strong = tr ? tr.querySelector('strong') : null;
+                    var row = el.closest('.deployguard-list-row');
+                    var strong = row ? row.querySelector('strong') : null;
                     return strong ? strong.textContent.trim() : el.value;
                 });
                 filesArr.push(themeNames.length ? S.themeFilesWithNames(themeNames.join(', ')) : S.themeFilesNoneSelected);
@@ -529,17 +450,23 @@
         if (wizardMode) { exitWizardMode(); } else { enterWizardMode(); }
     });
 
-    // Quick-access Verbose Logging toggle (see SettingsAdmin::ajaxToggleVerbose())
-    // — writes the same option the Settings screen's Misc tab does, live: every
-    // export/import tick already re-reads it fresh, so this takes effect
-    // immediately for anything currently running, on any page. Reverts the
-    // checkbox on failure so it never shows a state that wasn't actually saved.
+    // "Show detailed log" toggle for THIS job only (see SettingsAdmin::
+    // ajaxToggleVerbose()) — a temporary override stored in this job's own
+    // ExportState, never the persisted Verbose Logging setting. Only
+    // meaningful while a job is actually running (the checkbox itself only
+    // exists in the Progress panel), so it's a no-op if jobId isn't set yet.
+    // Reverts the checkbox on failure so it never shows a state that wasn't
+    // actually saved.
     var verboseToggle = document.getElementById('deployguard-verbose-toggle');
     if (verboseToggle) {
         verboseToggle.addEventListener('change', function () {
             var checkbox = this;
             var enabled  = checkbox.checked;
-            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '' }, function () {
+            if (!jobId) {
+                checkbox.checked = !enabled;
+                return;
+            }
+            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '', job_id: jobId, job_type: 'export' }, function () {
                 // no-op on success — checkbox already reflects the new state
             }, function (err) {
                 checkbox.checked = !enabled;
@@ -1408,12 +1335,25 @@
      * tickFullSqlTable(), gated on ExportJob::$database_only).
      */
     function applyDatabaseOnlyVisibility() {
-        var dbOnly = document.getElementById('deployguard-database-only').checked;
+        var dbOnlyCb = document.getElementById('deployguard-database-only');
+        if (!dbOnlyCb) { return; }
+        var dbOnly = dbOnlyCb.checked;
         document.querySelectorAll('.deployguard-full-file-row').forEach(function (row) {
             row.style.display = dbOnly ? 'none' : '';
         });
-        document.getElementById('deployguard-full-warning-files').style.display  = dbOnly ? 'none' : '';
-        document.getElementById('deployguard-full-warning-db-only').style.display = dbOnly ? '' : 'none';
+        // Null-checked like trackingPanel above — a 'change' event landing on a
+        // mode radio while this markup isn't (yet, or no longer) in the DOM
+        // (e.g. a browser restoring form state into a page whose Full Backup
+        // panel hasn't rendered, such as mid-navigation or a cached/partial
+        // page load) previously threw here and, since this runs from the
+        // radio's own 'change' listener, silently aborted for good reason to
+        // suspect it could also derail whatever else that listener call was
+        // part of — confirmed via a real report where an export stalled with
+        // this exact TypeError in the console.
+        var filesWarning = document.getElementById('deployguard-full-warning-files');
+        var dbOnlyWarning = document.getElementById('deployguard-full-warning-db-only');
+        if (filesWarning)  { filesWarning.style.display  = dbOnly ? 'none' : ''; }
+        if (dbOnlyWarning) { dbOnlyWarning.style.display = dbOnly ? '' : 'none'; }
     }
 
     document.getElementById('deployguard-database-only').addEventListener('change', function () {
@@ -1565,8 +1505,18 @@
     // ── Ext-filter helpers ────────────────────────────────────────────
 
     function gatherExcludeExtensions() {
-        var exts = Array.from(document.querySelectorAll('.deployguard-exclude-ext:checked'))
-            .map(function (el) { return el.value; });
+        // Selective and Full Backup each render their own copy of the
+        // .deployguard-exclude-ext fieldset, and both stay in the DOM at all
+        // times (mode switching only toggles display:none) — an unscoped
+        // querySelectorAll would match both copies and double-count every
+        // checked extension. Scope to the active mode's own fieldset wrapper,
+        // same #deployguard-ext-filter / #deployguard-ext-filter-full pairing
+        // the custom-ext field below already uses.
+        var extWrapId = isFullBackup() ? 'deployguard-ext-filter-full' : 'deployguard-ext-filter';
+        var extWrap = document.getElementById(extWrapId);
+        var exts = extWrap
+            ? Array.from(extWrap.querySelectorAll('.deployguard-exclude-ext:checked')).map(function (el) { return el.value; })
+            : [];
 
         // Custom ext field — selective uses #deployguard-custom-ext, full uses #deployguard-custom-ext-full
         var customId = isFullBackup() ? 'deployguard-custom-ext-full' : 'deployguard-custom-ext';
@@ -1648,9 +1598,37 @@
     });
 
     // Pre-checked by default on a fresh (never-saved) wizard session — see
-    // renderFolderGrid(). deployguard-tmp isn't in this list because it's never
-    // listed at all (filtered server-side in ExportAjax::ajax_list_wp_dirs()).
-    var DEFAULT_CHECKED_FOLDERS = ['deployguard-packages', 'deployguard-imports'];
+    // renderFolderGrid()/folderPatternMatches(). deployguard-tmp isn't in this
+    // list because it's never listed at all (filtered server-side in
+    // ExportAjax::ajax_list_wp_dirs()). 'wp-content/' prefix matches the grid
+    // picker's own path values (see ExportAjax::ajax_list_wp_dirs()) — these
+    // must stay in sync or a fresh session's implicit defaults silently stop
+    // pre-checking these entries. Entries may contain '*' wildcards (matched
+    // by folderPatternMatches() against a listed folder's full path) for
+    // patterns that don't correspond to one fixed name: '*cache*' catches
+    // whichever cache-plugin-specific folder name a site happens to have
+    // (wp-rocket-cache, w3tc-cache, ...), 'upgrade*' catches both WP's
+    // pre-6.3 wp-content/upgrade and 6.3+'s upgrade-temp-backup. This is only
+    // ever a DEFAULT pre-check decision, never how a choice is later saved/
+    // restored — gatherExcludeFolders() always stores the literal checked
+    // paths, not the pattern that happened to pre-check them.
+    var DEFAULT_CHECKED_FOLDERS = [
+        'wp-content/deployguard-packages',
+        'wp-content/deployguard-imports',
+        'wp-content/backups-dup-lite',
+        'wp-content/*cache*',
+        'wp-content/upgrade*'
+    ];
+
+    // Simple '*'-only glob match (no other special characters expected in a
+    // folder name) — every other regex metacharacter is escaped literally
+    // first so a folder name containing e.g. '.' or '+' can't be misread as
+    // regex syntax.
+    function folderPatternMatches(path, pattern) {
+        if (pattern.indexOf('*') === -1) { return path === pattern; }
+        var escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+        return new RegExp('^' + escaped + '$').test(path);
+    }
 
     // WordPress's own core folders have their own dedicated on/off control
     // ("Include WordPress Core Files") rather than the generic exclude-folder
@@ -1723,7 +1701,19 @@
         // Respect any prior explicit choice once one exists; only apply the
         // deployguard-folder default on a completely fresh session.
         function isChecked(path) {
-            return hasSaved ? saved.indexOf(path) !== -1 : DEFAULT_CHECKED_FOLDERS.indexOf(path) !== -1;
+            if (hasSaved) { return saved.indexOf(path) !== -1; }
+            return DEFAULT_CHECKED_FOLDERS.some(function (pattern) { return folderPatternMatches(path, pattern); });
+        }
+
+        // The wp-content section heading already says "wp-content/" (S.labelWpContent) —
+        // repeating it on every single row read as "wp-content/ > wp-content/cache".
+        // The checkbox's value stays the full path (gatherExcludeFolders()/isChecked()/
+        // DEFAULT_CHECKED_FOLDERS all compare against that full value); this only
+        // affects what's rendered next to it.
+        function displayLabel(d) {
+            return (d.section === 'wp-content' && d.path.indexOf('wp-content/') === 0)
+                ? d.path.slice('wp-content/'.length)
+                : d.path;
         }
 
         function section(label, list, hint) {
@@ -1734,7 +1724,7 @@
             list.forEach(function (d) {
                 var chk = isChecked(d.path) ? ' checked' : '';
                 s += '<label style="min-width:150px"><input type="checkbox" class="deployguard-folder-checkbox" value="'
-                   + escHtml(d.path) + '"' + chk + '> ' + escHtml(d.path) + '</label>';
+                   + escHtml(d.path) + '"' + chk + '> ' + escHtml(displayLabel(d)) + '</label>';
             });
             return s + '</div>';
         }
@@ -1860,7 +1850,6 @@
             include_core:    document.getElementById('deployguard-include-core').checked,
             include_plugin_files: deployguardChecked('deployguard-include-plugin-files'),
             include_image_sizes: deployguardChecked('deployguard-include-image-sizes'),
-            chunked_build:   document.getElementById('deployguard-chunked-build').checked,
             database_only:   document.getElementById('deployguard-database-only').checked
         };
         try { localStorage.setItem(LS_KEY_FULL, JSON.stringify(s)); } catch (e) {}
@@ -1882,9 +1871,6 @@
         if (s.include_image_sizes) {
             deployguardSetChecked('deployguard-include-image-sizes', true);
         }
-        if (s.chunked_build) {
-            document.getElementById('deployguard-chunked-build').checked = true;
-        }
         if (s.database_only) {
             document.getElementById('deployguard-database-only').checked = true;
         }
@@ -1903,10 +1889,6 @@
     deployguardOnChange('deployguard-include-image-sizes', function () {
         saveFullBackupSettings();
     });
-    document.getElementById('deployguard-chunked-build').addEventListener('change', function () {
-        saveFullBackupSettings();
-    });
-
     loadFullBackupSettings();
 
     // ── Plugin Backup: "Version To Fetch" only matters when a plugin's files
@@ -1965,7 +1947,6 @@
                 include_core:       document.getElementById('deployguard-include-core').checked ? '1' : '',
                 include_plugin_files: deployguardChecked('deployguard-include-plugin-files') ? '1' : '',
                 include_image_sizes: deployguardChecked('deployguard-include-image-sizes') ? '1' : '',
-                chunked_build:      document.getElementById('deployguard-chunked-build').checked ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
                 exclude_extensions: exts,
@@ -2165,8 +2146,8 @@
             hideScanningIndicator(scanningNote);
             setScanButtonsDisabled(false);
             setModeRadiosDisabled(false);
-            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike, 'scan'));
-        }, 240000);
+            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike));
+        }, { timeoutMs: 240000 });
     }
 
     function renderScanResults(data) {
@@ -2243,7 +2224,7 @@
     });
 
     function runBuild(buildBtn) {
-        if (isPluginBackup()) {
+        if (isPluginBackup() && deployguardIsPro) {
             if (!gatherPluginSlugs().length) {
                 showError(S.selectPluginToBackup);
                 return;
@@ -2259,22 +2240,25 @@
         buildBtn.disabled = true;
         setModeRadiosDisabled(true);
         showProgress();
-        // Fresh run — don't let a previous, unrelated build's failing tick
-        // leak into this one's error-suggestion routing.
-        lastTick = null;
+        // Fresh run — don't let a previous run's stall-watchdog state (or
+        // leftover Check Status/Cancel Export buttons) leak into this one.
+        tickDurations = [];
+        lastProgressFingerprint = null;
+        lastProgressChangeAt = null;
+        removeStallActions();
         var job = gatherJob();
         ajax('deployguard_export_init', job, function (data) {
             jobId = data.job_id;
             jobActive = true;
             startPolling();
         }, function (err, isTimeoutLike) {
-            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike, 'build'));
-        }, 240000);
+            showError(err, buildErrorSuggestions(mode, err, isTimeoutLike));
+        }, { timeoutMs: 240000 });
     }
 
     // ── Polling ───────────────────────────────────────────────────────
 
-    function startPolling() { schedulePoll(); }
+    function startPolling() { pollRetryCount = 0; schedulePoll(); }
 
     function schedulePoll() { pollInterval = setTimeout(poll, 400); }
 
@@ -2285,35 +2269,67 @@
 
     function poll() {
         if (!jobId) { return; }
+        tickRequestSentAt = Date.now();
         ajax('deployguard_export_tick', { job_id: jobId }, function (data) {
+            pollRetryCount = 0;
+            recordTickDuration(Date.now() - tickRequestSentAt);
             var msgs = Array.isArray(data.messages) ? data.messages : (data.message ? [data.message] : []);
             updateProgress(data.progress || 0);
             msgs.forEach(function (m) { if (m) { logLine(m); } });
-            // Records which tick the server is about to run NEXT — if the following
-            // poll() call then fails, this is the tick that was most likely running
-            // (or about to run) when it did. See buildErrorSuggestions()'s phase/
-            // CHUNKED_BUILD_TICKS handling.
-            lastTick = data.next_tick || null;
             if (data.done) {
                 stopPolling();
+                setBuildSpinnerVisible(false);
                 updateProgress(100);
                 logLine(S.doneLog);
                 showDownload(data.package_name, data.package_size);
                 // No longer relevant once the run has finished — nothing left to poll.
                 var verboseToggleWrap = document.getElementById('deployguard-verbose-toggle-wrap');
                 if (verboseToggleWrap) { verboseToggleWrap.style.display = 'none'; }
-            } else {
-                schedulePoll();
+                return;
             }
+            // Stall watchdog — see this state's own declaration for why a
+            // "successful" response can still mean nothing is actually moving.
+            // A fingerprint change (even just the message text's row count
+            // climbing, independent of the coarse progress% or tick name)
+            // counts as real progress and resets the clock.
+            var fp = progressFingerprint(data);
+            if (lastProgressFingerprint === null || fp !== lastProgressFingerprint) {
+                lastProgressFingerprint = fp;
+                lastProgressChangeAt = Date.now();
+            } else if (Date.now() - lastProgressChangeAt >= computeStallThresholdMs()) {
+                handleStall();
+                return; // do NOT schedulePoll() — see handleStall()'s own docblock
+            }
+            schedulePoll();
         }, function (err, isTimeoutLike) {
+            // Retry a timeout-like failure (502/503/504, or the client-side
+            // AbortController timeout) a bounded number of times before giving
+            // up — see pollRetryCount's own declaration for why this is safe.
+            // A non-timeout error (e.g. the server's own tick() caught a real
+            // PHP exception and returned wp_send_json_error) is never retried —
+            // that's a real failure, not a transient one, and retrying it would
+            // just delay showing the admin an error that won't resolve itself.
+            if (isTimeoutLike && pollRetryCount < POLL_MAX_RETRIES) {
+                pollRetryCount++;
+                var backoffMs = Math.min(2000 * Math.pow(2, pollRetryCount - 1), 15000);
+                logLine('Retrying after a temporary connection issue… (attempt ' + pollRetryCount + '/' + POLL_MAX_RETRIES + ')');
+                pollInterval = setTimeout(poll, backoffMs);
+                return;
+            }
             stopPolling();
+            setBuildSpinnerVisible(false);
+            // A real network-level failure is unambiguous evidence, unlike the
+            // stall watchdog's heuristic — clear any leftover Check Status/
+            // Cancel Export buttons from an earlier stall before showing this
+            // (different, auto-cancelled) error instead.
+            removeStallActions();
             // Unlike the data.done branch above, a failed build leaves the wizard on
             // this same step so the admin can change mode and retry — re-enable the
             // radios only here, not on success, where the wizard has moved on to the
             // terminal "download ready" screen and changing mode there would be
             // meaningless (see setModeRadiosDisabled()'s own docblock).
             setModeRadiosDisabled(false);
-            showError(err, buildErrorSuggestions(getMode(), err, isTimeoutLike, 'build'));
+            showError(err, buildErrorSuggestions(getMode(), err, isTimeoutLike));
             // Best-effort: the server's own tick() already cleans up on a caught PHP
             // exception, but a network-level failure (a reverse-proxy 502/503/504, or
             // a dropped connection) never reaches that catch at all — ask the server
@@ -2325,6 +2341,133 @@
                 ajax('deployguard_export_cancel', { job_id: jobId }, function () {}, function () {});
             }
         });
+    }
+
+    // ── Stall watchdog ───────────────────────────────────────────────
+
+    function recordTickDuration(ms) {
+        tickDurations.push(ms);
+        if (tickDurations.length > TICK_DURATION_WINDOW) { tickDurations.shift(); }
+    }
+
+    // Nothing server-side exposes a config value (e.g. max_execution_time) or
+    // any historical timing to derive a fixed threshold from — see this
+    // file's stall-watchdog state declarations for why. Instead, adapt to
+    // THIS job's own observed cadence: a naturally slow host or an unchunked
+    // full-backup tick gets a proportionally longer allowance automatically,
+    // rather than one fixed guess tripping on every host/tick type alike.
+    function computeStallThresholdMs() {
+        if (!tickDurations.length) { return STALL_FLOOR_MS; }
+        var sum = 0;
+        for (var i = 0; i < tickDurations.length; i++) { sum += tickDurations[i]; }
+        var avg = sum / tickDurations.length;
+        return Math.min(STALL_CEILING_MS, Math.max(STALL_FLOOR_MS, avg * STALL_MULTIPLIER));
+    }
+
+    // Combines every field a healthy, advancing tick would plausibly change —
+    // not just the coarse progress% (which can legitimately stay flat for a
+    // long time on a single huge table with Verbose Logging off) but also the
+    // tick/next_tick phase names and the log message text itself, which
+    // typically climbs a row/file count even when progress% doesn't move.
+    function progressFingerprint(data) {
+        // data.scanned — a running files-found count the chunked file-scan
+        // phase (files_scan tick) sends specifically so this fingerprint has
+        // SOMETHING to see change: that phase's progress%/tick/next_tick/
+        // message are all otherwise fixed for the entire scan (no total is
+        // known until it finishes, and the count is deliberately NOT in
+        // `message`, to avoid spamming the visible log once per tick — see
+        // ExportManager::tickFilesScanChunked()'s own comment). Undefined for
+        // every other tick type, which is fine — a value that's merely absent
+        // is still a real difference from a real number, so this can't ever
+        // make some OTHER tick type's fingerprint falsely look unchanged.
+        return JSON.stringify([data.progress, data.tick, data.next_tick, data.message, data.messages, data.scanned]);
+    }
+
+    function formatDuration(ms) {
+        var totalSeconds = Math.max(0, Math.round(ms / 1000));
+        var minutes = Math.floor(totalSeconds / 60);
+        var seconds = totalSeconds % 60;
+        if (minutes === 0) { return seconds + 's'; }
+        return minutes + 'm ' + (seconds < 10 ? '0' : '') + seconds + 's';
+    }
+
+    // Fires when the fingerprint hasn't changed in at least computeStallThresholdMs().
+    // Deliberately does NOT auto-cancel the way the network-timeout give-up
+    // path does (see poll()'s failure callback) — that path has unambiguous
+    // evidence the connection failed; this is a heuristic on the client's own
+    // observed behavior, and the server-side process could still legitimately
+    // be running. Destroying its temp files/state on a guess would be worse
+    // than leaving it (it already self-expires via AbstractJobState's 4-hour
+    // TTL / the hourly cleanup sweep). Stops polling and offers two explicit,
+    // user-driven choices instead of picking one automatically.
+    function handleStall() {
+        stopPolling();
+        setBuildSpinnerVisible(false);
+        setModeRadiosDisabled(false);
+        var stalledFor = formatDuration(Date.now() - lastProgressChangeAt);
+        showError(S.errorExportStalled(stalledFor), []);
+        renderStallActions();
+    }
+
+    function removeStallActions() {
+        var el = document.getElementById('deployguard-stall-actions');
+        if (el && el.parentNode) { el.parentNode.removeChild(el); }
+    }
+
+    function renderStallActions() {
+        removeStallActions();
+        var banner = document.getElementById('deployguard-error-banner');
+        if (!banner) { return; }
+
+        var wrap = document.createElement('p');
+        wrap.id = 'deployguard-stall-actions';
+        wrap.style.marginTop = '8px';
+
+        var checkBtn = document.createElement('button');
+        checkBtn.type = 'button';
+        checkBtn.className = 'button button-secondary';
+        checkBtn.style.marginRight = '8px';
+        checkBtn.textContent = S.checkStatusButtonText;
+        checkBtn.addEventListener('click', function () {
+            checkBtn.disabled = true;
+            cancelBtn.disabled = true;
+            // Removed unconditionally, not left for a future handleStall() to
+            // clean up — if the server HAS moved on, poll() below never calls
+            // renderStallActions() again, and these buttons would otherwise
+            // sit in the DOM (hidden along with the banner, but never freed)
+            // for the rest of the page's life.
+            removeStallActions();
+            hideError();
+            showProgress();
+            // A single manual re-check reusing poll() itself: if the server
+            // really has moved on, the fingerprint change resets the clock
+            // and polling resumes silently exactly as before (the escape
+            // hatch for a false positive); if it's still identical, poll()
+            // immediately re-triggers handleStall() with a freshly-timed
+            // message rather than leaving the stale one showing.
+            jobActive = true;
+            poll();
+        });
+
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'button button-secondary';
+        cancelBtn.textContent = S.cancelExportButtonText;
+        cancelBtn.addEventListener('click', function () {
+            checkBtn.disabled = true;
+            cancelBtn.disabled = true;
+            var idToCancel = jobId;
+            jobId = null;
+            if (idToCancel) {
+                ajax('deployguard_export_cancel', { job_id: idToCancel }, function () {}, function () {});
+            }
+            removeStallActions();
+            showError(S.stallCanceledText, []);
+        });
+
+        wrap.appendChild(checkBtn);
+        wrap.appendChild(cancelBtn);
+        banner.appendChild(wrap);
     }
 
     function updateProgress(pct) {
@@ -2359,16 +2502,8 @@
         document.getElementById('deployguard-download-wrap').style.display = '';
     }
 
-    // ── Utilities ─────────────────────────────────────────────────────
-
-    function escHtml(str) {
-        return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    }
-
-    function formatBytes(bytes) {
-        if (bytes > 1048576) { return (bytes / 1048576).toFixed(1) + ' MB'; }
-        if (bytes > 1024)    { return (bytes / 1024).toFixed(1) + ' KB'; }
-        return bytes + ' B';
-    }
+    // escHtml/formatBytes are now shared — see the aliases at the top of this
+    // file. formatBytes now has a GB tier (>= comparisons) it didn't have here
+    // before — see util.js's own docblock.
 
 })();

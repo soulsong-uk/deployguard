@@ -28,32 +28,73 @@ class UrlReplacer
         $source      = rtrim($source_url, '/');
         $destination = rtrim($destination_url, '/');
 
-        // No-op if source is empty or identical to destination
+        // No-op if source is empty or identical to destination — deliberately
+        // checked BEFORE calling buildPairs() below, not inside it: this skips
+        // even the destination-http-normalisation pass buildPairs() otherwise
+        // always attempts, matching this class's own original behavior exactly
+        // (ImportManager::postRestoreFixup(), the OTHER caller of buildPairs(),
+        // intentionally does NOT skip that pass just because the source was
+        // blank — see its own call site for why).
         if ($source === '' || $source === $destination) {
             $this->engine = new Replace([], []);
             return;
         }
 
-        // Search for both http and https variants of the source URL so a staging
-        // http site's URLs are rewritten to the live destination regardless of
-        // protocol.  Both variants always map to $destination as-is so we never
-        // produce a wrong-protocol dest URL (e.g. http://live when dest is https).
-        $src_http  = preg_replace('/^https?/i', 'http',  $source);
-        $src_https = preg_replace('/^https?/i', 'https', $source);
+        $pairs        = self::buildPairs([$source], $destination);
+        $this->engine = new Replace($pairs['search'], $pairs['replace']);
+    }
 
-        // Deduplicate in case source already uses http (avoids duplicate pairs).
-        $search  = array_unique([$src_https, $src_http]);
+    /**
+     * Builds search/replace pairs rewriting one or more known source URLs to
+     * a single destination: both http and https variants of each source URL
+     * (so a staging http site's URLs are rewritten to the live destination
+     * regardless of protocol — both variants always map to $destination
+     * as-is, so this never produces a wrong-protocol dest URL), plus a
+     * normalisation pass for any lingering http://{destination} reference
+     * (e.g. from a partial earlier migration) when the destination itself
+     * is https.
+     *
+     * Shared by this class's own constructor and
+     * ImportManager::postRestoreFixup()'s wp_posts.guid rewrite — both need
+     * the exact same pair set, just applied via different mechanisms
+     * (recursive unserialize/replace vs a plain SQL REPLACE()).
+     *
+     * @param string[] $source_urls  One or more known source URLs for this
+     *                               import. postRestoreFixup() passes two:
+     *                               the primary $job->source_url (captured
+     *                               via get_site_url() at export time, which
+     *                               is WP_SITEURL-constant-aware) AND the raw
+     *                               wp_options.siteurl value actually
+     *                               imported, in case an older DB value was
+     *                               masked by that constant on the source —
+     *                               some serialized content may still
+     *                               reference the older one. Empty/duplicate/
+     *                               destination-matching entries are ignored.
+     * @return array{search: string[], replace: string[]}
+     */
+    public static function buildPairs(array $source_urls, string $destination_url): array
+    {
+        $destination = rtrim($destination_url, '/');
+
+        $search = [];
+        foreach ($source_urls as $source) {
+            $source = rtrim((string) $source, '/');
+            if ($source === '' || $source === $destination) {
+                continue;
+            }
+            $search[] = preg_replace('/^https?/i', 'https', $source);
+            $search[] = preg_replace('/^https?/i', 'http',  $source);
+        }
+        $search  = array_values(array_unique($search));
         $replace = array_fill(0, count($search), $destination);
 
-        // Normalise any lingering http://dest references in content (e.g. from a
-        // partial earlier migration) when the destination itself is https.
         $dst_http = preg_replace('/^https?/i', 'http', $destination);
-        if ($dst_http !== $destination) {
+        if ($destination !== '' && $dst_http !== $destination) {
             $search[]  = $dst_http;
             $replace[] = $destination;
         }
 
-        $this->engine = new Replace($search, $replace);
+        return ['search' => $search, 'replace' => $replace];
     }
 
     /**

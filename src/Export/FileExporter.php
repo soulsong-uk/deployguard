@@ -43,7 +43,17 @@ class FileExporter
         // vendor/ is intentionally NOT excluded — PHP Composer vendor dirs are runtime
         // dependencies (e.g. Polylang ships its own vendor/) and must be in the backup.
         '*.DS_Store',
-        '*/wp-content/cache/*',
+        // '*/wp-content/cache/*' deliberately NOT here — for the wp-content-
+        // rooted archiving pass, relative paths never contain the literal
+        // substring "wp-content/" (already stripped by relativization to
+        // that walk's own base), so this pattern could never match there;
+        // for the ABSPATH-rooted core pass, wp-content is excluded at the
+        // top level before any pattern is even checked. It was dead in both
+        // passes. The actual, correctly-anchored default lives instead in
+        // ExportManager::resolveScanFileExporter()'s 'files/wp-content/'
+        // branch ('/cache/*') and the size-estimate call in scan()
+        // ('/wp-content/cache/*') — the two places that actually know which
+        // base each walk is rooted at.
         '*/wp-cache/*',
         '*/object-cache/*',
         '*.log',
@@ -140,9 +150,25 @@ class FileExporter
      * @param string         $archive_prefix  Prefix inside the ZIP, e.g. 'files/wp-content/'.
      * @param int            $offset       File index to start from.
      * @param PackageArchive $archive      Open archive.
+     * @param int|null       $known_total  The list's total entry count, if the caller already
+     *                                     knows it (e.g. from the scan phase that built this
+     *                                     list) — skips re-deriving it here. Both FileList::
+     *                                     count() (a full streaming re-read of the whole file)
+     *                                     and the .json branch's json_decode() of the whole
+     *                                     file are O(n) per call; called once per batch tick
+     *                                     with $offset growing every time makes the WHOLE
+     *                                     scan-to-zip phase O(n^2) — for a large uploads
+     *                                     folder (media sorts last in a Full Backup's
+     *                                     wp-content walk, so it's the deepest/slowest part
+     *                                     of the run) this was a real, confirmed cause of
+     *                                     per-tick time growing until a tick exceeded a
+     *                                     reverse-proxy's timeout, which surfaced as media
+     *                                     appearing to be silently skipped. Pass it whenever
+     *                                     it's available; only recomputed here as a fallback
+     *                                     for callers that don't have it.
      * @return array ['added' => int, 'new_offset' => int, 'done' => bool, 'total' => int, 'last_rel' => string]
      */
-    public function addBatch(string $list_file, string $base_dir, string $archive_prefix, int $offset, PackageArchive $archive): array
+    public function addBatch(string $list_file, string $base_dir, string $archive_prefix, int $offset, PackageArchive $archive, ?int $known_total = null): array
     {
         if (!file_exists($list_file)) {
             return ['added' => 0, 'new_offset' => 0, 'done' => true, 'total' => 0, 'last_rel' => ''];
@@ -155,11 +181,11 @@ class FileExporter
         // never write a .json file), never by sniffing content.
         if (substr($list_file, -4) === '.txt') {
             $list  = new FileList($list_file);
-            $total = $list->count();
+            $total = $known_total ?? $list->count();
             $batch = $list->slice($offset, self::FILES_PER_BATCH);
         } else {
             $files = json_decode(file_get_contents($list_file), true) ?: [];
-            $total = count($files);
+            $total = $known_total ?? count($files);
             $batch = array_slice($files, $offset, self::FILES_PER_BATCH);
         }
         $added = 0;
@@ -336,7 +362,7 @@ class FileExporter
      * appended straight to $list (streaming), never held in memory as a
      * growing PHP array.
      *
-     * @param array{stack: string[], current_dir: ?string, current_index: int}|null $cursor
+     * @param array{stack: string[], current_dir: ?string, current_index: int, current_name: ?string}|null $cursor
      *        Opaque state from a prior call for the SAME $abs_dir, or null to start fresh.
      * @return array{done: bool, cursor: ?array, added: int, error?: string}
      */
@@ -349,7 +375,13 @@ class FileExporter
         int $maxFrontier = self::LIST_MAX_FRONTIER
     ): array {
         if ($cursor === null) {
-            $cursor = ['stack' => [$abs_dir], 'current_dir' => null, 'current_index' => 0];
+            $cursor = ['stack' => [$abs_dir], 'current_dir' => null, 'current_index' => 0, 'current_name' => null];
+        }
+        // Cursors persisted by a version before 'current_name' existed (an
+        // in-flight job resumed across a plugin update) — fall back to plain
+        // positional resume rather than fatal on a missing key.
+        if (!array_key_exists('current_name', $cursor)) {
+            $cursor['current_name'] = null;
         }
 
         $base   = $abs_dir; // constant for the whole walk, mirrors walkDir()'s own $base param
@@ -364,48 +396,85 @@ class FileExporter
                 }
                 $cursor['current_dir']   = array_pop($cursor['stack']);
                 $cursor['current_index'] = 0;
+                $cursor['current_name']  = null;
             }
 
             if (!is_dir($cursor['current_dir']) || !is_readable($cursor['current_dir'])) {
                 // Vanished or became unreadable between ticks — skip it, not fatal;
                 // the same tolerance walkDir() already has for an unreadable dir.
-                $cursor['current_dir'] = null;
+                $cursor['current_dir']  = null;
+                $cursor['current_name'] = null;
                 continue;
             }
 
             $dir_entries = @scandir($cursor['current_dir']);
             if (!$dir_entries) {
-                $cursor['current_dir'] = null;
+                $cursor['current_dir']  = null;
+                $cursor['current_name'] = null;
                 continue;
+            }
+
+            if ($cursor['current_name'] !== null) {
+                $i = $cursor['current_index'];
+                // Fast path: the directory listing is unchanged since the last
+                // tick, and the index still points just past the last entry we
+                // actually consumed — O(1), the overwhelmingly common case.
+                if (!($i > 0 && ($dir_entries[$i - 1] ?? null) === $cursor['current_name'])) {
+                    // The listing changed under us (a file was created or
+                    // deleted in this directory between ticks) — re-derive the
+                    // resume point by NAME instead of trusting the old index.
+                    // scandir()'s default sort order is deterministic and
+                    // names are unique within a directory, so "the first entry
+                    // that sorts strictly after the last one we consumed" is
+                    // an exact resume point regardless of what was inserted or
+                    // removed before it — no entry is silently skipped (an
+                    // insertion) or revisited/duplicated (a deletion), unlike
+                    // the plain positional index this replaces.
+                    for ($i = 0; $i < count($dir_entries) && strcmp($dir_entries[$i], $cursor['current_name']) <= 0; $i++) {
+                    }
+                    $cursor['current_index'] = $i;
+                }
             }
 
             while ($cursor['current_index'] < count($dir_entries)) {
                 if ($ticked >= $maxEntriesPerTick || (microtime(true) - $start) >= $maxSeconds) {
                     // Budget spent this tick — persist and resume this exact
-                    // directory at this exact index next call.
-                    if (!empty($found)) {
-                        $list->appendMany($found);
+                    // directory at this exact index next call. Checked, not
+                    // fire-and-forget — a write failure here (disk full,
+                    // permissions) previously vanished silently: the cursor
+                    // still advanced past these $found entries in memory,
+                    // so a retried/resumed tick would never revisit them,
+                    // permanently dropping them from the backup with no
+                    // trace anywhere.
+                    if (!empty($found) && !$list->appendMany($found)) {
+                        return [
+                            'done'  => true,
+                            'cursor' => null,
+                            'added'  => 0,
+                            'error'  => 'Could not write to the file list (' . $list->path() . ') — the disk may be full or the temp directory unwritable.',
+                        ];
                     }
                     return ['done' => false, 'cursor' => $cursor, 'added' => count($found)];
                 }
 
                 $entry = $dir_entries[$cursor['current_index']];
                 $cursor['current_index']++;
+                $cursor['current_name'] = $entry;
                 $ticked++;
 
                 $classified = $this->classifyEntry($cursor['current_dir'], $base, $entry);
                 if ($classified['type'] === 'dir') {
                     if (count($cursor['stack']) >= $maxFrontier) {
-                        if (!empty($found)) {
-                            $list->appendMany($found);
-                        }
+                        $write_ok = empty($found) || $list->appendMany($found);
                         return [
                             'done'   => true,
                             'cursor' => null,
-                            'added'  => count($found),
-                            'error'  => 'This site\'s folder structure is unusually wide (over '
-                                . $maxFrontier . ' pending directories) — the chunked scan could not '
-                                . 'safely continue tracking where it left off.',
+                            'added'  => $write_ok ? count($found) : 0,
+                            'error'  => $write_ok
+                                ? ('This site\'s folder structure is unusually wide (over '
+                                    . $maxFrontier . ' pending directories) — the chunked scan could not '
+                                    . 'safely continue tracking where it left off.')
+                                : ('Could not write to the file list (' . $list->path() . ') — the disk may be full or the temp directory unwritable.'),
                         ];
                     }
                     $cursor['stack'][] = $classified['abs'];
@@ -418,10 +487,16 @@ class FileExporter
             // (popped from the stack, or done if nothing's left).
             $cursor['current_dir']   = null;
             $cursor['current_index'] = 0;
+            $cursor['current_name']  = null;
         }
 
-        if (!empty($found)) {
-            $list->appendMany($found);
+        if (!empty($found) && !$list->appendMany($found)) {
+            return [
+                'done'   => true,
+                'cursor' => null,
+                'added'  => 0,
+                'error'  => 'Could not write to the file list (' . $list->path() . ') — the disk may be full or the temp directory unwritable.',
+            ];
         }
         return ['done' => true, 'cursor' => null, 'added' => count($found)];
     }

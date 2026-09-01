@@ -24,12 +24,7 @@ class ThumbnailRegenAjax
 
     public function ajax_tick(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_send_json_error(['message' => 'Invalid security token.'], 403);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
+        AjaxGuard::verify();
 
         $last_id     = isset($_POST['last_id']) ? (int) $_POST['last_id'] : 0;
         $regenerator = new ThumbnailRegenerator();

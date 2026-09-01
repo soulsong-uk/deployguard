@@ -18,6 +18,19 @@
 
     var S = window.DeployGuardStrings.importWizard;
 
+    // Shared with export-wizard.js — see util.js's own docblock. Aliased to
+    // bare names so every existing call site below (ajax(...), showError(...),
+    // etc.) keeps working unchanged. Note ajax() now has a client-side
+    // AbortController timeout this file never had before — see util.js's own
+    // docblock for why that gap was a real bug, not just missing duplication.
+    var ajax                          = window.DeployGuardUtil.ajax;
+    var showError                     = window.DeployGuardUtil.showError;
+    var escHtml                       = window.DeployGuardUtil.escHtml;
+    var formatBytes                   = window.DeployGuardUtil.formatBytes;
+    var scrollToPanelTop              = window.DeployGuardUtil.scrollToPanelTop;
+    var classifyHttpError             = window.DeployGuardUtil.classifyHttpError;
+    var looksLikeServerOrTimeoutError = window.DeployGuardUtil.looksLikeServerOrTimeoutError;
+
     var packagePath     = null;
     var packageName     = '';   // filename only — set when restoring from packages page
     var manifest        = null;
@@ -42,99 +55,11 @@
         e.returnValue = S.beforeUnloadWarning;
     });
 
-    // Classifies a non-JSON HTTP response for display once retries (if any) are
-    // exhausted — a long-running tick on a large site can genuinely exceed a host's
-    // reverse-proxy execution time limit, returning the PROXY's own HTML error page
-    // (502/503/504), never reaching this plugin's PHP at all. Previously this fell
-    // through to a raw JSON-parse-exception message.
-    function classifyHttpError(status, statusText) {
-        if (status === 502 || status === 503 || status === 504) {
-            return S.errorGatewayTimeout(status);
-        }
-        if (status === 401 || status === 403) {
-            return S.errorAuthExpired;
-        }
-        if (status >= 500) {
-            return S.errorServerError(status);
-        }
-        return S.errorHttpGeneric(status, statusText);
-    }
-
-    function looksLikeServerOrTimeoutError(message) {
-        if (!message) { return false; }
-        return /\b(50[0-9]|gateway|time[-\s]?out|timed out)\b/i.test(message);
-    }
-
-    function ajax(action, data, onSuccess, onError, retriesLeft) {
-        // Opt-in only (default 0) — safe to retry blindly only for cheap,
-        // idempotent, side-effect-free calls (see the verbose-toggle listener
-        // below, the one caller that passes a nonzero value). Every other
-        // call through this shared helper — swap(), init(), rollback(),
-        // accept(), tick — performs a real, sometimes slow, non-idempotent
-        // server-side operation; silently re-firing one of those (e.g.
-        // swap()'s RENAME TABLE sequence) after a timeout/non-JSON response
-        // is not safe, and previously left "Confirm Full Restore" looking
-        // permanently stuck on a large/slow restore (its own onError never
-        // re-enables the button).
-        if (typeof retriesLeft !== 'number') { retriesLeft = 0; }
-        var body = new FormData();
-        body.append('action', action);
-        body.append('nonce', deployguard.nonce);
-        for (var k in data) {
-            if (Object.prototype.hasOwnProperty.call(data, k)) {
-                var val = data[k];
-                // Matches export-wizard.js's ajax() convention — FormData.append() would
-                // otherwise coerce an array to a single comma-joined string (Array#toString),
-                // which PHP's $_POST would then see as one scalar, not a real array.
-                if (Array.isArray(val)) {
-                    val.forEach(function (v) { body.append(k + '[]', v); });
-                } else {
-                    body.append(k, val);
-                }
-            }
-        }
-        fetch(deployguard.ajax_url, { method: 'POST', body: body })
-            .then(function (r) {
-                var status = r.status, statusText = r.statusText, ok = r.ok;
-                return r.text().then(function (text) {
-                    var parsed = null;
-                    try { parsed = JSON.parse(text); } catch (e) { /* not JSON — see below */ }
-                    return { status: status, statusText: statusText, ok: ok, parsed: parsed };
-                });
-            })
-            .then(function (result) {
-                if (result.parsed && typeof result.parsed.success !== 'undefined') {
-                    if (result.parsed.success) { onSuccess(result.parsed.data); }
-                    else { onError((result.parsed.data && result.parsed.data.message) || S.errorUnknown); }
-                    return;
-                }
-                // A non-JSON response here is almost always WordPress core's own
-                // .maintenance-file gate (see MaintenanceMode.php) transiently
-                // intercepting THIS request — every tick/init/swap request briefly
-                // writes that file for its own duration, and it blocks ANY
-                // concurrent admin-ajax.php call (not just DeployGuard's), before
-                // any plugin code runs, with no way to exempt one action from it.
-                // The "Show Detailed Log" toggle is the one control still clickable
-                // while ticks are polling, so it's the one most likely to land in
-                // that window and get core's "Briefly unavailable for scheduled
-                // maintenance" page back instead of JSON (a 503, same status a real
-                // reverse-proxy/server problem can also return — indistinguishable by
-                // status code alone). That window is bracketed to a single request and
-                // normally clears well under a second, so retry silently rather than
-                // surface a confusing error for something that was never a real
-                // failure — but once retries are exhausted (or none were configured,
-                // the common case for tick/init/swap), classify by HTTP status instead
-                // of showing a raw JSON-parse-exception message.
-                if (retriesLeft > 0) {
-                    setTimeout(function () {
-                        ajax(action, data, onSuccess, onError, retriesLeft - 1);
-                    }, 400);
-                    return;
-                }
-                onError(result.ok ? S.errorInvalidResponse : classifyHttpError(result.status, result.statusText));
-            })
-            .catch(function (e) { onError((e && e.message) || S.errorNetwork); });
-    }
+    // classifyHttpError/looksLikeServerOrTimeoutError/ajax are now shared with
+    // export-wizard.js — see the aliases above and util.js's own docblock. The
+    // shared ajax() takes an {timeoutMs, retries} options object as its 5th
+    // arg now, not a bare retriesLeft number — see the verbose-toggle listener
+    // below for the one call site that used to pass one.
 
     function ajaxFile(action, file, onSuccess, onError) {
         var body = new FormData();
@@ -155,25 +80,7 @@
             .catch(function (e) { onError(e.message || S.errorNetwork); });
     }
 
-    function showError(msg, suggestions) {
-        document.getElementById('deployguard-error-message').textContent = msg;
-        var list = document.getElementById('deployguard-error-suggestions');
-        if (list) {
-            list.innerHTML = '';
-            if (suggestions && suggestions.length) {
-                suggestions.forEach(function (s) {
-                    var li = document.createElement('li');
-                    li.textContent = s;
-                    list.appendChild(li);
-                });
-                list.style.display = '';
-            } else {
-                list.style.display = 'none';
-            }
-        }
-        document.getElementById('deployguard-error-banner').style.display = '';
-        scrollToPanelTop();
-    }
+    // showError is now shared — see the alias above.
 
     // Only shown for errors that look like a server/gateway problem — a validation
     // message ("please select a file") doesn't need "try again later" advice. Import
@@ -185,43 +92,38 @@
         return [S.suggestionContactHost, S.suggestionRetry];
     }
 
-    // Quick-access Verbose Logging toggle (see SettingsAdmin::ajaxToggleVerbose())
-    // — writes the same option the Settings screen's Misc tab does, live: every
-    // export/import tick already re-reads it fresh, so this takes effect
-    // immediately for anything currently running, on any page — including this
-    // wizard's own Step 4 progress log while it's actively polling. Lives in the
-    // persistent header (see wizard.php), not any one step, so it's visible
-    // regardless of entry point (a fresh upload, or ?restore= from Packages,
-    // which skips straight to Step 2). Reverts the checkbox on failure so it
+    // "Show detailed log" toggle for THIS job only (see SettingsAdmin::
+    // ajaxToggleVerbose()) — a temporary override stored in this job's own
+    // ImportState, never the persisted Verbose Logging setting. Lives in the
+    // persistent header (see wizard.php), so it's visible before a job exists
+    // too (a fresh upload, or ?restore= from Packages) — in that case there's
+    // no job yet to attach a temporary override to, so it's a no-op (reverted)
+    // until jobId is set. Reverts the checkbox on any other failure too, so it
     // never shows a state that wasn't actually saved.
     var verboseToggle = document.getElementById('deployguard-verbose-toggle');
     if (verboseToggle) {
         verboseToggle.addEventListener('change', function () {
             var checkbox = this;
             var enabled  = checkbox.checked;
-            // retriesLeft=2: this toggle is the one control still clickable
-            // while an unrelated tick/init/swap request briefly holds the
-            // WordPress .maintenance file open (see ajax()'s docblock) — a
+            if (!jobId) {
+                checkbox.checked = !enabled;
+                return;
+            }
+            // retries=2: this toggle is the one control still clickable while
+            // an unrelated tick/init/swap request briefly holds the WordPress
+            // .maintenance file open (see util.js ajax()'s own docblock) — a
             // cheap, idempotent boolean flip, so blind retry here is safe in
             // a way it isn't for the function's other (default, no-retry) callers.
-            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '' }, function () {
+            ajax('deployguard_toggle_verbose', { enabled: enabled ? '1' : '', job_id: jobId, job_type: 'import' }, function () {
                 // no-op on success — checkbox already reflects the new state
             }, function (err) {
                 checkbox.checked = !enabled;
                 showError(S.verboseToggleFailedError(err));
-            }, 2);
+            }, { retries: 2 });
         });
     }
 
-    // Switching steps (or revealing the Preview/Done sub-panels within Step 3 — see
-    // poll()) replaces the visible content further up the page than wherever the user
-    // had scrolled to while reviewing options/progress — without resetting scroll, the
-    // newly-shown content can render entirely below the fold, making the page look
-    // blank until the user manually scrolls up. Same fix as export-wizard.js's
-    // scrollToPanelTop().
-    function scrollToPanelTop() {
-        window.scrollTo({ top: 0, behavior: 'instant' });
-    }
+    // scrollToPanelTop is now shared — see the alias above.
 
     function showStep(n) {
         document.querySelectorAll('.deployguard-step').forEach(function (el) { el.style.display = 'none'; });
@@ -654,21 +556,28 @@
         });
     });
 
-    // ---- Step 3-theme / Step 3-core: Theme/Core backup restore ----
-    // No per-item filtering (unlike plugin restore) — the manifest is submitted as-is.
-    function startBackupRestore(btn) {
-        btn.disabled = true;
-        showStep(4);
-        var opts = {
-            package_path: packagePath,
-            package_name: packageName,
-            manifest:     JSON.stringify(manifest)
-        };
+    // Shared "start the import job & begin polling" tail for every Step-3
+    // start button (Selective/Full/Plugin-restore/Backup-restore) — only the
+    // opts payload and pre-ajax UI prep (disabling the button, filtering the
+    // manifest, etc.) differ per call site.
+    function startImportJob(opts) {
         ajax('deployguard_import_init', opts, function (data) {
             jobId = data.job_id;
             jobActive = true;
             startPolling();
         }, function (err) { showError(err); });
+    }
+
+    // ---- Step 3-theme / Step 3-core: Theme/Core backup restore ----
+    // No per-item filtering (unlike plugin restore) — the manifest is submitted as-is.
+    function startBackupRestore(btn) {
+        btn.disabled = true;
+        showStep(4);
+        startImportJob({
+            package_path: packagePath,
+            package_name: packageName,
+            manifest:     JSON.stringify(manifest)
+        });
     }
 
     document.getElementById('deployguard-btn-start-theme-restore').addEventListener('click', function () {
@@ -703,7 +612,7 @@
         }
         manifest = filteredManifest;
 
-        var opts = {
+        startImportJob({
             package_path:      packagePath,
             package_name:      packageName,
             source_url:        sourceUrl,
@@ -711,13 +620,7 @@
             author_strategy:   document.getElementById('deployguard-author-strategy').value,
             full_restore:      '',
             manifest:          JSON.stringify(filteredManifest)
-        };
-
-        ajax('deployguard_import_init', opts, function (data) {
-            jobId = data.job_id;
-            jobActive = true;
-            startPolling();
-        }, function (err) { showError(err); });
+        });
     });
 
     // ---- Step 3-full: Full restore ----
@@ -725,19 +628,13 @@
         this.disabled = true;
         showStep(4);
 
-        var opts = {
+        startImportJob({
             package_path:  packagePath,
             package_name:  packageName,
             source_url:    sourceUrl,
             full_restore:  '1',
             manifest:      JSON.stringify(manifest)
-        };
-
-        ajax('deployguard_import_init', opts, function (data) {
-            jobId = data.job_id;
-            jobActive = true;
-            startPolling();
-        }, function (err) { showError(err); });
+        });
     });
 
     // ---- Step 3-plugin: Plugin backup restore ----
@@ -755,21 +652,34 @@
                 return checkedSlugs.indexOf(p.slug) !== -1;
             });
         }
+        // manifest.plugin_backup.plugins (filtered above) lists EVERY selected
+        // plugin, whether or not its files are actually in the zip.
+        // plugins_from_repo is a SEPARATE, slug-keyed map of just the ones
+        // excluded from the zip and re-downloaded from WordPress.org instead
+        // (ManifestBuilder::pluginRepoManifestFields()) — tickRestorePluginRepoDownload()
+        // reads that map directly and, without this, ignores this picker
+        // entirely: unchecking a repo-download plugin removed it from
+        // `plugins` (inert for a plugin with no bundled files anyway) but
+        // left it in `plugins_from_repo`, so every one of them was still
+        // downloaded regardless of what was unchecked here.
+        if (filteredManifest.plugin_backup && filteredManifest.plugin_backup.plugins_from_repo) {
+            var filteredFromRepo = {};
+            Object.keys(filteredManifest.plugin_backup.plugins_from_repo).forEach(function (slug) {
+                if (checkedSlugs.indexOf(slug) !== -1) {
+                    filteredFromRepo[slug] = filteredManifest.plugin_backup.plugins_from_repo[slug];
+                }
+            });
+            filteredManifest.plugin_backup.plugins_from_repo = filteredFromRepo;
+        }
         manifest = filteredManifest;
 
         showStep(4);
 
-        var opts = {
+        startImportJob({
             package_path: packagePath,
             package_name: packageName,
             manifest:     JSON.stringify(filteredManifest)
-        };
-
-        ajax('deployguard_import_init', opts, function (data) {
-            jobId = data.job_id;
-            jobActive = true;
-            startPolling();
-        }, function (err) { showError(err); });
+        });
     });
 
     // ---- Polling ----
@@ -784,6 +694,21 @@
     function stopPolling() {
         if (pollInterval) { clearTimeout(pollInterval); pollInterval = null; }
         jobActive = false;
+    }
+
+    // Shared "done screen" tail for file-only restores (Plugin/Theme/Core/
+    // Media Backup) — no database changes were made, so rollback/accept/
+    // decision-note/import-history-link are all irrelevant and hidden. The
+    // Selective/Full restore paths in poll()'s 'done' branch each have their
+    // own distinct rollback/accept decision, so they're not part of this
+    // shared shape.
+    function showFileOnlyDoneScreen(title, text) {
+        document.getElementById('deployguard-done-title').textContent = title;
+        document.getElementById('deployguard-done-text').textContent  = text;
+        document.getElementById('deployguard-btn-rollback').style.display = 'none';
+        document.getElementById('deployguard-btn-accept').style.display   = 'none';
+        document.getElementById('deployguard-done-decision-note').style.display = 'none';
+        document.getElementById('deployguard-link-import-history').style.display = 'none';
     }
 
     function poll() {
@@ -839,41 +764,21 @@
                         updateProgress(100, S.restoredItem(p.name || p.slug));
                     });
                     updateProgress(100, plugins.length ? '' : S.pluginFilesRestored);
-                    document.getElementById('deployguard-done-title').textContent = S.pluginFilesRestoredTitle;
-                    document.getElementById('deployguard-done-text').textContent  = S.pluginFilesRestoredText;
-                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
-                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
-                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
-                    document.getElementById('deployguard-link-import-history').style.display = 'none';
+                    showFileOnlyDoneScreen(S.pluginFilesRestoredTitle, S.pluginFilesRestoredText);
                 } else if (isThemeBackup) {
                     var themes = (manifest.theme_backup && manifest.theme_backup.themes) || [];
                     themes.forEach(function (slug) {
                         updateProgress(100, S.restoredTheme(slug));
                     });
-                    document.getElementById('deployguard-done-title').textContent = S.themeFilesRestoredTitle;
-                    document.getElementById('deployguard-done-text').textContent  = S.themeFilesRestoredText;
-                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
-                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
-                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
-                    document.getElementById('deployguard-link-import-history').style.display = 'none';
+                    showFileOnlyDoneScreen(S.themeFilesRestoredTitle, S.themeFilesRestoredText);
                 } else if (isCoreBackup) {
                     var dirs = (manifest.core_backup && manifest.core_backup.dirs) || [];
                     dirs.forEach(function (d) {
                         updateProgress(100, S.restoredItem(d));
                     });
-                    document.getElementById('deployguard-done-title').textContent = S.coreRestoredTitle;
-                    document.getElementById('deployguard-done-text').textContent  = S.coreRestoredText;
-                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
-                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
-                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
-                    document.getElementById('deployguard-link-import-history').style.display = 'none';
+                    showFileOnlyDoneScreen(S.coreRestoredTitle, S.coreRestoredText);
                 } else if (isMediaBackup) {
-                    document.getElementById('deployguard-done-title').textContent = S.mediaFilesRestoredTitle;
-                    document.getElementById('deployguard-done-text').textContent  = S.mediaFilesRestoredText;
-                    document.getElementById('deployguard-btn-rollback').style.display = 'none';
-                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
-                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
-                    document.getElementById('deployguard-link-import-history').style.display = 'none';
+                    showFileOnlyDoneScreen(S.mediaFilesRestoredTitle, S.mediaFilesRestoredText);
                     // See ImportManager::tickBackupRestore()'s 'done' case — set
                     // when this package's "Include Generated Image Sizes" was
                     // unchecked, so restored files need their thumbnails rebuilt.
@@ -1055,11 +960,8 @@
     // a host's execution time limit than a typical site's package.
     var LARGE_PACKAGE_ADVISORY_BYTES = 150 * 1024 * 1024;
 
-    function formatBytes(bytes) {
-        if (bytes > 1048576) { return (bytes / 1048576).toFixed(1) + ' MB'; }
-        if (bytes > 1024)    { return (bytes / 1024).toFixed(1) + ' KB'; }
-        return bytes + ' B';
-    }
+    // formatBytes is now shared — see the alias above. It now has a GB tier
+    // (>= comparisons) it didn't have here before — see util.js's own docblock.
 
     function renderFullRestorePreview(data) {
         var html = '<p>' + S.stagedTables(data.table_count || 0) + '</p>';
@@ -1292,16 +1194,18 @@
     document.getElementById('deployguard-btn-rollback').addEventListener('click', function () {
         if (!confirm(S.confirmRollback)) { return; }
         this.disabled = true;
-        ajax('deployguard_import_rollback', {}, function () {
+        ajax('deployguard_import_rollback', {}, function (data) {
             pendingDecision = false;
-            alert(S.rollbackCompleteAlert);
+            // TableSwapper::doRollbackSwap() sets this when one or more tables
+            // had no backup to restore from (see its own docblock) — a real,
+            // if rare, partial-rollback case that must not look identical to
+            // a clean one.
+            alert((data && data.warning) ? data.warning : S.rollbackCompleteAlert);
             location.reload();
         }, function (err) { showError(err); });
     });
 
-    function escHtml(str) {
-        return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    }
+    // escHtml is now shared — see the alias above.
 
     // "not currently installed" and "different version" are both worth
     // flagging with the current -> import arrow; an identical version is a

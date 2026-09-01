@@ -197,7 +197,14 @@ class SqlImporter
             // When starting from the beginning (byte_offset=0), always drop and recreate
             // the tmp table so stale data from a previous failed import never blocks new rows.
             // On continuation ticks (byte_offset>0) just ensure the table exists.
-            $this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0);
+            if (!$this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0)) {
+                fclose($handle);
+                $wpdb->suppress_errors($prev_suppress);
+                return [
+                    'error' => "Could not create the staging table for \"{$target_table}\" ({$wpdb->last_error})",
+                    'done'  => true,
+                ];
+            }
         }
 
         if ($byte_offset > 0) {
@@ -732,24 +739,40 @@ class SqlImporter
         return "INSERT INTO `{$table}` VALUES(" . implode(', ', $values) . ");";
     }
 
-    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false): void
+    /**
+     * Returns whether the tmp table actually ends up existing and ready —
+     * previously void, so a failed CREATE (return value ignored) silently
+     * left importFile() streaming INSERT statements at a table that was
+     * never created, reporting a normal-looking `done => true, rows => 0`
+     * with no error anywhere. A destination missing the source table
+     * entirely (no live table to clone the structure from) is reported the
+     * same way as a failed CREATE, since either way there is nowhere for
+     * this table's rows to land.
+     */
+    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false): bool
     {
         global $wpdb;
 
         if ($fresh) {
             $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp_table)}");
         } elseif ($this->helper->tableExists($tmp_table)) {
-            return; // continuation tick — keep existing data
+            return true; // continuation tick — keep existing data
         }
 
         $create = $this->helper->getCreateStatement($wpdb->prefix . $source_table);
-        if ($create) {
-            $create_tmp = str_replace(
-                $this->helper->backquote($wpdb->prefix . $source_table),
-                $this->helper->backquote($tmp_table),
-                $create
-            );
-            $wpdb->query($create_tmp);
+        if (!$create) {
+            return false;
         }
+        // Strips FOREIGN KEY constraints before creating — see TableHelper::
+        // stripForeignKeyConstraints()'s own docblock: a cloned named FK
+        // constraint collides schema-wide with the still-live original
+        // (confirmed against WooCommerce's wp_wc_download_log), which
+        // silently failed this CREATE with no error checked below it.
+        $create_tmp = $this->helper->stripForeignKeyConstraints(str_replace(
+            $this->helper->backquote($wpdb->prefix . $source_table),
+            $this->helper->backquote($tmp_table),
+            $create
+        ));
+        return $wpdb->query($create_tmp) !== false;
     }
 }

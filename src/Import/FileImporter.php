@@ -156,11 +156,7 @@ class FileImporter
 
     public function canUseSystemUnzip(): bool
     {
-        if (!function_exists('exec')) { return false; }
-        $disabled = array_map('trim', explode(',', ini_get('disable_functions') ?: ''));
-        if (in_array('exec', $disabled, true)) { return false; }
-        exec('which unzip 2>/dev/null', $out, $code);
-        return $code === 0 && !empty($out[0]);
+        return Fs::systemBinaryAvailable('unzip');
     }
 
     /**

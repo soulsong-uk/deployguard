@@ -55,11 +55,6 @@ class ImportHistoryAjax
 
     private function verifyNonce(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_send_json_error(['message' => 'Invalid security token.'], 403);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
+        AjaxGuard::verify();
     }
 }

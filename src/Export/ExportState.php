@@ -3,6 +3,7 @@
 namespace DeployGuard\Export;
 
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\State\AbstractJobState;
 
 defined('ABSPATH') || exit;
 
@@ -10,83 +11,16 @@ defined('ABSPATH') || exit;
  * Persists export job state between AJAX ticks.
  * Adapted from WPMDB MigrationState (deliciousbrains/wp-migrate-db).
  *
- * cleanup()/cleanupOrphanedFiles() below query wp_options directly by a
- * LIKE pattern on option_name (finding every deployguard_export_state_*
- * row to expire) — there's no get_option()-family call for "every option
- * matching this prefix," and no caching layer makes sense for a maintenance
- * sweep that runs once an hour via cron.
+ * Shared set()/get()/update()/delete()/load()/cleanup() logic lives in
+ * AbstractJobState — see its own docblock. This class only adds what's
+ * genuinely export-specific: the option/ID prefixes, and
+ * cleanupOrphanedFiles() (which checks both export AND import state by ID,
+ * so it stays here rather than being duplicated onto ImportState too).
  */
-// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-class ExportState
+class ExportState extends AbstractJobState
 {
-    const OPTION_PREFIX  = 'deployguard_export_state_';
-    const EXPIRATION     = 14400; // 4 hours — allows for large full backups
-
-    private string $_id;
-
-    public function __construct(string $id = '')
-    {
-        $this->_id = $id ?: uniqid('deployguard_exp_', true);
-    }
-
-    public function id(): string
-    {
-        return $this->_id;
-    }
-
-    public function set(array $value): bool
-    {
-        $value['_expires'] = time() + self::EXPIRATION;
-        return (bool) update_option(self::OPTION_PREFIX . $this->_id, $value, false);
-    }
-
-    public function get(): ?array
-    {
-        $data = get_option(self::OPTION_PREFIX . $this->_id, null);
-        if (null === $data) {
-            return null;
-        }
-        if (isset($data['_expires']) && $data['_expires'] < time()) {
-            $this->delete();
-            return null;
-        }
-        return $data;
-    }
-
-    public function update(array $changes): bool
-    {
-        $current = $this->get() ?? [];
-        return $this->set(array_merge($current, $changes));
-    }
-
-    public function delete(): void
-    {
-        delete_option(self::OPTION_PREFIX . $this->_id);
-    }
-
-    public static function load(string $id): self
-    {
-        return new self($id);
-    }
-
-    public static function cleanup(): void
-    {
-        global $wpdb;
-        $prefix = self::OPTION_PREFIX;
-        $rows   = $wpdb->get_col(
-            $wpdb->prepare(
-                "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
-                $wpdb->esc_like($prefix) . '%'
-            )
-        );
-        $now = time();
-        foreach ($rows as $name) {
-            $data = get_option($name);
-            if (is_array($data) && isset($data['_expires']) && $data['_expires'] < $now) {
-                delete_option($name);
-            }
-        }
-    }
+    const OPTION_PREFIX = 'deployguard_export_state_';
+    const ID_PREFIX     = 'deployguard_exp_';
 
     /**
      * Delete temp dirs and partial ZIPs left behind by abandoned jobs.

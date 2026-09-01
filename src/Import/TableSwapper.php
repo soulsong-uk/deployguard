@@ -5,6 +5,7 @@ namespace DeployGuard\Import;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Sql\TableHelper;
+use DeployGuard\Runtime\ServerLimits;
 
 /**
  * Handles moving imported data into live tables, and the accept/rollback/
@@ -35,10 +36,11 @@ use DeployGuard\Sql\TableHelper;
  * this reasoning applies uniformly to every query in the class — also covers
  * DirectDatabaseQuery/SchemaChange/InterpolatedNotPrepared for the same
  * reason (RENAME TABLE/DROP TABLE/UPDATE against live tables, no WP_Query
- * equivalent), and the two @set_time_limit(300) calls before swap()/upsert()
- * (a multi-table live swap left half-done by a mid-request timeout is far
- * worse than the discouraged-function lint; already error-suppressed for
- * hosts where it's disabled).
+ * equivalent), and the two ServerLimits::raiseTimeLimit(300) calls before
+ * swap()/upsert() (a multi-table live swap left half-done by a mid-request
+ * timeout is far worse than the discouraged-function lint; see
+ * DeployGuard\Runtime\ServerLimits for why this is a verified raise attempt
+ * rather than a blind @set_time_limit()).
  */
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, Squiz.PHP.DiscouragedFunctions.Discouraged
 class TableSwapper
@@ -51,6 +53,45 @@ class TableSwapper
     public function __construct()
     {
         $this->helper = new TableHelper();
+    }
+
+    /**
+     * Builds a deployguard_bak_{timestamp}_{suffix} table name, kept within
+     * MySQL's 64-character identifier limit. The straightforward
+     * concatenation (prefix + BACKUP_PREFIX + 14-digit timestamp + '_' +
+     * suffix) has 31 characters more fixed overhead than the corresponding
+     * deployguard_tmp_{suffix} name's 16 — a gap wide enough that a real
+     * WooCommerce install's stock table names (e.g.
+     * `wc_product_download_directories`, `woocommerce_attribute_taxonomies`,
+     * `woocommerce_downloadable_product_permissions`) fit under the tmp
+     * budget but overflow the bak one. A `CREATE TABLE` with a >64-char
+     * identifier fails outright, which previously aborted the whole
+     * swap()/upsert() at that table — silently leaving every alphabetically-
+     * later table (WooCommerce's own names sort near the end) with a tmp
+     * table staged but no backup and nothing to roll back to. When the plain
+     * name overflows, deterministically shortens $suffix and appends a short
+     * content hash instead of letting the CREATE fail — reproducible (the
+     * same $suffix+$timestamp always yields the same result), so rollback's
+     * own reconstruction of this same name via this same method always finds
+     * the table it created.
+     */
+    private function buildBackupTableName(string $suffix, string $timestamp): string
+    {
+        global $wpdb;
+        $base   = $wpdb->prefix . self::BACKUP_PREFIX . $timestamp . '_';
+        $budget = 64 - strlen($base);
+        if ($budget < 9) {
+            // Only reachable with an unusually long custom $wpdb->prefix —
+            // fall back to a pure hash-suffixed name off whatever budget
+            // remains, still deterministic and still a valid identifier.
+            $budget = max(1, $budget);
+        }
+        if (strlen($suffix) <= $budget) {
+            return $base . $suffix;
+        }
+        $hash = substr(md5($suffix), 0, 8);
+        $keep = max(0, $budget - 9); // 8 hash chars + 1 separator
+        return $base . substr($suffix, 0, $keep) . '_' . $hash;
     }
 
     // =========================================================================
@@ -66,8 +107,32 @@ class TableSwapper
     public function swap(array $tables): array
     {
         global $wpdb;
-        @set_time_limit(300);
+        if (!ServerLimits::raiseTimeLimit(300)) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            error_log('[DEPLOYGUARD] swap(): host refused to raise max_execution_time; proceeding with the existing limit');
+        }
 
+        // Suppressed for the whole method (restored in the finally below,
+        // covering every return point including abortSwap()'s, which runs
+        // from inside this same try block) — mirrors SqlImporter::importFile()'s
+        // identical guard and for the identical reason: this method runs
+        // several raw queries per table against LIVE tables (CREATE/INSERT/
+        // DROP/RENAME), and with WP_DEBUG on (which also flips $wpdb->show_errors
+        // on), any one of them failing would otherwise have wpdb::print_error()
+        // echo a raw HTML <div id="error"> block straight into this request's
+        // output — corrupting the AJAX JSON response (including abortSwap()'s
+        // own precise, actionable error message) into exactly the generic
+        // "unexpected response" the client shows when JSON.parse() fails.
+        $prev_suppress = $wpdb->suppress_errors(true);
+        try {
+            return $this->doSwap($wpdb, $tables);
+        } finally {
+            $wpdb->suppress_errors($prev_suppress);
+        }
+    }
+
+    private function doSwap($wpdb, array $tables): array
+    {
         // Auto-commit any still-pending backup from a prior import that was never
         // accepted/rolled back — only the most recent backup is ever actionable.
         $this->commitBackup('superseded');
@@ -87,43 +152,145 @@ class TableSwapper
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
+        $done = [];
         foreach ($tables as $table) {
             $live_table   = $prefix . $table;
             $tmp_table    = $prefix . self::TMP_PREFIX . $table;
-            $backup_table = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
+            $backup_table = $this->buildBackupTableName($table, $timestamp);
 
             if (!$this->helper->tableExists($tmp_table)) {
+                // Expected for a table the export legitimately had nothing to
+                // stage for; logged anyway (WP_DEBUG only) since this is also
+                // exactly what an earlier ensureTempTable()/SqlImporter
+                // staging failure for this table looks like from here, with
+                // no other trace left behind once that failure passes silently.
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                    error_log("[DEPLOYGUARD] swap(): no staging table for \"{$table}\" ({$tmp_table}) — skipping.");
+                }
                 continue;
             }
 
             if ($this->helper->tableExists($live_table)) {
+                // Every step here is checked and the whole swap aborts immediately on
+                // any failure — this used to run unconditionally (CREATE/INSERT return
+                // values ignored, no `else` on a failed getCreateStatement(), and the
+                // live table dropped regardless), so a failed safety backup still let
+                // the live table be destroyed with nothing to roll back to. $done
+                // (tables already fully swapped before the failure) is recorded via
+                // ImportHistory/the backup-tables option below so a partial swap is
+                // still trackable and its completed tables still roll back correctly.
                 $create = $this->helper->getCreateStatement($live_table);
-                if ($create) {
-                    $create_backup = str_replace(
-                        $this->helper->backquote($live_table),
-                        $this->helper->backquote($backup_table),
-                        $create
-                    );
-                    $wpdb->query($create_backup);
-                    $wpdb->query("INSERT INTO {$this->helper->backquote($backup_table)} SELECT * FROM {$this->helper->backquote($live_table)}");
+                if (!$create) {
+                    return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                        "could not read \"{$table}\"'s structure to create its safety backup");
                 }
-                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($live_table)}");
+                $create_backup = $this->helper->stripForeignKeyConstraints(str_replace(
+                    $this->helper->backquote($live_table),
+                    $this->helper->backquote($backup_table),
+                    $create
+                ));
+                if ($wpdb->query($create_backup) === false) {
+                    return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                        "failed to create the safety backup table for \"{$table}\" ({$wpdb->last_error})");
+                }
+                if ($wpdb->query("INSERT INTO {$this->helper->backquote($backup_table)} SELECT * FROM {$this->helper->backquote($live_table)}") === false) {
+                    return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                        "failed to copy \"{$table}\"'s data into its safety backup ({$wpdb->last_error})");
+                }
+                // Row-count check, not a full content diff — cheap, and catches the
+                // realistic failure shapes (INSERT...SELECT silently truncated by a
+                // strict-mode conversion error partway through, a lock timeout after
+                // partial progress) without the cost of comparing every row.
+                $live_count   = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$this->helper->backquote($live_table)}");
+                $backup_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$this->helper->backquote($backup_table)}");
+                if ($backup_count !== $live_count) {
+                    return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                        "safety backup for \"{$table}\" has {$backup_count} row(s) but the live table has {$live_count} — refusing to drop it without a verified backup");
+                }
+                if ($wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($live_table)}") === false) {
+                    return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                        "failed to drop the live \"{$table}\" table ({$wpdb->last_error})");
+                }
             }
 
-            $wpdb->query(
-                "RENAME TABLE {$this->helper->backquote($tmp_table)} TO {$this->helper->backquote($live_table)}"
-            );
+            if ($wpdb->query("RENAME TABLE {$this->helper->backquote($tmp_table)} TO {$this->helper->backquote($live_table)}") === false) {
+                // Worst case: the live table above was already dropped and its backup
+                // (deployguard_bak_{$timestamp}_{$table}) exists but never got renamed
+                // into place. Say so explicitly rather than a generic error — this
+                // needs to be findable for manual recovery, not just logged.
+                return $this->abortSwap($wpdb, $timestamp, $done, $table,
+                    "the live \"{$table}\" table was dropped but renaming its replacement into place failed ({$wpdb->last_error})"
+                    . " — its pre-import backup still exists as \"{$backup_table}\" and needs manual recovery");
+            }
+
+            $done[] = $table;
         }
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
 
-        if (!empty($wpdb->last_error)) {
-            return ['error' => 'Swap failed: ' . $wpdb->last_error];
+        $this->invalidateBackupOptionCache();
+        ImportHistory::record($timestamp, time(), 'swap', $done);
+
+        // 'tables' => $done (not the caller's original input list) — see
+        // ImportManager's own call site: 'options' sorts alphabetically
+        // before nearly every real table (including every WooCommerce one),
+        // so by the time this method returns, the RENAME TABLE above has
+        // already replaced wp_options with the SOURCE package's own copy —
+        // silently overwriting whatever deployguard_last_backup_* this
+        // method itself wrote before the loop started. The caller re-applies
+        // these exact values (not $short_tables, which can legitimately be a
+        // superset of $done when some tables had nothing staged) once this
+        // method returns, restoring the correct pointer under whichever
+        // wp_options row is now actually live.
+        return ['ok' => true, 'backup_timestamp' => $timestamp, 'tables' => $done];
+    }
+
+    /**
+     * Shared abort path for swap()'s per-table loop — re-enables FK checks, records
+     * whatever tables were already fully swapped before the failure (so they still
+     * roll back correctly rather than being lost along with the error), and returns
+     * a precise error naming the table and the exact step that failed.
+     *
+     * @param string[] $done  Tables already fully swapped before this failure.
+     */
+    private function abortSwap($wpdb, string $timestamp, array $done, string $failed_table, string $reason): array
+    {
+        $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+        $this->invalidateBackupOptionCache();
+        if (empty($done)) {
+            // Nothing was actually swapped before this failure — the live
+            // site is untouched, so there is genuinely nothing to roll back
+            // to. Clearing the pointer entirely (rather than leaving the
+            // timestamp/mode this method's caller already wrote before the
+            // loop started, with an empty table list) avoids
+            // hasPendingBackup() reporting a rollback is available when
+            // rollback() itself would find nothing to act on.
+            $this->clearBackupOptions();
+        } else {
+            update_option('deployguard_last_backup_tables', $done, false);
+            ImportHistory::record($timestamp, time(), 'swap', $done);
         }
-
-        ImportHistory::record($timestamp, time(), 'swap', $tables);
-
-        return ['ok' => true, 'backup_timestamp' => $timestamp];
+        // Same 'options' sorts before WooCommerce's tables issue as the success
+        // path above applies here too — an abort triggered by a table that sorts
+        // after 'options' (which covers nearly everything, WooCommerce's tables
+        // included) has already had wp_options replaced by the SOURCE package's
+        // copy, so even the update_option() call above landed in the wrong row.
+        // Returning $timestamp/$done lets the caller re-apply the full trio of
+        // pointer options under whichever wp_options is now live — but only
+        // when $done isn't empty; ImportManager's re-apply would otherwise
+        // immediately undo the clearBackupOptions() call above by writing the
+        // pointer straight back (isset() on these two keys is exactly what it
+        // gates on).
+        $result = [
+            'error' => 'Swap aborted while processing "' . $failed_table . '": ' . $reason . '.'
+                . (empty($done) ? ' No live tables were changed.' : ' Already swapped before the failure: ' . implode(', ', $done) . '.'),
+        ];
+        if (!empty($done)) {
+            $result['backup_timestamp'] = $timestamp;
+            $result['tables']           = $done;
+        }
+        return $result;
     }
 
     // =========================================================================
@@ -151,7 +318,10 @@ class TableSwapper
     public function upsert(array $tables): array
     {
         global $wpdb;
-        @set_time_limit(300);
+        if (!ServerLimits::raiseTimeLimit(300)) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            error_log('[DEPLOYGUARD] upsert(): host refused to raise max_execution_time; proceeding with the existing limit');
+        }
 
         // Auto-commit any still-pending backup from a prior import that was never
         // accepted/rolled back — only the most recent backup is ever actionable.
@@ -180,12 +350,21 @@ class TableSwapper
         // ever touches rows actually present in the incoming package; without this,
         // a menu renamed or removed on the source site is never removed here, and
         // lingers as an orphaned duplicate forever. Must run before that loop.
-        $this->clearStaleMenus($timestamp);
+        //
+        // Checked and aborted on failure — this used to be a void call with no way
+        // to know if it worked; clearStaleMenus() only ever deletes a live row once
+        // its own backup has been verified, but a mid-way failure there still means
+        // the destination is left in a partially-cleared state, so the whole upsert
+        // stops here rather than proceeding to merge new content on top of it.
+        if (!$this->clearStaleMenus($timestamp)) {
+            $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+            return ['error' => 'Import failed while clearing stale navigation menu content — the destination\'s menu tables may be left partially cleared. Check the pre-import backup tables (deployguard_bak_' . $timestamp . '_stalemenu_*) for manual recovery, and see the PHP error log for the exact query that failed.'];
+        }
 
         foreach ($tables as $table) {
             $live = $prefix . $table;
             $tmp  = $prefix . self::TMP_PREFIX . $table;
-            $bak  = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
+            $bak  = $this->buildBackupTableName($table, $timestamp);
 
             if (!$this->helper->tableExists($tmp)) {
                 continue;
@@ -213,9 +392,17 @@ class TableSwapper
                 ];
             }
 
-            $this->backupAffectedRows($live, $tmp, $bak, $table);
-            $this->mergeIntoLive($live, $tmp, $table);
-            $merge_ok = empty($wpdb->last_error);
+            // Both checked now — previously void, so a failed backup still let
+            // mergeIntoLive() proceed with no real backup underneath it, and
+            // mergeIntoLive()'s own success was inferred from $wpdb->last_error,
+            // which the NEXT table's queries silently reset before the one check
+            // at the end of this method ever saw it (only the last table's last
+            // query was ever actually being checked).
+            if (!$this->backupAffectedRows($live, $tmp, $bak, $table)) {
+                return $this->abortUpsert($wpdb, $timestamp, $touched, $table,
+                    "failed to create the pre-import backup for \"{$table}\" — refusing to merge into it with no way to roll back");
+            }
+            $merge_ok = $this->mergeIntoLive($live, $tmp, $table);
 
             if ($table === 'posts') {
                 $diag_pre['rows_affected']    = $wpdb->rows_affected ?? 0;
@@ -225,19 +412,24 @@ class TableSwapper
                 $diagnostic = $diag_pre;
             }
 
+            if (!$merge_ok) {
+                // Stop here rather than continuing to merge further tables once one
+                // has failed — term_relationships/postmeta etc. depend on posts/terms
+                // already being correct, and continuing compounds the damage rather
+                // than limiting it. The tmp table for the failed table is deliberately
+                // left in place (not dropped) for troubleshooting/manual recovery.
+                return $this->abortUpsert($wpdb, $timestamp, $touched, $table,
+                    "failed to merge it into the live site ({$wpdb->last_error})");
+            }
+
             // Drop the tmp table now that its rows are merged — it holds nothing useful
             // beyond this point in a successful import. doRollbackUpsert() already has a
             // graceful fallback to the deployguard_bak_* backup table when tmp is gone (it just
             // can't remove brand-new rows the import added, only restore overwritten ones),
             // so this trades a small amount of rollback precision for never leaving stale
             // staging tables in the live database (they were previously showing up in
-            // subsequent Full Backups via SqlExporter::getAllTables()). Skipped when the
-            // merge itself errored, both to preserve $wpdb->last_error for the check below
-            // (a successful DROP would otherwise clear it) and to leave the tmp table
-            // available for troubleshooting/manual recovery.
-            if ($merge_ok) {
-                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp)}");
-            }
+            // subsequent Full Backups via SqlExporter::getAllTables()).
+            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp)}");
 
             $touched[] = $table;
         }
@@ -251,10 +443,6 @@ class TableSwapper
             $diagnostic['new_ids_in_live_final'] = array_map('intval', $final_check);
         }
 
-        if (!empty($wpdb->last_error)) {
-            return ['error' => 'Upsert failed: ' . $wpdb->last_error];
-        }
-
         // Refine the early, over-inclusive $tables marker down to what was
         // actually touched, now that the loop has finished successfully.
         update_option('deployguard_last_backup_tables', $touched, false);
@@ -262,6 +450,26 @@ class TableSwapper
         ImportHistory::record($timestamp, time(), 'upsert', $touched);
 
         return ['ok' => true, 'backup_timestamp' => $timestamp, 'diagnostic' => $diagnostic ?? null];
+    }
+
+    /**
+     * Shared abort path for upsert()'s per-table loop — re-enables FK checks,
+     * records whatever tables were already fully merged before the failure (so
+     * they still roll back correctly rather than being lost along with the
+     * error), and returns a precise error naming the table and the exact step
+     * that failed.
+     *
+     * @param string[] $touched  Tables already fully merged before this failure.
+     */
+    private function abortUpsert($wpdb, string $timestamp, array $touched, string $failed_table, string $reason): array
+    {
+        $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+        update_option('deployguard_last_backup_tables', $touched, false);
+        if (!empty($touched)) {
+            ImportHistory::record($timestamp, time(), 'upsert', $touched);
+        }
+        return ['error' => 'Import aborted while processing "' . $failed_table . '": ' . $reason . '.'
+            . (empty($touched) ? ' No live tables were changed.' : ' Already merged before the failure: ' . implode(', ', $touched) . '.')];
     }
 
     // =========================================================================
@@ -326,10 +534,8 @@ class TableSwapper
             return ['ok' => true, 'noop' => true];
         }
 
-        $prefix = $wpdb->prefix;
-
         foreach ($tables as $table) {
-            $bak = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
+            $bak = $this->buildBackupTableName($table, $timestamp);
             $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
         }
 
@@ -412,23 +618,31 @@ class TableSwapper
      * @param string $timestamp Same run timestamp upsert() uses for its own
      *                          regular backup tables, so the two stay associated.
      */
-    private function clearStaleMenus(string $timestamp): void
+    /**
+     * Returns whether every table's backup+delete succeeded. Aborts at the first
+     * failing table rather than continuing through the rest — same posture as
+     * swap()/upsert() — so a failure stops compounding rather than silently
+     * leaving some menu tables cleared with no way to restore them. Whatever
+     * backup tables WERE created before a failure are still tracked (the
+     * has_stale_menus option is set as soon as the first one succeeds, not only
+     * on full success) so they're never orphaned/untracked even if the overall
+     * call fails partway.
+     */
+    private function clearStaleMenus(string $timestamp): bool
     {
         global $wpdb;
         $prefix        = $wpdb->prefix;
         $tmp_tt        = $prefix . self::TMP_PREFIX . 'term_taxonomy';
 
         if (!$this->helper->tableExists($tmp_tt)) {
-            return;
+            return true;
         }
         $has_menu_content = (bool) $wpdb->get_var(
             "SELECT 1 FROM {$this->helper->backquote($tmp_tt)} WHERE `taxonomy` = 'nav_menu' LIMIT 1"
         );
         if (!$has_menu_content) {
-            return;
+            return true;
         }
-
-        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
 
         // Resolved to literal ID lists UP FRONT, not live subqueries against wp_posts/
         // wp_term_taxonomy — backupAndDeleteRows() below deletes rows as it goes, so a
@@ -440,33 +654,27 @@ class TableSwapper
         $item_ids_sql = implode(',', array_map('intval', $menu_item_ids ?: [0]));
         $term_ids_sql = implode(',', array_map('intval', $menu_term_ids ?: [0]));
 
-        $this->backupAndDeleteRows(
-            $prefix . 'postmeta',
-            $prefix . $bak_prefix . 'postmeta',
-            "`post_id` IN ({$item_ids_sql})"
-        );
-        $this->backupAndDeleteRows(
-            $prefix . 'term_relationships',
-            $prefix . $bak_prefix . 'term_relationships',
-            "`object_id` IN ({$item_ids_sql})"
-        );
-        $this->backupAndDeleteRows(
-            $prefix . 'posts',
-            $prefix . $bak_prefix . 'posts',
-            "`post_type` = 'nav_menu_item'"
-        );
-        $this->backupAndDeleteRows(
-            $prefix . 'terms',
-            $prefix . $bak_prefix . 'terms',
-            "`term_id` IN ({$term_ids_sql})"
-        );
-        $this->backupAndDeleteRows(
-            $prefix . 'term_taxonomy',
-            $prefix . $bak_prefix . 'term_taxonomy',
-            "`taxonomy` = 'nav_menu'"
-        );
+        $steps = [
+            [$prefix . 'postmeta',           $this->buildBackupTableName('stalemenu_postmeta', $timestamp),           "`post_id` IN ({$item_ids_sql})"],
+            [$prefix . 'term_relationships', $this->buildBackupTableName('stalemenu_term_relationships', $timestamp), "`object_id` IN ({$item_ids_sql})"],
+            [$prefix . 'posts',              $this->buildBackupTableName('stalemenu_posts', $timestamp),              "`post_type` = 'nav_menu_item'"],
+            [$prefix . 'terms',              $this->buildBackupTableName('stalemenu_terms', $timestamp),              "`term_id` IN ({$term_ids_sql})"],
+            [$prefix . 'term_taxonomy',      $this->buildBackupTableName('stalemenu_term_taxonomy', $timestamp),      "`taxonomy` = 'nav_menu'"],
+        ];
+
+        $any_succeeded = false;
+        foreach ($steps as [$live, $bak, $where]) {
+            if (!$this->backupAndDeleteRows($live, $bak, $where)) {
+                if ($any_succeeded) {
+                    update_option('deployguard_last_backup_has_stale_menus', true, false);
+                }
+                return false;
+            }
+            $any_succeeded = true;
+        }
 
         update_option('deployguard_last_backup_has_stale_menus', true, false);
+        return true;
     }
 
     /**
@@ -484,11 +692,9 @@ class TableSwapper
         }
 
         global $wpdb;
-        $prefix     = $wpdb->prefix;
-        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
 
         foreach (['postmeta', 'term_relationships', 'posts', 'terms', 'term_taxonomy'] as $short) {
-            $bak = $prefix . $bak_prefix . $short;
+            $bak = $this->buildBackupTableName('stalemenu_' . $short, $timestamp);
             $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
         }
 
@@ -503,66 +709,105 @@ class TableSwapper
      * up (never deletes) and derives its WHERE clause from a tmp table's own rows
      * rather than an arbitrary caller-supplied condition.
      */
-    private function backupAndDeleteRows(string $live, string $bak, string $where): void
+    /**
+     * Returns whether it's safe to consider $live's matching rows handled — true
+     * if there's nothing to do (no live table) or the backup+delete both
+     * succeeded; false if a live table exists but its backup could not be
+     * created/populated. The DELETE is now gated on the backup actually
+     * succeeding — previously it ran unconditionally regardless of whether the
+     * preceding CREATE/INSERT (return values ignored) had worked, so a failed
+     * backup still let the matching live rows (e.g. this plugin's own stale
+     * nav-menu cleanup) be deleted with nothing to restore them from.
+     */
+    private function backupAndDeleteRows(string $live, string $bak, string $where): bool
     {
         global $wpdb;
 
         if (!$this->helper->tableExists($live)) {
-            return;
+            return true;
         }
         $create = $this->helper->getCreateStatement($live);
         if (!$create) {
-            return;
+            return false;
         }
 
-        $create_bak = str_replace(
+        $create_bak = $this->helper->stripForeignKeyConstraints(str_replace(
             $this->helper->backquote($live),
             $this->helper->backquote($bak),
             $create
-        );
-        $wpdb->query($create_bak);
-        $wpdb->query(
+        ));
+        if ($wpdb->query($create_bak) === false) {
+            return false;
+        }
+        if ($wpdb->query(
             "INSERT INTO {$this->helper->backquote($bak)} SELECT * FROM {$this->helper->backquote($live)} WHERE {$where}"
-        );
-        $wpdb->query("DELETE FROM {$this->helper->backquote($live)} WHERE {$where}");
+        ) === false) {
+            return false;
+        }
+        return $wpdb->query("DELETE FROM {$this->helper->backquote($live)} WHERE {$where}") !== false;
     }
 
     /**
      * Copy the live rows that will be overwritten into a backup table.
      * Only the affected rows are backed up, not the whole table.
+     *
+     * Returns whether this succeeded — a live table that doesn't exist yet is
+     * vacuously true (nothing to back up, mergeIntoLive() can proceed safely).
+     * A live table that DOES exist but whose backup couldn't be created/
+     * populated returns false, so upsert() can refuse to merge into it rather
+     * than proceeding with no way to roll back — previously this was void and
+     * a failed CREATE/INSERT here (return values ignored) still let the merge
+     * go ahead with no real backup underneath it.
      */
-    private function backupAffectedRows(string $live, string $tmp, string $bak, string $short): void
+    private function backupAffectedRows(string $live, string $tmp, string $bak, string $short): bool
     {
         global $wpdb;
 
         if (!$this->helper->tableExists($live)) {
-            return;
+            return true;
         }
 
         $create = $this->helper->getCreateStatement($live);
         if (!$create) {
-            return;
+            return false;
         }
 
-        $create_bak = str_replace(
+        $create_bak = $this->helper->stripForeignKeyConstraints(str_replace(
             $this->helper->backquote($live),
             $this->helper->backquote($bak),
             $create
-        );
-        $wpdb->query($create_bak);
+        ));
+        if ($wpdb->query($create_bak) === false) {
+            return false;
+        }
 
         $where = $this->affectedRowsWhere($tmp, $short);
-        if ($where) {
-            $wpdb->query(
-                "INSERT INTO {$this->helper->backquote($bak)} SELECT * FROM {$this->helper->backquote($live)} WHERE {$where}"
-            );
+        if ($where && $wpdb->query(
+            "INSERT INTO {$this->helper->backquote($bak)} SELECT * FROM {$this->helper->backquote($live)} WHERE {$where}"
+        ) === false) {
+            return false;
         }
+
+        return true;
     }
 
     /**
-     * Merge rows from the tmp table into the live table.
+     * Merge rows from the tmp table into the live table. Returns whether every
+     * query involved actually succeeded — previously this was void and callers
+     * inferred success from $wpdb->last_error, which a LATER table's queries
+     * silently reset (wpdb::flush() clears it on every call), so only the very
+     * last query of the very last table was ever actually checked.
+     *
+     * The DELETE-then-INSERT tables (postmeta/termmeta/term_relationships) are
+     * wrapped in a real transaction so a failed INSERT rolls back its own
+     * DELETE instead of leaving live rows deleted with nothing to replace them
+     * — this only protects tables using a transactional storage engine
+     * (InnoDB, WordPress's own default since 5.5); on MyISAM, START
+     * TRANSACTION/COMMIT/ROLLBACK are silent no-ops and the failure is still
+     * detected and reported via the return value, just without the automatic
+     * undo.
      */
-    private function mergeIntoLive(string $live, string $tmp, string $short): void
+    private function mergeIntoLive(string $live, string $tmp, string $short): bool
     {
         global $wpdb;
         $lq = $this->helper->backquote($live);
@@ -573,33 +818,34 @@ class TableSwapper
                 // `meta_id` is auto-increment on live; staging values are meaningless here.
                 // Wipe all meta for the affected post_ids and re-insert without meta_id so
                 // MySQL assigns fresh IDs — prevents any risk of collision.
-                $wpdb->query("DELETE FROM {$lq} WHERE `post_id` IN (SELECT DISTINCT `post_id` FROM {$tq})");
-                $wpdb->query(
-                    "INSERT INTO {$lq} (`post_id`, `meta_key`, `meta_value`) SELECT `post_id`, `meta_key`, `meta_value` FROM {$tq}"
-                );
-                break;
+                $wpdb->query('START TRANSACTION');
+                $ok = $wpdb->query("DELETE FROM {$lq} WHERE `post_id` IN (SELECT DISTINCT `post_id` FROM {$tq})") !== false
+                   && $wpdb->query("INSERT INTO {$lq} (`post_id`, `meta_key`, `meta_value`) SELECT `post_id`, `meta_key`, `meta_value` FROM {$tq}") !== false;
+                $wpdb->query($ok ? 'COMMIT' : 'ROLLBACK');
+                return $ok;
 
             case 'termmeta':
                 // Same reasoning as postmeta above — `meta_id` is auto-increment on live.
-                $wpdb->query("DELETE FROM {$lq} WHERE `term_id` IN (SELECT DISTINCT `term_id` FROM {$tq})");
-                $wpdb->query(
-                    "INSERT INTO {$lq} (`term_id`, `meta_key`, `meta_value`) SELECT `term_id`, `meta_key`, `meta_value` FROM {$tq}"
-                );
-                break;
+                $wpdb->query('START TRANSACTION');
+                $ok = $wpdb->query("DELETE FROM {$lq} WHERE `term_id` IN (SELECT DISTINCT `term_id` FROM {$tq})") !== false
+                   && $wpdb->query("INSERT INTO {$lq} (`term_id`, `meta_key`, `meta_value`) SELECT `term_id`, `meta_key`, `meta_value` FROM {$tq}") !== false;
+                $wpdb->query($ok ? 'COMMIT' : 'ROLLBACK');
+                return $ok;
 
             case 'term_relationships':
                 // Composite PK (object_id, term_taxonomy_id). REPLACE only removes exact PK
                 // matches, so a nav item that changed its taxonomy assignment would end up
                 // with both old and new relationships. DELETE + INSERT gives a clean slate per
                 // object_id, matching staging exactly.
-                $wpdb->query("DELETE FROM {$lq} WHERE `object_id` IN (SELECT DISTINCT `object_id` FROM {$tq})");
-                $wpdb->query("INSERT INTO {$lq} SELECT * FROM {$tq}");
-                break;
+                $wpdb->query('START TRANSACTION');
+                $ok = $wpdb->query("DELETE FROM {$lq} WHERE `object_id` IN (SELECT DISTINCT `object_id` FROM {$tq})") !== false
+                   && $wpdb->query("INSERT INTO {$lq} SELECT * FROM {$tq}") !== false;
+                $wpdb->query($ok ? 'COMMIT' : 'ROLLBACK');
+                return $ok;
 
             default:
                 // posts, terms, term_taxonomy: single PK — REPLACE handles insert-or-update.
-                $wpdb->query("REPLACE INTO {$lq} SELECT * FROM {$tq}");
-                break;
+                return $wpdb->query("REPLACE INTO {$lq} SELECT * FROM {$tq}") !== false;
         }
     }
 
@@ -638,23 +884,60 @@ class TableSwapper
         $prefix = $wpdb->prefix;
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
+        $restored = [];
+        $skipped  = [];
         foreach ($tables as $table) {
             $live_table   = $prefix . $table;
-            $backup_table = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
+            $backup_table = $this->buildBackupTableName($table, $timestamp);
 
             if (!$this->helper->tableExists($backup_table)) {
+                // No backup for this table means it was never actually
+                // protected (e.g. swap() aborted before reaching it, or its
+                // own backup CREATE failed for an as-yet-unknown reason) —
+                // tracked and surfaced below rather than a bare `continue`
+                // silently making a partial rollback look identical to a
+                // complete one.
+                $skipped[] = $table;
                 continue;
             }
 
-            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($live_table)}");
-            $wpdb->query(
-                "RENAME TABLE {$this->helper->backquote($backup_table)} TO {$this->helper->backquote($live_table)}"
-            );
+            // Both checked now — this had NO error checking at all previously
+            // (unlike doRollbackUpsert(), which checks once at the end). A DROP
+            // failure is recoverable (the live table is untouched, its backup
+            // still exists) — stop and report it without touching anything else.
+            // A RENAME failure AFTER a successful DROP is the dangerous case: the
+            // live table is already gone and its backup exists but isn't in
+            // place — that must be called out explicitly, not folded into a
+            // generic error, and clearBackupOptions() must NOT run so the
+            // pointer to that orphaned backup table survives for manual recovery.
+            if ($wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($live_table)}") === false) {
+                $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+                return ['error' => 'Rollback aborted: failed to drop the current "' . $table . '" table before restoring its backup ('
+                    . $wpdb->last_error . '). Already restored before the failure: ' . (empty($restored) ? 'none' : implode(', ', $restored)) . '.'];
+            }
+            if ($wpdb->query("RENAME TABLE {$this->helper->backquote($backup_table)} TO {$this->helper->backquote($live_table)}") === false) {
+                $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+                return ['error' => 'Rollback aborted: the current "' . $table . '" table was dropped but renaming its backup ("' . $backup_table
+                    . '") into place failed (' . $wpdb->last_error . ') — that backup table still exists and needs manual recovery ('
+                    . 'RENAME TABLE ' . $backup_table . ' TO ' . $live_table . '). Already restored before the failure: '
+                    . (empty($restored) ? 'none' : implode(', ', $restored)) . '.'];
+            }
+            $restored[] = $table;
         }
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
         $this->clearBackupOptions();
-        return ['ok' => true];
+        $result = ['ok' => true];
+        if (!empty($skipped)) {
+            // Not an error — the tables that WERE backed up are still fully
+            // rolled back — but a caller/UI showing an unqualified "success"
+            // here would be indistinguishable from a complete rollback,
+            // which is exactly the failure mode this is meant to prevent.
+            $result['skipped'] = $skipped;
+            $result['warning'] = 'Rollback completed, but no backup existed for: ' . implode(', ', $skipped)
+                . ' — that data was NOT reverted.';
+        }
+        return $result;
     }
 
     private function doRollbackUpsert(array $tables, string $timestamp): array
@@ -666,7 +949,7 @@ class TableSwapper
         foreach ($tables as $table) {
             $live = $prefix . $table;
             $tmp  = $prefix . self::TMP_PREFIX . $table;
-            $bak  = $prefix . self::BACKUP_PREFIX . $timestamp . '_' . $table;
+            $bak  = $this->buildBackupTableName($table, $timestamp);
 
             $has_tmp = $this->helper->tableExists($tmp);
             $has_bak = $this->helper->tableExists($bak);
@@ -732,8 +1015,7 @@ class TableSwapper
         }
 
         global $wpdb;
-        $prefix     = $wpdb->prefix;
-        $bak_prefix = self::BACKUP_PREFIX . $timestamp . '_stalemenu_';
+        $prefix = $wpdb->prefix;
 
         $menu_item_ids = $wpdb->get_col("SELECT `ID` FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'");
         $menu_term_ids = $wpdb->get_col("SELECT `term_id` FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'");
@@ -741,17 +1023,29 @@ class TableSwapper
         $item_ids_sql = implode(',', array_map('intval', $menu_item_ids ?: [0]));
         $term_ids_sql = implode(',', array_map('intval', $menu_term_ids ?: [0]));
 
-        $wpdb->query("DELETE FROM `{$prefix}postmeta` WHERE `post_id` IN ({$item_ids_sql})");
-        $wpdb->query("DELETE FROM `{$prefix}term_relationships` WHERE `object_id` IN ({$item_ids_sql})");
-        $wpdb->query("DELETE FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'");
-        $wpdb->query("DELETE FROM `{$prefix}terms` WHERE `term_id` IN ({$term_ids_sql})");
-        $wpdb->query("DELETE FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'");
+        $deletes = [
+            'postmeta'           => "DELETE FROM `{$prefix}postmeta` WHERE `post_id` IN ({$item_ids_sql})",
+            'term_relationships' => "DELETE FROM `{$prefix}term_relationships` WHERE `object_id` IN ({$item_ids_sql})",
+            'posts'              => "DELETE FROM `{$prefix}posts` WHERE `post_type` = 'nav_menu_item'",
+            'terms'              => "DELETE FROM `{$prefix}terms` WHERE `term_id` IN ({$term_ids_sql})",
+            'term_taxonomy'      => "DELETE FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'",
+        ];
 
-        foreach (['postmeta', 'term_relationships', 'posts', 'terms', 'term_taxonomy'] as $short) {
-            $bak = $prefix . $bak_prefix . $short;
+        // Previously every DELETE above ran unconditionally, then only the INSERT/
+        // restore step was skipped per-table when that table's backup was missing —
+        // meaning a table whose backup never got created (e.g. a prior partial
+        // clearStaleMenus() failure) still had its current content deleted here with
+        // nothing to replace it. Now: only delete+restore a table if its backup
+        // actually exists; a table with no backup is left untouched (its current,
+        // post-import content stays as-is) rather than being wiped with nothing to
+        // put back — an incomplete rollback for that one table, but never a total
+        // loss of it.
+        foreach ($deletes as $short => $delete_sql) {
+            $bak = $this->buildBackupTableName('stalemenu_' . $short, $timestamp);
             if (!$this->helper->tableExists($bak)) {
                 continue;
             }
+            $wpdb->query($delete_sql);
             $wpdb->query(
                 "INSERT INTO {$this->helper->backquote($prefix . $short)} SELECT * FROM {$this->helper->backquote($bak)}"
             );
@@ -766,5 +1060,38 @@ class TableSwapper
         delete_option('deployguard_last_backup_timestamp');
         delete_option('deployguard_last_backup_tables');
         delete_option('deployguard_last_backup_mode');
+    }
+
+    /**
+     * Clears the WP object cache entry for every option this class writes
+     * around a Full Restore's own wp_options swap. update_option() caches a
+     * non-autoloaded option under its own key in the 'options' cache group —
+     * a plain DROP TABLE + RENAME TABLE (the mechanism swap() itself uses to
+     * replace wp_options wholesale) never touches that cache, since it's DDL,
+     * not a WordPress-API write. Without this, every update_option() call
+     * AFTER the swap loop — this method's own ImportHistory::record() below,
+     * and ImportManager's later re-application of the rollback pointer using
+     * this call's own return value — reads back the STALE cached value from
+     * the table that no longer exists: if the new value happens to match, WP
+     * silently skips the write entirely ($old_value === $value short-circuit);
+     * if it differs, $wpdb->update() runs against the option_name in the
+     * NEW (just-swapped-in, source-package's) wp_options, matches zero rows,
+     * and update_option() gives up rather than falling back to add_option()
+     * (that fallback is only reached when get_option() itself returns false,
+     * which the stale cache prevents). Net effect without this fix: every
+     * Full Restore silently ends with no rollback point at all, regardless
+     * of whether the swap itself succeeded — confirmed by reproducing this
+     * exact sequence.
+     */
+    private function invalidateBackupOptionCache(): void
+    {
+        foreach ([
+            'deployguard_last_backup_timestamp',
+            'deployguard_last_backup_tables',
+            'deployguard_last_backup_mode',
+            'deployguard_import_history',
+        ] as $option_name) {
+            wp_cache_delete($option_name, 'options');
+        }
     }
 }

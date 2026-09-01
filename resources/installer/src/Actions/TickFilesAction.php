@@ -97,13 +97,7 @@ class TickFilesAction
                 $rel = Environment::safeRelPath($rel);
                 if ($rel === null) { continue; }
                 $dest = $dest_dir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-                @mkdir(dirname($dest), 0755, true);
-                $stream = $zip->getStream($name);
-                if ($stream !== false) {
-                    $fp = @fopen($dest, 'wb');
-                    if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
-                    fclose($stream);
-                }
+                $this->streamZipEntryToDisk($zip, $name, $dest);
             }
             $zip->close();
             $state['files_index'] = $idx;
@@ -222,13 +216,7 @@ class TickFilesAction
             $rel = Environment::safeRelPath($rel);
             if ($rel === null) { continue; }
             $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-            @mkdir(dirname($dest), 0755, true);
-            $stream = $zip->getStream($name);
-            if ($stream !== false) {
-                $fp = @fopen($dest, 'wb');
-                if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
-                fclose($stream);
-            }
+            $this->streamZipEntryToDisk($zip, $name, $dest);
         }
         $zip->close();
         $state['files_index'] = $idx;
@@ -302,10 +290,27 @@ class TickFilesAction
         $pct_range = $manifest_key === 'plugin_backup' ? 10 : 34;
 
         while ($index < $total && (microtime(true) - $start) < $budget) {
-            $slug  = $slugs[$index];
-            $entry = $plugins_from_repo[$slug];
+            $raw_slug = $slugs[$index];
+            $entry    = $plugins_from_repo[$raw_slug];
+            $name     = (string) ($entry['name'] ?? $raw_slug);
+
+            // $raw_slug comes straight from the manifest bundled inside the backup
+            // ZIP — untrusted, external, user-suppliable JSON (see Manifest's own
+            // docblock) — and was previously used unvalidated to build the
+            // extraction destination path below (only ever sanitized for the temp
+            // zip filename, not rejected). Reject anything that isn't a bare slug
+            // outright rather than trying to filter it, same as
+            // Environment::safeSlug()'s own docblock explains.
+            $slug = Environment::safeSlug($raw_slug);
+            if ($slug === null) {
+                $state['plugin_download_warnings'][] = 'Skipped a plugin entry in this backup with an invalid slug — the package manifest may be corrupt or tampered with.';
+                $index++;
+                $state['plugins_download_index'] = $index;
+                $state['files_index'] = 0;
+                $state['files_num']   = 0;
+                continue;
+            }
             $plugin_zip = $state['tmp_dir'] . DIRECTORY_SEPARATOR . 'plugin-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $slug) . '.zip';
-            $name = (string) ($entry['name'] ?? $slug);
 
             // Announce tick: returns immediately, no work done yet, so the
             // log genuinely shows "Downloading X" BEFORE the slow blocking
@@ -341,6 +346,7 @@ class TickFilesAction
                             . 'included in this backup and was not restored. Reinstall it manually if needed.';
                         @unlink($plugin_zip);
                         $index++;
+                        $state['plugins_download_index'] = $index;
                         $state['files_index'] = 0;
                         $state['files_num']   = 0;
                         continue;
@@ -354,6 +360,7 @@ class TickFilesAction
                     . '" but could not open it as a ZIP — it was not restored. Reinstall it manually if needed.';
                 @unlink($plugin_zip);
                 $index++;
+                $state['plugins_download_index'] = $index;
                 $state['files_index'] = 0;
                 $state['files_num']   = 0;
                 continue;
@@ -384,21 +391,24 @@ class TickFilesAction
                 $rel = Environment::safeRelPath($rel);
                 if ($rel === null) { continue; }
                 $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-                @mkdir(dirname($dest), 0755, true);
-                $stream = $zip->getStream($entry_name);
-                if ($stream !== false) {
-                    $fp = @fopen($dest, 'wb');
-                    if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
-                    fclose($stream);
-                }
+                $this->streamZipEntryToDisk($zip, $entry_name, $dest);
             }
             $zip->close();
             $state['files_index'] = $idx2;
 
             if ($idx2 >= $num) {
                 // Fully extracted — clean up this plugin's temp zip, move to the next.
+                // $index is only a local copy; without persisting it here too, a
+                // subsequent early-return in this same while-loop iteration (the
+                // "announce" block above, for the NEXT plugin) would call
+                // State::write() with $state['plugins_download_index'] still at
+                // this plugin's now-stale value — rolling the tick loop back to
+                // an already-finished plugin (whose temp zip was just deleted
+                // above) and re-downloading it forever. Confirmed live: this was
+                // the exact cause of a reported infinite download loop.
                 @unlink($plugin_zip);
                 $index++;
+                $state['plugins_download_index'] = $index;
                 $state['files_index'] = 0;
                 $state['files_num']   = 0;
             } else {
@@ -515,13 +525,7 @@ class TickFilesAction
             $rel = Environment::safeRelPath(substr($name, $prefix_len));
             if ($rel === null || substr($rel, -1) === '/') { continue; }
             $dest = rtrim($dest_base, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-            @mkdir(dirname($dest), 0755, true);
-            $stream = $zip->getStream($name);
-            if ($stream !== false) {
-                $fp = @fopen($dest, 'wb');
-                if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
-                fclose($stream);
-            }
+            $this->streamZipEntryToDisk($zip, $name, $dest);
         }
         $zip->close();
         $state['files_index'] = $idx;
@@ -564,6 +568,28 @@ class TickFilesAction
 
         State::write($state);
         return ['done' => false, 'progress' => $progress, 'message' => 'Restoring files…'];
+    }
+
+    /**
+     * Streams one ZIP entry to disk at $dest, creating parent directories as
+     * needed. Every phase in this file that walks a ZIP's entries (WordPress
+     * core extraction, backup extraction, Plugin/Theme Backup mode
+     * extraction, per-plugin repo-download extraction) repeated this exact
+     * mkdir/getStream/fopen/stream_copy_to_stream/fclose sequence — only the
+     * prefix-stripping/skip-decision that computes $dest differs per phase,
+     * and that stays at each call site (each has its own reasoning for what
+     * to skip, e.g. wp-config.php during core extraction, a ZIP's own
+     * unpredictable top-level folder during a plugin download).
+     */
+    private function streamZipEntryToDisk(\ZipArchive $zip, string $entry_name, string $dest): void
+    {
+        @mkdir(dirname($dest), 0755, true);
+        $stream = $zip->getStream($entry_name);
+        if ($stream !== false) {
+            $fp = @fopen($dest, 'wb');
+            if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
+            fclose($stream);
+        }
     }
 
     private function writeWpConfig(array $state): void

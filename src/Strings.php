@@ -184,8 +184,6 @@ class Strings
         // sizes) is the Pro feature; Free always includes everything.
         'include_plugin_files_pro_notice' => 'Unchecking this to shrink your package by re-downloading confirmed plugins from WordPress.org during restore instead is a DeployGuard Pro feature — plugin files always stay included on Free.',
         'include_image_sizes_pro_notice' => 'Unchecking this to shrink your package by regenerating image sizes during restore instead is a DeployGuard Pro feature — every generated size always stays included on Free.',
-        'chunked_build_label' => 'Chunked Build (Large Sites)',
-        'chunked_build_desc' => 'Build the backup archive in small batches across several requests instead of one continuous process. A little slower, but avoids the request time limit a very large site\'s file archiving can run into. Leave this off unless a build times out.',
         'exclude_folders_label' => 'Exclude Folders',
         'scanning_folders' => 'Scanning folders…',
         'add_custom_path' => '+ Add custom path',

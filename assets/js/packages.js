@@ -10,28 +10,12 @@
 
     var S = window.DeployGuardStrings.packages;
 
-    function ajax(action, data, onSuccess, onError) {
-        var body = new FormData();
-        body.append('action', action);
-        body.append('nonce', deployguard.nonce);
-        for (var k in data) {
-            if (Object.prototype.hasOwnProperty.call(data, k)) {
-                var val = data[k];
-                if (Array.isArray(val)) {
-                    val.forEach(function (v) { body.append(k + '[]', v); });
-                } else {
-                    body.append(k, val);
-                }
-            }
-        }
-        fetch(deployguard.ajax_url, { method: 'POST', body: body })
-            .then(function (r) { return r.json(); })
-            .then(function (resp) {
-                if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || 'Unknown error'); }
-            })
-            .catch(function (e) { onError(e.message || 'Network error'); });
-    }
+    // Shared ajax()/escHtml()/formatBytes() — see util.js's own docblock. This
+    // screen's ajax() previously had none of the reverse-proxy-timeout or
+    // hung-request protections export-wizard.js/import-wizard.js already had.
+    var ajax        = window.DeployGuardUtil.ajax;
+    var escHtml     = window.DeployGuardUtil.escHtml;
+    var formatBytes = window.DeployGuardUtil.formatBytes;
 
     function showError(msg) {
         var el = document.getElementById('deployguard-pkg-error');
@@ -47,24 +31,11 @@
         document.getElementById('deployguard-pkg-error').style.display = 'none';
     }
 
-    function formatBytes(bytes) {
-        if (bytes >= 1073741824) { return (bytes / 1073741824).toFixed(1) + ' GB'; }
-        if (bytes >= 1048576)    { return (bytes / 1048576).toFixed(1) + ' MB'; }
-        if (bytes >= 1024)       { return (bytes / 1024).toFixed(1) + ' KB'; }
-        return bytes + ' B';
-    }
-
     function formatDate(ts) {
         var d = new Date(ts * 1000);
         var pad = function (n) { return n < 10 ? '0' + n : String(n); };
         return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
              + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-    }
-
-    function escHtml(str) {
-        return String(str)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
     function formatTypeBadge(pkg) {

@@ -13,9 +13,30 @@
  */
 window.DeployGuardStrings = {
 
-    packages: {
+    // Shared by assets/js/util.js's classifyHttpError()/ajax() — every screen
+    // that enqueues 'deployguard-util' reads these directly, instead of each
+    // wizard keeping its own copy (export-wizard.js and import-wizard.js's
+    // copies of all 8 of these were already byte-identical apart from one
+    // trivial wording difference in errorServerError, normalized to the more
+    // generic "operation" here). packages.js and importHistory.js are now
+    // migrated too (their own errorUnknown/errorNetwork duplicates removed).
+    // Deliberately NOT deleting exportWizard/importWizard's own copies of
+    // these same keys yet: import-wizard.js's ajaxFile() (file upload, a
+    // separate helper this shared module doesn't cover) still reads
+    // S.errorUnknown/S.errorNetwork from its own namespace directly, and
+    // export-wizard.js's copies would need the same audit before removal.
+    common: {
         errorUnknown: 'Unknown error',
         errorNetwork: 'Network error',
+        errorTimedOut: 'This step took too long and your browser gave up waiting for a reply — the server may still be working, or the connection may have been silently dropped.',
+        errorInvalidResponse: 'The server sent an unexpected response instead of the usual result — it may have crashed, run out of memory, or been interrupted partway through.',
+        errorHttpGeneric: function (status, statusText) { return 'Request failed (HTTP ' + status + (statusText ? ' ' + statusText : '') + ').'; },
+        errorGatewayTimeout: function (status) { return 'The server timed out (HTTP ' + status + ') before this step could finish.'; },
+        errorServerError: function (status) { return 'The server returned an error (HTTP ' + status + ') and the operation could not continue.'; },
+        errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
+    },
+
+    packages: {
         typeLabels: {
             plugin_backup: 'Plugin',
             theme_backup:  'Theme',
@@ -65,8 +86,6 @@ window.DeployGuardStrings = {
     },
 
     importHistory: {
-        errorUnknown: 'Unknown error',
-        errorNetwork: 'Network error',
         // Matches PackageAjax/ExportManager's package-type vocabulary exactly (see
         // packages.js's own TYPE_LABELS) — swap/upsert are aliased to the same
         // Full Backup/Content labels used there, for entries recorded before
@@ -334,6 +353,17 @@ window.DeployGuardStrings = {
         errorInvalidResponse: 'The server sent an unexpected response instead of the usual result — it may have crashed, run out of memory, or been interrupted partway through.',
         errorAuthExpired: 'Your session may have expired or you may have been logged out. Try reloading the page and logging in again.',
         errorTimedOut: 'This step took too long and your browser gave up waiting for a reply — the server may still be working, or the connection may have been silently dropped.',
+        // Distinct from errorTimedOut: the server IS responding normally (no
+        // network-level failure), but the export's own progress hasn't moved
+        // in this long — most likely a stuck server-side loop, but possibly
+        // just a very slow phase. See handleStall()'s own docblock for why
+        // this doesn't auto-cancel the way a real timeout does.
+        errorExportStalled: function (duration) {
+            return 'This export hasn\'t made any visible progress in over ' + duration + '. It may have stalled on the server, or it may just be unusually slow.';
+        },
+        checkStatusButtonText: 'Check Status',
+        cancelExportButtonText: 'Cancel Export',
+        stallCanceledText: 'Export canceled.',
         scanningInProgress: 'Scanning… this can take several minutes on a large site.',
         // Appended to scanningInProgress once a second while a scan runs — a
         // scan has no real progress percentage to report (see
@@ -341,7 +371,6 @@ window.DeployGuardStrings = {
         // count is the only concrete feedback available for a WordPress.org
         // plugin-availability check that can genuinely run long.
         scanningElapsedSuffix: function (seconds) { return ' (' + seconds + 's)'; },
-        suggestionChunkedBuild: 'Enable "Chunked Build (Large Sites)" below to build the archive in smaller batches across several requests instead of one continuous process.',
         suggestionDatabaseOnly: 'Try "Database Only" to skip scanning wp-content files entirely.',
         suggestionExcludeFolders: 'Exclude large folders (e.g. uploads, cache, node_modules) using Exclude Folders below, then try again.',
         suggestionFewerPostTypes: 'Select fewer post types, or narrow down to specific pages.',

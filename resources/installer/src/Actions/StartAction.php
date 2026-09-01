@@ -36,6 +36,20 @@ class StartAction
         }
 
         $dest_url  = rtrim((string) ($_POST['dest_url'] ?? Environment::detectDestUrl()), '/');
+        if ($dest_url === '') {
+            // Reachable even though the wizard pre-fills this field from
+            // Environment::detectDestUrl(): if the user clears it entirely,
+            // the browser submits an explicit empty string, which the ??
+            // fallback above does NOT catch (it only fires on a missing key,
+            // not an empty one) — so a blank field silently flowed through
+            // as ''. TickSqlAction's "force siteurl/home to dest" step has
+            // no guard of its own (unlike its buildUrlPairs() calls, which
+            // already treat a blank dest_url as a no-op) and would blindly
+            // set both options to an empty string, breaking the site outright.
+            // Fail here, before anything is written, rather than discover it
+            // only after the whole database has already been imported.
+            throw new \Exception('A destination URL is required to restore this backup — enter the full URL of this site (e.g. https://example.com) and try again.'); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        }
         $db_host   = (string) ($_POST['db_host']   ?? 'localhost');
         $db_user   = (string) ($_POST['db_user']   ?? '');
         $db_pass   = (string) ($_POST['db_pass']   ?? '');
@@ -102,10 +116,13 @@ class StartAction
             // this whole installer runs before WordPress loads). Not actually an
             // HTML-injection risk either way: bootstrap.php's catch handler
             // JSON-encodes getMessage() and assets/wizard.js's showErr() renders
-            // it via .textContent, never innerHTML.
-            $missing_tables_message = 'This backup package is incomplete — missing SQL for: ' . implode(', ', $missing_tables) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            // it via .textContent, never innerHTML. The ignore must sit on the
+            // throw line itself, not the assignment above it — PHPCS flags
+            // wherever the string actually enters new \Exception(), not where
+            // it was built.
+            $missing_tables_message = 'This backup package is incomplete — missing SQL for: ' . implode(', ', $missing_tables)
                 . '. Re-export from the source site and try again.';
-            throw new \Exception($missing_tables_message);
+            throw new \Exception($missing_tables_message); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
         }
 
         $core_exists = Environment::wpCoreExists();

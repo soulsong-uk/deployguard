@@ -174,10 +174,23 @@ class AdminMenu
             true
         );
 
+        // Shared ajax()/error-handling helpers (see util.js's own docblock) —
+        // enqueued for every screen here even though only export-wizard.js/
+        // import-wizard.js read from it so far (packages.js/import-history.js
+        // are a planned follow-up), since it's cheap and this avoids touching
+        // this method again once those two are migrated too.
+        wp_enqueue_script(
+            'deployguard-util',
+            DEPLOYGUARD_PLUGIN_URL . 'assets/js/util.js',
+            ['deployguard-strings'],
+            DEPLOYGUARD_VERSION,
+            true
+        );
+
         wp_enqueue_script(
             'deployguard-' . $script,
             DEPLOYGUARD_PLUGIN_URL . 'assets/js/' . $script . '.js',
-            ['deployguard-strings'],
+            ['deployguard-strings', 'deployguard-util'],
             DEPLOYGUARD_VERSION,
             true
         );

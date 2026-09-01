@@ -6,6 +6,7 @@ defined('ABSPATH') || exit;
 
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Options\OptionsWhitelist;
+use DeployGuard\Runtime\ServerLimits;
 
 /**
  * Orchestrates both export modes via AJAX ticks.
@@ -31,16 +32,21 @@ use DeployGuard\Options\OptionsWhitelist;
  * one API call per row (see the per-call phpcs:ignore comments further down
  * for the ones with a genuinely dynamic placeholder count, which additionally
  * trip the static ReplacementsWrongNumber/InterpolatedNotPrepared checks).
- * The two @set_time_limit(300) calls (before a full-table SQL dump / a
- * system-zip archive step) are the same "a mid-request timeout half-finishing
- * a backup is worse than the lint" reasoning as TableSwapper's own. error_log()
- * calls are genuine tick-failure/backup-creation-failure logging this tool
- * needs to survive regardless of WP_DEBUG.
+ * createSyncBackup()'s ServerLimits::raiseTimeLimit(300) call (the synchronous,
+ * non-tick-loop backup path used from upgrader_pre_install) is the same "a
+ * mid-request timeout half-finishing a backup is worse than the lint"
+ * reasoning as TableSwapper's own two raise attempts — see
+ * DeployGuard\Runtime\ServerLimits for why this is now a verified raise
+ * rather than a blind @set_time_limit(). error_log() calls are genuine
+ * tick-failure/backup-creation-failure logging this tool needs to survive
+ * regardless of WP_DEBUG.
  */
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter, Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ExportManager
 {
-    // Chunked Build's system-zip batching (runSystemZipExecBatch()). Unlike a
+    // System-zip batching (runSystemZipExecBatch()) — every mode's system-zip
+    // archiving now goes through this, not just what "Chunked Build" used to
+    // gate. Unlike a
     // chunked PHP loop, which owns its own control flow and can check the clock
     // between units of work, a single exec() call can't be interrupted mid-command
     // — the batch size must be decided BEFORE the work starts. File count is a bad
@@ -82,18 +88,60 @@ class ExportManager
         array $extra_patterns = [],
         array $top_level_excludes = [],
         bool $exclude_top_level_files = false,
-        array $exact_excludes = []
+        array $exact_excludes = [],
+        bool $exclude_folders_relative_to_wp_content = false
     ): FileExporter {
         $patterns = array_map(function (string $ext): string {
             $ext = ltrim(trim($ext), '.');
             return $ext !== '' ? ('*.' . $ext) : '';
         }, $job->exclude_extensions ?: []);
 
+        // A bare name (e.g. 'plugins') from a manual custom-path entry is
+        // intentionally left to match ANYWHERE in the tree — that's the whole
+        // point of letting an admin type a free-text fragment. A value that
+        // already contains a '/' (e.g. 'wp-content/cache', from the Exclude
+        // Folders grid picker — see ExportAjax::ajax_list_wp_dirs()) is a
+        // specific known location, not a fragment, and needs anchoring rather
+        // than the bare value's match-anywhere '*/' + folder + '/*' shape.
+        //
+        // Crucially, Excludes::pathMatches() anchors the WHOLE compiled
+        // pattern to the path FileExporter checks it against, and that path
+        // is always relative to whichever directory this exporter is walked
+        // against ($base in FileExporter::classifyEntry()) — never the WP
+        // root. For the 'files/wp-content/' scan pass (resolveScanFileExporter()),
+        // $base IS WP_CONTENT_DIR itself, so a relative path there NEVER
+        // contains the literal substring "wp-content/" — a pattern built as
+        // '*/wp-content/cache/*' can therefore never match anything during
+        // that walk, no matter what's checked. $exclude_folders_relative_to_wp_content
+        // (true only for that one call site) strips the redundant prefix and
+        // anchors the pattern to THIS base instead ('/cache/*'), which is
+        // what actually needs to match. Every other caller (the ABSPATH-rooted
+        // 'files/core/' pass — where wp-content is dedupe-excluded at the top
+        // level anyway — and the whole-root size estimate in scan(), which
+        // walks wp-content as part of the same ABSPATH tree) keeps the fuller
+        // value and anchors from the root instead ('/wp-content/cache/*'),
+        // which both matches correctly there AND (unlike the old '*/'-prefixed
+        // form) can no longer also match a sibling WordPress install's own
+        // nested wp-content folder elsewhere in the tree.
         foreach ($job->exclude_folders as $folder) {
             $folder = trim($folder, '/\\ ');
-            if ($folder !== '') {
-                $patterns[] = '*/' . $folder . '/*';
+            if ($folder === '') {
+                continue;
             }
+            if (strpos($folder, '/') === false) {
+                // Bare name: a root-section grid entry or a manually-typed
+                // free-text fragment — both intentionally match anywhere.
+                $patterns[] = '*/' . $folder . '/*';
+                continue;
+            }
+            if ($exclude_folders_relative_to_wp_content && strncmp($folder, 'wp-content/', 11) === 0) {
+                $rest = substr($folder, 11);
+                if ($rest !== '') {
+                    $patterns[] = '/' . $rest . '/*';
+                }
+                continue;
+            }
+            $patterns[] = '/' . $folder . '/*';
         }
 
         return new FileExporter(array_filter(array_merge($patterns, $extra_patterns)), $top_level_excludes, $exclude_top_level_files, $exact_excludes);
@@ -153,7 +201,30 @@ class ExportManager
         // themes, and any plugin NOT on that list (custom/commercial/unarchived
         // version) to be scanned and included as real files exactly as today.
         if ($prefix === 'files/wp-content/') {
-            $extra_patterns = empty($job->plugins_from_repo) ? [] : $this->pluginExcludePatterns($job->plugins_from_repo);
+            // '/cache/*' — anchored to THIS walk's own base (WP_CONTENT_DIR),
+            // not '*/wp-content/cache/*' the way FileExporter::DEFAULT_EXCLUDES
+            // used to carry this same built-in default. That form was
+            // completely dead here: this pass's relative paths are already
+            // inside wp-content, so they can never contain the literal
+            // substring "wp-content/" for the pattern to match against (see
+            // makeFileExporter()'s own docblock for the identical bug already
+            // fixed there for the user-facing Exclude Folders picker — this is
+            // the same class of bug in the plugin's own hardcoded default,
+            // previously missed since it lives in a different file). The
+            // 'files/core/' pass never reaches wp-content content at all (it's
+            // excluded at the top level below), so this is the ONLY place
+            // wp-content/cache can actually be excluded from a Full Backup —
+            // worth doing unconditionally, not just when the user's own
+            // Exclude Folders picker happens to have it checked, since a
+            // populated cache directory (WP Rocket/LiteSpeed/W3TC/etc.) can be
+            // hundreds of thousands of constantly-churning files that both
+            // inflate a backup with pure regenerable junk and, on a chunked
+            // scan spanning many ticks, are exactly the kind of mid-scan
+            // directory churn that confuses the scan's own resume cursor.
+            $extra_patterns = ['/cache/*'];
+            if (!empty($job->plugins_from_repo)) {
+                $extra_patterns = array_merge($extra_patterns, $this->pluginExcludePatterns($job->plugins_from_repo));
+            }
             // Chunked scan calls this once PER TICK (potentially hundreds of
             // times on a large site) — passing $image_size_excludes_file (a
             // path computed ONCE by tickFilesScanChunked()'s bootstrap block)
@@ -172,10 +243,15 @@ class ExportManager
             } else {
                 $exact_excludes = $this->resolveGeneratedSizeExcludeSet();
             }
-            if (empty($extra_patterns) && empty($exact_excludes)) {
-                return $default;
-            }
-            return $this->makeFileExporter($job, $extra_patterns, [], false, $exact_excludes);
+            // Never falls back to $default here (unlike every other branch in
+            // this method) — $default was built generically by makeFileExporter($job)
+            // with no base context, so any wp-content-prefixed exclude-folder
+            // value in it would be anchored wrong for this specific walk (see
+            // makeFileExporter()'s own docblock on $exclude_folders_relative_to_wp_content).
+            // This walk is always rooted at WP_CONTENT_DIR itself, so it always
+            // needs its own exporter built with that flag on, even when there
+            // are no extra plugin-repo/image-size exclusions to add.
+            return $this->makeFileExporter($job, $extra_patterns, [], false, $exact_excludes, true);
         }
 
         // Media Files mode (media_backup) — its scan is rooted directly at the
@@ -315,7 +391,7 @@ class ExportManager
                 // Never fires in 'latest' mode — there's no specific version
                 // being pinned there to go missing.
                 $warnings[] = sprintf(
-                    'Plugin "%s" version %s is no longer archived on WordPress.org — its files were included in this backup instead of being fetched during restore.',
+                    'Plugin "%s" version %s is not or no longer available on WordPress.org — its files were included in this backup instead of being fetched during restore.',
                     $info['name'],
                     $installed_version
                 );
@@ -551,10 +627,20 @@ class ExportManager
             if ($job->database_only) {
                 $content_size = 0;
             } else {
-                $extra_excludes = [];
+                // '/wp-content/cache/*' — this walk is rooted at ABSPATH (unlike
+                // the real archiving pass's own wp-content-rooted exporter,
+                // where the equivalent built-in default is '/cache/*' — see
+                // resolveScanFileExporter()'s own comment on why these two
+                // forms can't be the same string), and previously came from
+                // FileExporter::DEFAULT_EXCLUDES' own '*/wp-content/cache/*'
+                // entry — removed from there since it was dead code for the
+                // OTHER (wp-content-rooted) pass that entry was actually meant
+                // to protect. Added explicitly here so this size PREVIEW keeps
+                // agreeing with what the real archive actually excludes.
+                $extra_excludes = ['/wp-content/cache/*'];
                 if (!$job->include_plugin_files) {
                     $availability         = $this->resolvePluginRepoAvailability();
-                    $extra_excludes       = $this->pluginExcludePatterns($availability['fetchable']);
+                    $extra_excludes       = array_merge($extra_excludes, $this->pluginExcludePatterns($availability['fetchable']));
                     $plugin_repo_warnings = $availability['warnings'];
                 }
                 $exact_excludes = $job->include_image_sizes ? [] : $this->resolveGeneratedSizeExcludeSet('wp-content/');
@@ -698,26 +784,31 @@ class ExportManager
 
     public function init(ExportJob $job): string
     {
-        // Plugin/Theme/Core Backup have no Chunked Build control of their own —
-        // the Export Wizard's checkbox is Full-Backup-only (templates/export/
-        // wizard.php's .deployguard-full-file-row, export-wizard.js's
-        // gatherJob() only sets it in the isFullBackup() branch), and Safe
-        // Update's own bulk backup (assets/js/safe-update.js, potentially a
-        // dozen-plus whole plugin/theme directory trees bundled into ONE job)
-        // has no UI at all — yet both run through the exact same unchunked,
-        // single-call tickFilesScan()/tickFilesZipExec() shape Chunked Build
-        // exists to fix for Full Backup. Confirmed root cause of a real report:
-        // a 17-plugin Safe Update backup's single unchunked file-listing walk
-        // or single unchunked `zip` exec() call exceeded either PHP's
-        // max_execution_time or the host's own reverse-proxy/FPM read timeout,
-        // returning an HTML error page that broke the AJAX JSON response.
-        // Forced on unconditionally here rather than exposed as a setting —
-        // both chunked code paths already complete in a single tick when the
-        // work fits within one budget, so a small single-plugin backup costs
-        // the same number of ticks it always has; there is no downside to
-        // always chunking these three modes. full_backup is deliberately NOT
-        // touched — it keeps its explicit, user-controlled opt-in checkbox.
-        if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
+        // Plugin/Theme/Core/Media Backup never had a Chunked Build control of
+        // their own — the Export Wizard's checkbox used to be Full-Backup-only
+        // (templates/export/wizard.php's .deployguard-full-file-row,
+        // export-wizard.js's gatherJob() only set it in the isFullBackup()
+        // branch) — and Safe Update's own bulk backup (assets/js/safe-update.js,
+        // potentially a dozen-plus whole plugin/theme directory trees bundled
+        // into ONE job) has no UI at all — yet all of these ran through the
+        // exact same unchunked, single-call tickFilesScan()/tickFilesZipExec()
+        // shape Chunked Build exists to fix. Confirmed root cause of two real
+        // reports: a 17-plugin Safe Update backup, and (separately) a large
+        // Full Backup's single unchunked `zip` exec() call — both exceeded
+        // either PHP's max_execution_time or the host's own reverse-proxy/FPM
+        // read timeout, either breaking the AJAX JSON response outright or
+        // (the Full Backup case) leaving the client with nothing left to poll
+        // and no way to tell the job hadn't just vanished. Forced on
+        // unconditionally here rather than exposed as a setting for any of
+        // these modes — the chunked code paths already complete in a single
+        // tick when the work fits within one budget, so a small job costs the
+        // same number of ticks it always has; there is no downside to always
+        // chunking. Full Backup's own former checkbox is gone for the same
+        // reason: once the file-archiving phase (see advanceZipExecBatch())
+        // is unconditionally batched regardless of this flag, the only thing
+        // left for the checkbox to control was the scan phase below, which
+        // has the identical "no downside to always chunking" argument.
+        if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup || $job->full_backup) {
             $job->chunked_build = true;
         }
 
@@ -939,7 +1030,7 @@ class ExportManager
         switch ($tick) {
             case 'files_scan':     return $this->tickFilesScan($state, $data, $job, $job_id);
             case 'files_batch':    return $this->tickFilesBatch($state, $data, $job, $job_id);
-            case 'files_zip_exec': return $this->tickFilesZipExec($state, $data, $job, $job_id);
+            case 'files_zip_exec': return $this->tickFilesZipExec($state, $data, $job_id);
             case 'manifest':       return $this->tickManifest($state, $data, $job, $job_id);
             case 'done':           return $this->tickDone($state, $data, $job, $job_id);
         }
@@ -959,7 +1050,7 @@ class ExportManager
                 return $this->tickFilesBatch($state, $data, $job, $job_id);
 
             case 'files_zip_exec':
-                return $this->tickFilesZipExec($state, $data, $job, $job_id);
+                return $this->tickFilesZipExec($state, $data, $job_id);
 
             case 'manifest':
                 return $this->tickManifest($state, $data, $job, $job_id);
@@ -974,13 +1065,22 @@ class ExportManager
     /**
      * Settings screen's "Verbose Logging" checkbox (deployguard_export option) —
      * off by default, so a Full Backup's progress log shows one summary line for
-     * the whole database phase instead of one line per table. Only consulted by
-     * tickFullSqlTable(); other tick methods (files/media) already only emit
-     * batch-level summaries, never per-item messages, so there's nothing else
-     * currently noisy enough to need the same toggle.
+     * the whole database phase instead of one line per table.
+     *
+     * $data['verbose_override'], when present, is the Progress panel's own
+     * "Show detailed log" checkbox (SettingsAdmin::ajaxToggleVerbose()) — a
+     * TEMPORARY, per-job setting stored only in this job's own ExportState row
+     * (naturally gone once the job finishes/expires), never written back to
+     * the persisted deployguard_export option. Checking it during one export
+     * must not silently flip the Settings screen's own checkbox for every
+     * future export. Callers with no job context yet (the pre-build size-
+     * estimate scan()) simply omit $data and get the persisted default.
      */
-    private function verboseExportLogging(): bool
+    private function verboseExportLogging(array $data = []): bool
     {
+        if (array_key_exists('verbose_override', $data)) {
+            return (bool) $data['verbose_override'];
+        }
         return !empty(get_option('deployguard_export', [])['verbose']);
     }
 
@@ -1011,24 +1111,45 @@ class ExportManager
         }
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements across many ticks; WP_Filesystem's put_contents() has no append mode and would require re-reading+rewriting the whole growing .sql file every tick.
-        $sql_file = $tmp_dir . '/' . $table . '.sql';
-        $handle   = fopen($sql_file, 'a');
+        $sql_file  = $tmp_dir . '/' . $table . '.sql';
+        $sql_bytes = $data['sql_bytes'] ?? [];
+
+        // Idempotency guard: exportTableChunk() fwrite()s each row BEFORE this
+        // method persists the resulting table_offset below — a retried tick
+        // from the same $table_offset (a client retry, or a future crash-resume)
+        // would otherwise re-write rows already on disk, duplicating them in the
+        // restored database. Truncate back to the last ACKNOWLEDGED byte
+        // position (recorded alongside table_offset, never ahead of it) before
+        // writing anything new.
+        $recorded_bytes = (int) ($sql_bytes[$table] ?? 0);
+        clearstatcache(true, $sql_file);
+        if (file_exists($sql_file) && filesize($sql_file) > $recorded_bytes) {
+            $trunc_handle = fopen($sql_file, 'r+');
+            if ($trunc_handle) {
+                ftruncate($trunc_handle, $recorded_bytes);
+                fclose($trunc_handle);
+            }
+        }
+
+        $handle = fopen($sql_file, 'a');
 
         if (!$handle) {
             return ['error' => 'Cannot open temp file for table: ' . $table, 'done' => false];
         }
 
-        $result = $this->exporter->exportTableChunk($handle, $table, $table_offset);
+        $result = $this->exporter->exportTableChunk($handle, $table, $table_offset, ServerLimits::tickBudget(SqlExporter::CHUNK_MAX_SECONDS));
         fclose($handle);
         // phpcs:enable
 
-        $progress = (int) (($table_index / max($total_tables, 1)) * 60);
+        $sql_bytes[$table] = $result['bytes'];
+        $progress          = (int) (($table_index / max($total_tables, 1)) * 60);
 
         if ($result['done']) {
             $is_last_table = ($table_index + 1 >= $total_tables);
             $state->update([
                 'table_index'  => $table_index + 1,
                 'table_offset' => 0,
+                'sql_bytes'    => $sql_bytes,
                 'progress'     => $progress,
                 // Stay on sql_table tick — next call will process the next table.
                 // Same database_only gate as the entry-point branch above (this is
@@ -1040,6 +1161,7 @@ class ExportManager
         } else {
             $state->update([
                 'table_offset' => $result['new_offset'],
+                'sql_bytes'    => $sql_bytes,
                 'progress'     => $progress,
             ]);
         }
@@ -1056,7 +1178,7 @@ class ExportManager
             // off — see verboseExportLogging()); continuation chunks stay silent
             // either way. The one-line "Exported N database tables" summary above
             // (when $table_index >= $total_tables) covers the non-verbose case.
-            'message'     => ($this->verboseExportLogging() && $table_offset === 0)
+            'message'     => ($this->verboseExportLogging($data) && $table_offset === 0)
                 ? "Exporting table {$table} (" . ($table_index + 1) . "/{$total_tables})"
                 : '',
         ];
@@ -1154,9 +1276,9 @@ class ExportManager
      * unchunked path's single JSON array — accumulating results across many
      * ticks via a growing JSON array would mean re-encoding the whole thing on
      * every tick. Named with a distinct .txt extension (vs the unchunked
-     * path's .json) so FileExporter::addBatch()/ExportManager::runSystemZipExec()
-     * can tell which format a given list_file is in and never misread one as
-     * the other.
+     * path's .json) so FileExporter::addBatch()/ExportManager::
+     * runSystemZipExecBatch() can tell which format a given list_file is in
+     * and never misread one as the other.
      */
     private function tickFilesScanChunked(ExportState $state, array $data, ExportJob $job, string $job_id, string $tmp_dir): array
     {
@@ -1225,21 +1347,64 @@ class ExportManager
 
         $list_file = $tmp_dir . '/' . sanitize_key($entry_prefix) . '_chunked_list.txt';
         $list      = new FileList($list_file);
+        $dir_found = 0;
         if ($cursor === null) {
-            $list->reset(); // first tick touching this dir — start its list fresh
+            // Checked — a failure here (the tmp dir vanished, a permissions
+            // problem) previously passed unnoticed, and every scanChunk()
+            // call for this whole directory would then silently write to
+            // (or rather fail to write to) a list file that never got reset,
+            // mixing in stale entries from an earlier failed attempt at best.
+            if (!$list->reset()) {
+                return ['error' => 'Could not create the file list (' . $list_file . ') — the disk may be full or the temp directory unwritable.', 'done' => true];
+            }
+        } else {
+            $dir_found = (int) ($data['chunked_scan_dir_found'] ?? 0);
+            // Idempotency guard: scanChunk() commits found entries to $list
+            // via appendMany() BEFORE this method persists the resulting
+            // chunked_scan_cursor below — a retried tick from the same
+            // cursor (a client retry, or a future crash-resume) would
+            // otherwise duplicate those entries. Truncate the list back to
+            // the last ACKNOWLEDGED byte position first.
+            $recorded_bytes = (int) ($data['chunked_scan_list_bytes'] ?? 0);
+            clearstatcache(true, $list_file);
+            if (file_exists($list_file) && filesize($list_file) > $recorded_bytes) {
+                $list->truncateTo($recorded_bytes);
+            }
         }
 
-        $result = $scan_fe->scanChunk($entry_dir, $list, $cursor);
+        $result = $scan_fe->scanChunk($entry_dir, $list, $cursor, ServerLimits::tickBudget(FileExporter::LIST_MAX_SECONDS));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => true];
         }
 
         if (!$result['done']) {
-            $state->update(['chunked_scan_cursor' => $result['cursor']]);
+            // A running total (this directory's own count-so-far, via
+            // scanChunk()'s own 'added' — never $list->count(), which would
+            // mean re-reading the whole list file from scratch every single
+            // tick purely to build this) rather than $list->count() itself.
+            // Deliberately a SEPARATE 'scanned' field, not folded into
+            // 'message' (which would print a new, permanent log-panel line
+            // on every single tick — potentially thousands of them across a
+            // large scan, reproducing the unrelated quadratic-log-growth
+            // issue this codebase already avoids elsewhere for exactly this
+            // tick type). 'message' stays '' as before; only the client-side
+            // stall watchdog's fingerprint needs to see this value change.
+            $dir_found += (int) ($result['added'] ?? 0);
+            clearstatcache(true, $list_file);
+            $state->update([
+                'chunked_scan_cursor'     => $result['cursor'],
+                'chunked_scan_dir_found'  => $dir_found,
+                // High-water mark for the idempotency guard above — recorded
+                // AFTER scanChunk()'s own appendMany() already committed, so
+                // it always reflects bytes actually acknowledged as belonging
+                // to this cursor position.
+                'chunked_scan_list_bytes' => file_exists($list_file) ? filesize($list_file) : 0,
+            ]);
+            $total_so_far = (int) $data['chunked_scan_total'] + $dir_found;
             // Total file count isn't known until scanning finishes, so this phase
             // can't interpolate progress the way the byte-budgeted zip phase does
-            // (see tickFilesZipExecChunked()) — hold at a flat value between the
+            // (see advanceZipExecBatch()) — hold at a flat value between the
             // 60% the SQL phase left off at and the 62% the unchunked scan jumps
             // straight to, rather than a misleading fake ramp.
             return [
@@ -1248,6 +1413,9 @@ class ExportManager
                 'progress'  => 60,
                 'next_tick' => 'files_scan',
                 'message'   => '',
+                // See the comment above — read only by the client's stall
+                // watchdog (progressFingerprint()), never displayed.
+                'scanned'   => $total_so_far,
             ];
         }
 
@@ -1265,10 +1433,12 @@ class ExportManager
 
         if ($next_idx < count($dirs)) {
             $state->update([
-                'chunked_scan_idx'    => $next_idx,
-                'chunked_scan_cursor' => null,
-                'chunked_scan_map'    => $scan_map,
-                'chunked_scan_total'  => $total,
+                'chunked_scan_idx'        => $next_idx,
+                'chunked_scan_cursor'     => null,
+                'chunked_scan_map'        => $scan_map,
+                'chunked_scan_total'      => $total,
+                'chunked_scan_dir_found'  => 0,
+                'chunked_scan_list_bytes' => 0,
             ]);
             return [
                 'tick'      => 'files_scan',
@@ -1276,6 +1446,9 @@ class ExportManager
                 'progress'  => 60,
                 'next_tick' => 'files_scan',
                 'message'   => '',
+                // Consistent shape with the resume-tick response above — see
+                // its own comment on why this field exists.
+                'scanned'   => $total,
             ];
         }
 
@@ -1346,7 +1519,8 @@ class ExportManager
             $entry['dir'],
             $entry['prefix'],
             $files_offset,
-            $archive
+            $archive,
+            $entry['total'] ?? null
         );
 
         $archive->close();
@@ -1614,7 +1788,10 @@ class ExportManager
         }
 
         // 'content' stage — one-shot, not chunked across ticks (term counts here are small
-        // relative to posts/postmeta; exportTermTaxonomy() already gets the same treatment).
+        // relative to posts/postmeta). Unlike this stage, tickSqlTermTaxonomy() and
+        // tickSqlTermRelationships() below DO chunk across ticks — they previously
+        // didn't (hardcoded 'done' => true after one CHUNK_SIZE page), which silently
+        // truncated any site with more than 2,000 term_taxonomy/term_relationships rows.
         $existing_ids = $data['term_ids_to_export'] ?? [];
         $discovered   = $this->exporter->exportContentTermTaxonomyIds($data['post_ids'] ?? []);
         $new_ids      = array_values(array_diff($discovered['term_ids'], $existing_ids));
@@ -1644,36 +1821,57 @@ class ExportManager
 
     private function tickSqlTermTaxonomy(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
     {
-        $result = $this->exporter->exportTermTaxonomy($data['term_ids_to_export'] ?? [], 0, $tmp_dir . '/term_taxonomy.sql');
+        $offset        = (int) ($data['offset'] ?? 0);
+        $term_ids      = $data['term_ids_to_export'] ?? [];
+        $all_tt_ids    = $data['term_taxonomy_ids'] ?? [];
+
+        $result = $this->exporter->exportTermTaxonomy($term_ids, $offset, $tmp_dir . '/term_taxonomy.sql');
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
         }
 
-        $state->update(['next_tick' => 'sql_term_relationships', 'offset' => 0,
-                        'term_taxonomy_ids' => $result['term_taxonomy_ids'], 'progress' => 50]);
+        // Accumulated across pages (not overwritten each tick) — tickSqlTermRelationships()
+        // consumes the FULL set once this tick reports done, not just the last page's worth.
+        $all_tt_ids = array_unique(array_merge($all_tt_ids, $result['term_taxonomy_ids']));
+        $done       = $result['done'];
 
+        $state->update([
+            'next_tick'          => $done ? 'sql_term_relationships' : 'sql_term_taxonomy',
+            'offset'             => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'term_taxonomy_ids'  => $all_tt_ids,
+            'progress'           => $done ? 50 : 45,
+        ]);
+
+        $current = $state->get();
         return ['tick' => 'sql_term_taxonomy', 'rows' => $result['row_count'], 'done' => false,
-                'progress' => 50, 'next_tick' => 'sql_term_relationships',
+                'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
                 'message' => $result['row_count'] > 0 ? 'Exporting term taxonomy…' : ''];
     }
 
     private function tickSqlTermRelationships(ExportState $state, array $data, ExportJob $job, string $tmp_dir): array
     {
+        $offset  = (int) ($data['offset'] ?? 0);
         $all_ids = $data['post_ids'] ?? [];
 
         // Pass all exported post IDs so that Polylang language/translation assignments,
         // categories, tags, and nav_menu membership are all included in the export.
-        $result = $this->exporter->exportTermRelationships($all_ids, $data['term_taxonomy_ids'] ?? [], 0, $tmp_dir . '/term_relationships.sql');
+        $result = $this->exporter->exportTermRelationships($all_ids, $data['term_taxonomy_ids'] ?? [], $offset, $tmp_dir . '/term_relationships.sql');
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
         }
 
-        $state->update(['next_tick' => 'sql_termmeta', 'offset' => 0, 'progress' => 60]);
+        $done = $result['done'];
+        $state->update([
+            'next_tick' => $done ? 'sql_termmeta' : 'sql_term_relationships',
+            'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'progress'  => $done ? 60 : 55,
+        ]);
 
+        $current = $state->get();
         return ['tick' => 'sql_term_relationships', 'rows' => $result['row_count'], 'done' => false,
-                'progress' => 60, 'next_tick' => 'sql_termmeta',
+                'progress' => $current['progress'], 'next_tick' => $current['next_tick'],
                 'message' => $result['row_count'] > 0 ? 'Exporting term relationships…' : ''];
     }
 
@@ -2054,7 +2252,8 @@ class ExportManager
             $entry['dir'],
             $entry['prefix'],
             $files_offset,
-            $archive
+            $archive,
+            $entry['total'] ?? null
         );
 
         $archive->close();
@@ -2082,7 +2281,7 @@ class ExportManager
                 // message above (fired once, when this phase starts) is unconditional;
                 // this one now matches the same verbose-gated pattern already used for
                 // media/SQL-table batches.
-                'message' => $this->verboseExportLogging() ? 'Archiving theme/plugin files…' : ''];
+                'message' => $this->verboseExportLogging($data) ? 'Archiving theme/plugin files…' : ''];
     }
 
     // =========================================================================
@@ -2219,7 +2418,8 @@ class ExportManager
             $uploads_dir,
             'files/wp-content/uploads/',
             $offset,
-            $archive
+            $archive,
+            $data['media_scan_map'][0]['total'] ?? null
         );
 
         $archive->close();
@@ -2238,7 +2438,7 @@ class ExportManager
                 // regardless of the Verbose Logging setting); now matches the same
                 // verbose-gated pattern already used for SQL-table batches and the
                 // equivalent import-side media/plugin/theme extraction ticks.
-                'message' => $this->verboseExportLogging()
+                'message' => $this->verboseExportLogging($data)
                     ? "Archiving media files ({$result['new_offset']}/{$result['total']})…"
                     : ''];
     }
@@ -2674,12 +2874,16 @@ class ExportManager
         $scan_map = $data['selective_zip_exec_map'] ?? [];
         $zip_path = $this->tempZipPath($job_id);
 
-        $result = $this->runSystemZipExec($scan_map, $zip_path, $job_id);
-        if (!$result['success']) {
-            return ['error' => $result['error'], 'done' => true];
-        }
+        // Every entry in pt_scan_map/media_scan_map (merged into this map by
+        // tickManifest()) already carries its own scan-phase 'total', so the
+        // progress denominator needs no dedicated state key — same file-count
+        // convention advanceZipExecBatch() already uses elsewhere, not bytes.
+        $files_total = array_sum(array_map(static fn(array $e): int => (int) ($e['total'] ?? 0), $scan_map));
 
-        $state->update(['next_tick' => 'done', 'progress' => 97]);
+        $r = $this->advanceZipExecBatch($state, $data, $scan_map, $zip_path, $job_id, 'selective_zip_exec', $files_total);
+        if ($r['outcome'] !== 'finished') {
+            return $r['response'];
+        }
 
         $messages = array_map(
             fn(array $entry): string => 'Archived: ' . trim($entry['prefix'], '/'),
@@ -2691,7 +2895,7 @@ class ExportManager
             'done'      => false,
             'progress'  => 97,
             'next_tick' => 'done',
-            'messages'  => $messages,
+            'messages'  => array_merge($messages, $r['notes']),
         ];
     }
 
@@ -2998,34 +3202,18 @@ class ExportManager
 
     private function canUseSystemZip(): bool
     {
-        if (!function_exists('exec')) return false;
-        $disabled = array_map('trim', explode(',', ini_get('disable_functions') ?: ''));
-        if (in_array('exec', $disabled, true)) return false;
-        exec('which zip 2>/dev/null', $out, $code);
-        return $code === 0 && !empty($out[0]);
+        return Fs::systemBinaryAvailable('zip');
     }
 
-    private function tickFilesZipExec(ExportState $state, array $data, ExportJob $job, string $job_id): array
+    private function tickFilesZipExec(ExportState $state, array $data, string $job_id): array
     {
         $scan_map = $data['scan_map'] ?? [];
         $zip_path = $this->tempZipPath($job_id);
 
-        if ($job->chunked_build) {
-            // The chunked scan phase (tickFilesScanChunked()) always writes its
-            // scan_map's list_file entries in FileList (.txt) format, never the
-            // unchunked JSON scan()'s format — runSystemZipExec() only knows how
-            // to read the latter, so this MUST route to the batched reader
-            // whenever chunked_build is on, regardless of whether the .txt list
-            // happens to be small enough to archive in one exec() call.
-            return $this->tickFilesZipExecChunked($state, $data, $scan_map, $zip_path, $job_id);
+        $r = $this->advanceZipExecBatch($state, $data, $scan_map, $zip_path, $job_id, 'files_zip_exec', (int) ($data['files_total'] ?? 0));
+        if ($r['outcome'] !== 'finished') {
+            return $r['response'];
         }
-
-        $result = $this->runSystemZipExec($scan_map, $zip_path, $job_id);
-        if (!$result['success']) {
-            return ['error' => $result['error'], 'done' => true];
-        }
-
-        $state->update(['next_tick' => 'done', 'progress' => 97]);
 
         // For plugin/theme backups, emit one log line per backed-up directory.
         $first_prefix = $scan_map[0]['prefix'] ?? '';
@@ -3040,7 +3228,7 @@ class ExportManager
                 'done'     => false,
                 'progress' => 97,
                 'next_tick'=> 'done',
-                'messages' => $messages,
+                'messages' => array_merge($messages, $r['notes']),
             ];
         }
 
@@ -3049,23 +3237,36 @@ class ExportManager
             'done'     => false,
             'progress' => 97,
             'next_tick'=> 'done',
-            'message'  => 'Files archived',
+            'messages' => array_merge(['Files archived'], $r['notes']),
         ];
     }
 
     /**
-     * Chunked Build's resumable variant of tickFilesZipExec() — stays on the
-     * 'files_zip_exec' tick across as many calls as runSystemZipExecBatch()
-     * needs, persisting its (map_idx, offset, bytes_per_batch, batches_run)
-     * cursor between them, instead of the unchunked path's single exec() call
-     * covering every file. Progress is interpolated by cumulative FILE count
-     * (files_total from the scan phase, zip_files_done accumulated here)
-     * across the 95→97 window — the same file-count-based convention
-     * tickFilesBatch() already uses for its own 62→88 window — rather than by
-     * bytes, since the adaptive byte budget only predicts a single batch's
-     * duration, not the archive's total size in advance.
+     * Shared batched/resumable zip-exec tick body for both system-zip call
+     * sites (files_zip_exec and selective_zip_exec) — every mode now
+     * archives via runSystemZipExecBatch() unconditionally (the single-call
+     * runSystemZipExec() this replaced is gone), so both callers need the
+     * exact same cursor-persist/accumulate/complete mechanics; only the
+     * mode-specific messages on completion differ, which is why this
+     * returns an outcome for the caller to finish rendering rather than a
+     * full tick response.
+     *
+     * Progress is interpolated by cumulative FILE count ($files_total from
+     * the caller, zip_files_done accumulated here) across the 95→97 window
+     * — the same file-count-based convention tickFilesBatch() already uses
+     * for its own 62→88 window — rather than by bytes, since the adaptive
+     * byte budget only predicts a single batch's duration, not the
+     * archive's total size in advance.
+     *
+     * Reuses the same zip_batch_cursor/zip_files_done/zip_files_vanished
+     * state keys for both tick names — safe because a job is exactly one
+     * mode for its whole life (tick()'s dispatch is a one-time switch on
+     * $job->full_backup/plugin_backup/etc.), so 'files_zip_exec' and
+     * 'selective_zip_exec' can never coexist in one job's state.
+     *
+     * @return array{outcome: 'error'|'continue'|'finished', response?: array, notes?: string[]}
      */
-    private function tickFilesZipExecChunked(ExportState $state, array $data, array $scan_map, string $zip_path, string $job_id): array
+    private function advanceZipExecBatch(ExportState $state, array $data, array $scan_map, string $zip_path, string $job_id, string $tick_name, int $files_total): array
     {
         $cursor = $data['zip_batch_cursor'] ?? [
             'map_idx'         => 0,
@@ -3073,75 +3274,101 @@ class ExportManager
             'bytes_per_batch' => self::ZIP_EXEC_INITIAL_BYTES_PER_BATCH,
             'batches_run'     => 0,
         ];
-        $files_total    = (int) ($data['files_total'] ?? 0);
-        $zip_files_done = (int) ($data['zip_files_done'] ?? 0);
+        $zip_files_done     = (int) ($data['zip_files_done'] ?? 0);
+        $zip_files_vanished = (int) ($data['zip_files_vanished'] ?? 0);
 
         $result = $this->runSystemZipExecBatch($scan_map, $zip_path, $job_id, $cursor);
 
         if (!$result['success']) {
-            return ['error' => $result['error'], 'done' => true];
+            return ['outcome' => 'error', 'response' => ['error' => $result['error'], 'done' => true]];
         }
 
-        $zip_files_done += (int) ($result['added'] ?? 0);
+        $zip_files_done     += (int) ($result['added'] ?? 0);
+        $zip_files_vanished += (int) ($result['vanished'] ?? 0);
+
+        // Files legitimately vanishing mid-scan on a live site is expected in
+        // small numbers (runSystemZipExecBatch()'s own docblock covers why this
+        // isn't fatal there) — but silently, that count was never tracked,
+        // logged, or surfaced anywhere, so a systemic problem (e.g. an entire
+        // large subtree becoming unreadable) looked identical to a normal,
+        // healthy build. Log every tick where it's non-zero so a real
+        // occurrence leaves a trace even before the build finishes.
+        if ($zip_files_vanished > 0 && (int) ($result['vanished'] ?? 0) > 0 && defined('WP_DEBUG') && WP_DEBUG) {
+            error_log('[DeployGuard] File-archiving phase: ' . $zip_files_vanished . ' file(s) vanished/unreadable so far (cumulative).');
+        }
 
         if (!$result['done']) {
             $progress = 95 + (int) round(($zip_files_done / max($files_total, 1)) * 2);
             $progress = max(95, min(97, $progress));
-            $state->update(['zip_batch_cursor' => $result['cursor'], 'zip_files_done' => $zip_files_done]);
-            return [
-                'tick'      => 'files_zip_exec',
+            $state->update([
+                'zip_batch_cursor'    => $result['cursor'],
+                'zip_files_done'      => $zip_files_done,
+                'zip_files_vanished'  => $zip_files_vanished,
+            ]);
+            return ['outcome' => 'continue', 'response' => [
+                'tick'      => $tick_name,
                 'done'      => false,
                 'progress'  => $progress,
-                'next_tick' => 'files_zip_exec',
+                'next_tick' => $tick_name,
                 'message'   => '',
-            ];
+            ]];
+        }
+
+        // Completeness check now that the archive is finished — cross-checks
+        // the running "files successfully added" total against what actually
+        // landed in the archive on disk. This can only ever find file_count
+        // LOWER than expected (the archive also contains manifest/SQL/readme
+        // entries added by earlier phases, so an exact match is never
+        // expected — see PackageArchive::verify()'s own docblock), so a
+        // shortfall here means entries were lost somewhere between being
+        // counted as "added" and actually landing in the on-disk zip — e.g. a
+        // corrupted `zip -g` append — which is a real integrity problem the
+        // build previously had no way to detect at all.
+        $completeness_warning = null;
+        if (is_int($result['file_count'] ?? null) && $result['file_count'] < $zip_files_done) {
+            $shortfall = $zip_files_done - $result['file_count'];
+            $completeness_warning = 'Warning: the final archive has ' . $shortfall
+                . ' fewer file entries than were added during the build — the package may be incomplete. '
+                . 'Re-run the export and, if this recurs, contact your host about resource limits during file archiving.';
+            error_log('[DeployGuard] File-archiving completeness check failed: archive has ' . $result['file_count']
+                . ' entries, expected at least ' . $zip_files_done . ' (added during the file-archiving phase).');
+        }
+
+        $vanished_note = null;
+        if ($zip_files_vanished > 0) {
+            $vanished_note = $zip_files_vanished === 1
+                ? '1 file could not be included (it was removed or became unreadable during the backup).'
+                : $zip_files_vanished . ' files could not be included (they were removed or became unreadable during the backup).';
         }
 
         $state->update([
-            'next_tick'        => 'done',
-            'progress'         => 97,
-            'zip_batch_cursor' => null,
-            'zip_files_done'   => null,
+            'next_tick'           => 'done',
+            'progress'            => 97,
+            'zip_batch_cursor'    => null,
+            'zip_files_done'      => null,
+            'zip_files_vanished'  => null,
         ]);
 
-        // For plugin/theme backups, emit one log line per backed-up directory —
-        // identical convention to the unchunked path above.
-        $first_prefix = $scan_map[0]['prefix'] ?? '';
-        if (strpos($first_prefix, 'plugins/') === 0 || strpos($first_prefix, 'themes/') === 0) {
-            $strip    = strpos($first_prefix, 'plugins/') === 0 ? 'plugins/' : 'themes/';
-            $label    = $strip === 'themes/' ? 'Backed up theme: ' : 'Backed up ';
-            $messages = array_map(function (array $entry) use ($strip, $label): string {
-                return $label . trim(str_replace($strip, '', $entry['prefix']), '/');
-            }, $scan_map);
-            return [
-                'tick'     => 'files_zip_exec',
-                'done'     => false,
-                'progress' => 97,
-                'next_tick'=> 'done',
-                'messages' => $messages,
-            ];
-        }
+        $notes = [];
+        if ($vanished_note !== null) { $notes[] = $vanished_note; }
+        if ($completeness_warning !== null) { $notes[] = $completeness_warning; }
 
-        return [
-            'tick'     => 'files_zip_exec',
-            'done'     => false,
-            'progress' => 97,
-            'next_tick'=> 'done',
-            'message'  => 'Files archived',
-        ];
+        return ['outcome' => 'finished', 'notes' => $notes];
     }
 
     /**
      * Creates (idempotently — safe to call repeatedly across many batch ticks,
      * only ever creates what's missing) the symlink-based staging area
-     * runSystemZipExec()/runSystemZipExecBatch() both zip from, plus a README
-     * explaining what it is. Extracted into one place specifically because of
-     * the symlink-safety history here (see this project's CLAUDE.md — a real
-     * 1.7.2 production incident where a recursive delete followed one of these
-     * symlinks into live source content): Chunked Build's exposure window for
-     * these symlinks sitting on disk is minutes rather than one request, so
-     * the README is defense-in-depth against some OTHER tool's non-symlink-
-     * aware recursive delete finding this directory first.
+     * runSystemZipExecBatch() zips from, plus a README explaining what it is.
+     * Extracted into one place specifically because of the symlink-safety
+     * history here (see this project's CLAUDE.md — a real 1.7.2 production
+     * incident where a recursive delete followed one of these symlinks into
+     * live source content): every system-zip job now archives in batches
+     * across many ticks (not just Full Backup with Chunked Build on), so
+     * this staging area's exposure window on disk is minutes rather than one
+     * request for every mode — the README is defense-in-depth against some
+     * OTHER tool's non-symlink-aware recursive delete finding this directory
+     * first.
      *
      * IMPORTANT: nothing that zips from this staging area may ever add `-r`
      * (recursive) to its zip command — each symlink here points at a real
@@ -3201,80 +3428,10 @@ class ExportManager
     }
 
     /**
-     * Archives a resolved scan_map (each entry: dir/prefix/list_file) into an
-     * existing zip via one system `zip` shell exec call, instead of looping
-     * PHP ZipArchive in small batches. Shared by the dedicated backup modes'
-     * files_zip_exec and selective mode's selective_zip_exec — both need the
-     * identical staging/symlink/exec mechanics, just triggered from different
-     * points in their respective tick sequences.
-     *
-     * This is the FAST, unchunked path (Chunked Build off) — one single exec()
-     * call covering every file, which is exactly the shape of the reverse-
-     * proxy-timeout risk Chunked Build's runSystemZipExecBatch() exists to
-     * avoid on a large site. Left entirely as-is when Chunked Build is off, so
-     * that path's behaviour is byte-for-byte unchanged from before this
-     * feature existed.
-     *
-     * @return array{success: bool, error?: string}
-     */
-    private function runSystemZipExec(array $scan_map, string $zip_path, string $job_id): array
-    {
-        $staging = $this->ensureZipStaging($scan_map, $job_id);
-
-        $list_lines = [];
-        foreach ($scan_map as $entry) {
-            $abs_dir = rtrim(str_replace('\\', '/', $entry['dir']), '/');
-            $prefix  = rtrim($entry['prefix'], '/');
-
-            $abs_files = json_decode(file_get_contents($entry['list_file']), true) ?: [];
-            foreach ($abs_files as $abs_file) {
-                $rel          = ltrim(str_replace($abs_dir, '', str_replace('\\', '/', $abs_file)), '/');
-                $list_lines[] = $prefix . '/' . $rel;
-            }
-        }
-
-        if (empty($list_lines)) {
-            // Nothing resolved to any actual files — e.g. every selected plugin's
-            // folder was empty, or was itself skipped by tickFilesScan()'s partial-
-            // resolution handling. Info-ZIP's `zip` exits non-zero ("nothing to
-            // do") when fed an empty file list via -@, which would otherwise be
-            // mistaken for a real failure; there's simply nothing to archive here,
-            // which isn't an error condition — the manifest still gets written.
-            return ['success' => true];
-        }
-
-        $filelist = $this->tmpDirForJob($job_id) . '/zip_filelist.txt';
-        file_put_contents($filelist, implode("\n", $list_lines));
-
-        $cmd = 'cd ' . escapeshellarg($staging)
-             . ' && zip -q ' . escapeshellarg($zip_path)
-             . ' -@ < ' . escapeshellarg($filelist) . ' 2>&1';
-        exec($cmd, $output, $exit_code);
-
-        if ($exit_code !== 0) {
-            return [
-                'success' => false,
-                'error'   => 'System zip failed (exit ' . $exit_code . '): ' . implode('; ', array_slice($output, 0, 3)),
-            ];
-        }
-
-        // Added alongside Chunked Build (previously missing from this path
-        // entirely) — a ZipArchive::open() failure means the central directory
-        // itself is unreadable, which is a hard error regardless of exec()'s own
-        // exit code: never ship that as a "successful" backup.
-        $verify = (new PackageArchive($zip_path))->verify();
-        if (!$verify['valid']) {
-            return ['success' => false, 'error' => 'Archive failed verification after zipping: ' . $verify['error']];
-        }
-
-        return ['success' => true];
-    }
-
-    /**
-     * Chunked, resumable variant of runSystemZipExec() — archives a resolved
-     * scan_map across multiple exec() calls (one per tick) instead of one
-     * single call covering every file, using `zip -g` (--grow) so each batch
-     * appends to the archive in roughly-O(1) additional work relative to
+     * Archives a resolved scan_map (each entry: dir/prefix/list_file) across
+     * multiple exec() calls (one per tick, resumable via a persisted cursor)
+     * instead of one single call covering every file, using `zip -g` (--grow)
+     * so each batch appends to the archive in roughly-O(1) additional work relative to
      * what's already in it, rather than the DEFAULT behaviour of `zip` adding
      * to an existing archive: writing a whole new archive to a temp file,
      * copying every already-added entry through, then renaming. Omitting -g
@@ -3295,7 +3452,7 @@ class ExportManager
      * corrupt backup, the worst possible outcome for this specific product.
      *
      * @param array $cursor {map_idx:int, offset:int, bytes_per_batch:int, batches_run:int}
-     * @return array{success: bool, done: bool, cursor?: ?array, added?: int, vanished?: int, error?: string}
+     * @return array{success: bool, done: bool, cursor?: ?array, added?: int, vanished?: int, file_count?: ?int, error?: string}
      */
     private function runSystemZipExecBatch(array $scan_map, string $zip_path, string $job_id, array $cursor): array
     {
@@ -3308,7 +3465,7 @@ class ExportManager
             return [
                 'success' => false,
                 'done'    => true,
-                'error'   => 'Chunked build exceeded its maximum batch count (' . self::ZIP_EXEC_MAX_BATCHES
+                'error'   => 'File archiving exceeded its maximum batch count (' . self::ZIP_EXEC_MAX_BATCHES
                     . ') — this site\'s file set is larger than this safety valve currently allows.',
             ];
         }
@@ -3322,25 +3479,50 @@ class ExportManager
         $entry       = $scan_map[$map_idx];
         $abs_dir     = rtrim(str_replace('\\', '/', $entry['dir']), '/');
         $prefix      = rtrim($entry['prefix'], '/');
-        $list        = new FileList($entry['list_file']);
-        $entry_total = $entry['total'] ?? $list->count();
+
+        // Every zip-exec call site now routes through this one method (the
+        // unbounded, single-call runSystemZipExec() this replaced is gone),
+        // so a scan_map entry's list_file can be either format: the chunked
+        // scan's streaming newline-delimited FileList ('.txt') or the
+        // unchunked scan's single JSON array ('.json') — mirrors
+        // FileExporter::addBatch()'s own identical extension-based branch
+        // for the exact same dual-format problem. json_decode() happens once
+        // per TICK here (not once per $peek_size sub-slice below), matching
+        // addBatch()'s $known_total cost profile — re-decoding per slice
+        // would reproduce the O(n^2) trap that parameter exists to avoid.
+        $is_txt  = substr($entry['list_file'], -4) === '.txt';
+        $list    = $is_txt ? new FileList($entry['list_file']) : null;
+        $json    = $is_txt ? null : (json_decode((string) @file_get_contents($entry['list_file']), true) ?: []);
+        $sliceAt = static function (int $off, int $lim) use ($is_txt, $list, $json): array {
+            return $is_txt ? $list->slice($off, $lim) : array_slice($json, $off, $lim);
+        };
+        $entry_total = $entry['total'] ?? ($is_txt ? $list->count() : count($json));
 
         // Fill this batch up to the byte budget (or the file-count cap, or the
         // end of this entry's list), stat-ing candidates as we go — filesize()
         // is effectively free here (the same PHP single-entry stat cache
         // reasoning already established for the walk itself: is_file()/
         // filesize() right after each other on the same path are cache hits).
-        $lines        = [];
-        $bytes_so_far = 0;
-        $consumed     = 0;
-        $vanished     = 0;
-        $peek_size    = 2000; // read candidates in modest sub-slices, not the whole remaining list
+        $lines           = [];
+        $bytes_so_far    = 0;
+        $consumed        = 0;
+        $vanished        = 0;
+        $list_exhausted  = false;
+        $peek_size       = 2000; // read candidates in modest sub-slices, not the whole remaining list
 
         while (($offset + $consumed) < $entry_total && count($lines) < self::ZIP_EXEC_MAX_FILES_PER_BATCH) {
             $take       = min($peek_size, self::ZIP_EXEC_MAX_FILES_PER_BATCH - count($lines));
-            $candidates = $list->slice($offset + $consumed, $take);
+            $candidates = $sliceAt($offset + $consumed, $take);
             if (empty($candidates)) {
-                break; // list shorter than $entry_total claims — treat as exhausted, not fatal
+                // List shorter than $entry_total claims (e.g. tickMediaScan()'s
+                // array_unique(array_merge(...)) de-duplicating below the total
+                // it computed before dedup) — treat as exhausted, not fatal.
+                // Folded into $entry_done below so this entry actually advances
+                // instead of returning the same unchanged cursor on every
+                // subsequent tick until ZIP_EXEC_MAX_BATCHES' safety valve
+                // eventually kills the build with a confusing error.
+                $list_exhausted = true;
+                break;
             }
             foreach ($candidates as $abs_file) {
                 $consumed++;
@@ -3368,7 +3550,7 @@ class ExportManager
         }
 
         $new_offset = $offset + $consumed;
-        $entry_done = $new_offset >= $entry_total;
+        $entry_done = $new_offset >= $entry_total || $list_exhausted;
 
         if (empty($lines)) {
             // Nothing to add this round — either every remaining candidate in
@@ -3377,12 +3559,37 @@ class ExportManager
             $next_idx = $entry_done ? $map_idx + 1 : $map_idx;
             $next_off = $entry_done ? 0 : $new_offset;
             $done     = $entry_done && $next_idx >= count($scan_map);
+
+            // This can be the terminal batch of the whole file phase (e.g. the
+            // last scan_map entry's remaining candidates all vanished) — verify
+            // here too, same as the exec()'d branch below, so a build can never
+            // reach 'done' without the archive's central directory ever having
+            // been opened and checked at least once.
+            if ($done) {
+                $verify = (new PackageArchive($zip_path))->verify();
+                if (!$verify['valid']) {
+                    return ['success' => false, 'done' => true, 'error' => 'Archive failed verification after the final batch: ' . $verify['error']];
+                }
+            }
+
+            // batches_run is incremented here too (not just on the exec()'d path
+            // below), as a second line of defense — the real fix for a list
+            // shorter than $entry_total claims is $list_exhausted folding into
+            // $entry_done above, which now advances map_idx/offset on the very
+            // next return instead of repeating this same cursor. Keeping the
+            // counter incrementing here too still matters for a DIFFERENT
+            // degenerate case: every remaining candidate in a very large
+            // entry vanishing (all $vanished, none added) tick after tick,
+            // which advances $offset/$consumed correctly but could otherwise
+            // run for a very long time before naturally exhausting the list —
+            // ZIP_EXEC_MAX_BATCHES still bounds that.
             return [
-                'success'  => true,
-                'done'     => $done,
-                'cursor'   => $done ? null : ['map_idx' => $next_idx, 'offset' => $next_off, 'bytes_per_batch' => $budget, 'batches_run' => $batches_run],
-                'added'    => 0,
-                'vanished' => $vanished,
+                'success'    => true,
+                'done'       => $done,
+                'cursor'     => $done ? null : ['map_idx' => $next_idx, 'offset' => $next_off, 'bytes_per_batch' => $budget, 'batches_run' => $batches_run + 1],
+                'added'      => 0,
+                'vanished'   => $vanished,
+                'file_count' => $done ? $verify['file_count'] : null,
             ];
         }
 
@@ -3424,11 +3631,17 @@ class ExportManager
         }
 
         return [
-            'success'  => true,
-            'done'     => $done,
-            'cursor'   => $done ? null : ['map_idx' => $next_idx, 'offset' => $next_off, 'bytes_per_batch' => $next_budget, 'batches_run' => $batches_run + 1],
-            'added'    => count($lines),
-            'vanished' => $vanished,
+            'success'    => true,
+            'done'       => $done,
+            'cursor'     => $done ? null : ['map_idx' => $next_idx, 'offset' => $next_off, 'bytes_per_batch' => $next_budget, 'batches_run' => $batches_run + 1],
+            'added'      => count($lines),
+            'vanished'   => $vanished,
+            // Only present on the final batch (the one that just ran verify()
+            // above) — lets the caller cross-check its own running zip_files_done
+            // total against what actually landed in the archive on disk, since a
+            // batched `zip -g` writer is different code from the rest of a
+            // build's writes and previously had no completeness check at all.
+            'file_count' => $done ? $verify['file_count'] : null,
         ];
     }
 
@@ -3444,7 +3657,9 @@ class ExportManager
      */
     public function createSyncBackup(ExportJob $job): bool
     {
-        @set_time_limit(300);
+        if (!ServerLimits::raiseTimeLimit(300)) {
+            error_log('[DEPLOYGUARD] createSyncBackup: host refused to raise max_execution_time; proceeding with the existing limit');
+        }
 
         try {
             $dirs = $this->getBackupDirs($job);
@@ -3476,10 +3691,10 @@ class ExportManager
             $i  = 0;
             foreach ($dirs as $abs_dir => $zip_prefix) {
                 $list_file = $tmp_dir . '/list_' . $i++ . '.json';
-                $fe->scan($abs_dir, $list_file);
+                $dir_total = $fe->scan($abs_dir, $list_file);
                 $offset = 0;
                 do {
-                    $result = $fe->addBatch($list_file, $abs_dir, $zip_prefix, $offset, $archive);
+                    $result = $fe->addBatch($list_file, $abs_dir, $zip_prefix, $offset, $archive, $dir_total);
                     $offset = $result['new_offset'];
                 } while (!$result['done']);
             }

@@ -200,7 +200,15 @@ class ExportAjax
         foreach ($entries as $entry) {
             if ($entry[0] === '.' || in_array($entry, $hidden, true)) continue;
             if (is_dir(WP_CONTENT_DIR . '/' . $entry) && !is_link(WP_CONTENT_DIR . '/' . $entry)) {
-                $dirs[] = ['path' => $entry, 'section' => 'wp-content'];
+                // 'wp-content/' + $entry, not the bare folder name — see
+                // ExportManager::makeFileExporter()'s own note on why the bare
+                // name was wrong: it compiled to a glob matching a same-named
+                // folder ANYWHERE in the tree (e.g. checking "cache" here to
+                // exclude wp-content/cache also silently excluded any plugin's
+                // or theme's own unrelated internal "cache" subfolder). The
+                // 'wp-content/' prefix makes the resulting pattern specific to
+                // this exact top-level location.
+                $dirs[] = ['path' => 'wp-content/' . $entry, 'section' => 'wp-content'];
             }
         }
 
@@ -220,12 +228,7 @@ class ExportAjax
     public function download_package(): void
     {
         // GET request via admin-post.php — nonce is in the URL
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_die('Invalid security token.', 'Error', ['response' => 403]);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_die('Insufficient permissions.', 'Error', ['response' => 403]);
-        }
+        AjaxGuard::verifyOrDie();
 
         // Support two modes:
         // 1. job_id — download the package produced by a specific export job (state lookup)
@@ -308,12 +311,7 @@ class ExportAjax
      */
     public function download_installer(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_die('Invalid security token.', 'Error', ['response' => 403]);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_die('Insufficient permissions.', 'Error', ['response' => 403]);
-        }
+        AjaxGuard::verifyOrDie();
 
         $filename = basename((string) ($_GET['filename'] ?? ''));
         if ($filename !== '') {
@@ -633,11 +631,6 @@ PHP;
 
     private function verifyNonce(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_send_json_error(['message' => 'Invalid security token.'], 403);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
+        AjaxGuard::verify();
     }
 }

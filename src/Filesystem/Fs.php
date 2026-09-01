@@ -65,7 +65,7 @@ class Fs
      * false, so it falls into the recursive branch and deletes the SYMLINK'S TARGET
      * directory's contents rather than just removing the pointer. This plugin creates
      * exactly such a symlink during system-zip export staging (see
-     * ExportManager::runSystemZipExec(), which symlinks the real source directory
+     * ExportManager::ensureZipStaging(), which symlinks the real source directory
      * being backed up into a temp dir that later gets recursively deleted) — a real
      * incident lost a live plugin/theme directory's files this way. rrmdir() below
      * checks is_link() before is_dir() and never follows a symlink into its target,
@@ -149,5 +149,26 @@ class Fs
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- see delete() above.
         return @rmdir($dir);
+    }
+
+    /**
+     * True when a given system binary (e.g. 'zip', 'unzip') is callable via
+     * exec() — checks exec() itself isn't disabled (either not compiled in, or
+     * listed in disable_functions), then confirms the binary actually resolves
+     * on PATH via `which`. Shared by ExportManager's system-zip export path and
+     * FileImporter's system-unzip import path, which otherwise each hand-rolled
+     * an identical check for their own binary.
+     */
+    public static function systemBinaryAvailable(string $binary): bool
+    {
+        if (!function_exists('exec')) {
+            return false;
+        }
+        $disabled = array_map('trim', explode(',', ini_get('disable_functions') ?: ''));
+        if (in_array('exec', $disabled, true)) {
+            return false;
+        }
+        exec('which ' . escapeshellarg($binary) . ' 2>/dev/null', $out, $code);
+        return $code === 0 && !empty($out[0]);
     }
 }

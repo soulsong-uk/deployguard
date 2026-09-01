@@ -35,8 +35,20 @@ class RecursiveReplacer
                 }
                 // Try JSON
                 if (strlen($data) > 1 && ($data[0] === '{' || $data[0] === '[')) {
-                    $decoded = json_decode($data, true);
-                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    // Decode WITHOUT the associative-array flag so JSON objects
+                    // become stdClass and JSON arrays stay PHP arrays — forcing
+                    // both to arrays (json_decode($data, true), the previous
+                    // form here) makes an empty object "{}" and an empty array
+                    // "[]" indistinguishable, and json_encode() below then
+                    // always re-emits "[]" for both, silently corrupting any
+                    // schema that expects an object there (e.g. WP_Theme_JSON's
+                    // global styles data, full of empty placeholder objects for
+                    // uncustomized categories). Mirrors the fix already shipped
+                    // in the live plugin's Replace.php — the is_object()/
+                    // is_array() branches below already walk stdClass and
+                    // arrays correctly, so just delegate to them.
+                    $decoded = json_decode($data);
+                    if (json_last_error() === JSON_ERROR_NONE) {
                         $result = self::replace($decoded, $search, $replace, $depth + 1, $budget);
                         return json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                     }

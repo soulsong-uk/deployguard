@@ -4,9 +4,12 @@ namespace DeployGuard\Admin;
 
 defined('ABSPATH') || exit;
 
+use DeployGuard\Admin\Ajax\AjaxGuard;
 use DeployGuard\AutoUpdate\AutoUpdateHooks;
 use DeployGuard\Export\DeployTracker;
+use DeployGuard\Export\ExportState;
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Import\ImportState;
 
 /**
  * Handles every settings form on the tabbed Settings screen (General,
@@ -18,15 +21,22 @@ use DeployGuard\Filesystem\Fs;
  * submits these actions.
  *
  * One exception: ajaxToggleVerbose() IS a real AJAX handler (wp_ajax_), not a
- * form submit — the Verbose Logging setting also has quick-access checkboxes
- * on the Import History and Export Wizard screens (see import-history.js/
- * export-wizard.js) so it can be flipped without leaving whatever's running,
- * unlike every other setting here. It writes the exact same
- * deployguard_export['verbose'] option the Misc tab's form does; both
- * ExportManager::verboseExportLogging() and ImportManager::
- * verboseImportLogging() already re-read that option fresh on every tick, so
- * toggling it takes effect on the very next tick of anything currently
- * running, on any page, with no other wiring needed.
+ * form submit — the Export Wizard and Import Wizard progress panels both have
+ * a "Show detailed log" checkbox (see export-wizard.js/import-wizard.js) so a
+ * user can see granular per-item progress for the run currently on screen.
+ * Unlike every other setting in this class, this is deliberately NOT the same
+ * write saveExportSettings() does for the Misc tab's persisted Verbose
+ * Logging checkbox — it writes a TEMPORARY 'verbose_override' into the
+ * current job's own ExportState/ImportState row instead (identified by the
+ * job_id/job_type the checkbox's own screen already knows), which
+ * ExportManager::verboseExportLogging()/ImportManager::verboseImportLogging()
+ * check first, ahead of the persisted option. It naturally disappears with
+ * the job (same TTL as everything else in that state row) and never touches
+ * deployguard_export['verbose'] — checking "Show detailed log" on one export
+ * must not silently flip the Settings screen's own checkbox for every future
+ * export. (Previously this DID write the persisted option directly, which was
+ * the actual bug: a one-off "let me see details on this run" checkbox was
+ * silently changing a permanent global setting.)
  *
  * Every handler's first statement is a combined capability+nonce check
  * (!current_user_can(...) || !check_admin_referer(...)) before touching
@@ -60,24 +70,30 @@ class SettingsAdmin
     }
 
     /**
-     * Quick-access AJAX toggle for Verbose Logging — see class docblock. Reused
-     * as-is by both the Import History and Export Wizard checkboxes (same
-     * action, same option, no import/export-specific behavior).
+     * Quick-access "Show detailed log" toggle for the CURRENT job only — see
+     * class docblock for why this must not touch the persisted
+     * deployguard_export['verbose'] option. Reused as-is by both the Export
+     * Wizard and Import Wizard progress panels (same action, job_type tells
+     * it which State subclass owns this job_id).
      */
     public function ajaxToggleVerbose(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_send_json_error(['message' => 'Invalid security token.'], 403);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
+        AjaxGuard::verify();
+
+        $enabled  = !empty($_POST['enabled']);
+        $job_id   = sanitize_text_field($_POST['job_id'] ?? '');
+        $job_type = sanitize_key($_POST['job_type'] ?? '');
+
+        if ($job_id === '' || !in_array($job_type, ['export', 'import'], true)) {
+            wp_send_json_error(['message' => 'Missing job context for the detailed-log toggle.']);
         }
 
-        $enabled = !empty($_POST['enabled']);
+        $state = $job_type === 'export' ? ExportState::load($job_id) : ImportState::load($job_id);
+        if ($state->get() === null) {
+            wp_send_json_error(['message' => 'This job is no longer active.']);
+        }
 
-        $settings            = (array) get_option('deployguard_export', []);
-        $settings['verbose'] = $enabled;
-        update_option('deployguard_export', $settings);
+        $state->update(['verbose_override' => $enabled]);
 
         wp_send_json_success(['verbose' => $enabled]);
     }

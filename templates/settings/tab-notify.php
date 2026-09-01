@@ -1,0 +1,126 @@
+<?php
+/**
+ * Settings screen — "Update Notifications" tab content. Required from
+ * templates/settings/index.php, which computes every local variable used
+ * below ($notify_plugtheme, $notify_core, $notify_any_enabled,
+ * $notify_heading_text, $notify_scope, $daily_summary_enabled,
+ * $daily_summary_hour, $notify_email) before the tab switch.
+ */
+defined('ABSPATH') || exit;
+?>
+<div class="deployguard-card">
+<div class="deployguard-section">
+<p class="deployguard-option-section"><?php esc_html_e('Update Notifications', 'deployguard'); ?></p>
+<p>
+    <?php esc_html_e('Email a summary whenever a plugin, theme, or WordPress core update completes — manual, Safe Update, or automatic.', 'deployguard'); ?>
+</p>
+
+<form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+    <?php wp_nonce_field('deployguard_update_notify_nonce'); ?>
+    <input type="hidden" name="action" value="deployguard_save_update_notify" />
+    <input type="hidden" name="tab" value="notify" />
+
+    <table class="form-table" role="presentation">
+        <tr>
+            <th scope="row"><?php esc_html_e('Email on Update', 'deployguard'); ?></th>
+            <td>
+                <fieldset>
+                    <label>
+                        <input type="checkbox" name="deployguard_notify_plugins_themes" id="deployguard-notify-plugins-themes" value="1" <?php checked($notify_plugtheme); ?> />
+                        <?php esc_html_e('Plugins & Themes', 'deployguard'); ?>
+                    </label><br>
+                    <label>
+                        <input type="checkbox" name="deployguard_notify_core" id="deployguard-notify-core" value="1" <?php checked($notify_core); ?> />
+                        <?php esc_html_e('WordPress Core', 'deployguard'); ?>
+                    </label>
+                    <p class="description">
+                        <?php esc_html_e('Use this feature to see what backups are created, replacing WordPress\'s default emails.', 'deployguard'); ?>
+                    </p>
+                    <p class="notice notice-warning inline" id="deployguard-notify-warning" style="margin:8px 0 0;padding:8px 12px;<?php echo $notify_any_enabled ? '' : 'display:none'; ?>">
+                        <?php esc_html_e('Enabling either of these suppresses WordPress\'s own native update email for that type, to avoid sending two emails for the same event — but this plugin\'s email doesn\'t distinguish success from failure the way WordPress\'s native one does, so you\'ll lose that failure-specific detail.', 'deployguard'); ?>
+                    </p>
+                </fieldset>
+            </td>
+        </tr>
+        <tr id="deployguard-notify-heading-row" style="<?php echo $notify_any_enabled ? '' : 'display:none'; ?>">
+            <th scope="row"><?php esc_html_e('Custom Heading Text', 'deployguard'); ?></th>
+            <td>
+                <textarea name="deployguard_notify_heading_text" class="large-text" rows="4" placeholder="<?php esc_attr_e('The following were updated:', 'deployguard'); ?>"><?php echo esc_textarea($notify_heading_text); ?></textarea>
+                <p class="description">
+                    <?php esc_html_e('Replaces the default "The following were updated:" line in the email above (whichever update types are enabled). Leave blank to keep the default. HTML is allowed.', 'deployguard'); ?>
+                </p>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row"><?php esc_html_e('Which Updates', 'deployguard'); ?></th>
+            <td>
+                <fieldset>
+                    <label>
+                        <input type="radio" name="deployguard_notify_scope" value="all" <?php checked($notify_scope, 'all'); ?> />
+                        <?php esc_html_e('Any update — manual, Safe Update, or automatic', 'deployguard'); ?>
+                    </label><br>
+                    <label>
+                        <input type="radio" name="deployguard_notify_scope" value="auto_only" <?php checked($notify_scope, 'auto_only'); ?> />
+                        <?php esc_html_e('Automatic updates only — WordPress\'s own silent background updater', 'deployguard'); ?>
+                    </label>
+                    <p class="description">
+                        <?php esc_html_e('"Automatic updates only" excludes updates you (or Safe Update / Reinstall) triggered yourself — you already know about those.', 'deployguard'); ?>
+                    </p>
+                </fieldset>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row"><?php esc_html_e('Daily Summary', 'deployguard'); ?></th>
+            <td>
+                <fieldset>
+                    <label>
+                        <input type="checkbox" name="deployguard_daily_summary_enabled" id="deployguard-daily-summary-enabled" value="1" <?php checked($daily_summary_enabled); ?> />
+                        <?php esc_html_e('Send a daily summary email', 'deployguard'); ?>
+                    </label>
+                    <p class="description">
+                        <?php esc_html_e('One email per day listing everything that updated — independent of the Email on Update and Which Updates settings above, so it keeps working even if those are configured to send nothing. Covers manual, Safe Update, and automatic updates alike, sent to the Notify Email address below. Skipped on days with no updates.', 'deployguard'); ?>
+                    </p>
+                    <p style="margin-top:8px">
+                        <label for="deployguard-daily-summary-hour"><?php esc_html_e('Send around:', 'deployguard'); ?></label>
+                        <select name="deployguard_daily_summary_hour" id="deployguard-daily-summary-hour">
+                            <?php for ($h = 0; $h < 24; $h++) :
+                                $label = date_i18n('g:i A', strtotime(sprintf('%02d:00', $h))); ?>
+                                <option value="<?php echo esc_attr($h); ?>" <?php selected($daily_summary_hour, $h); ?>><?php echo esc_html($label); ?></option>
+                            <?php endfor; ?>
+                        </select>
+                        <span class="description"><?php esc_html_e('Site time. Checked hourly, so the actual send may land up to an hour after this.', 'deployguard'); ?></span>
+                    </p>
+                </fieldset>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row"><?php esc_html_e('Notify Email', 'deployguard'); ?></th>
+            <td>
+                <input type="email" name="deployguard_notify_email" class="regular-text" value="<?php echo esc_attr($notify_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
+                <p class="description">
+                    <?php esc_html_e('Leave blank to use the site\'s admin email.', 'deployguard'); ?>
+                </p>
+            </td>
+        </tr>
+    </table>
+
+    <?php submit_button(__('Save Update Notification Settings', 'deployguard')); ?>
+</form>
+
+<script>
+(function () {
+    var core = document.getElementById('deployguard-notify-core');
+    var plugtheme = document.getElementById('deployguard-notify-plugins-themes');
+    var warning = document.getElementById('deployguard-notify-warning');
+    var headingRow = document.getElementById('deployguard-notify-heading-row');
+    function refresh() {
+        var show = (core && core.checked) || (plugtheme && plugtheme.checked);
+        if (warning) { warning.style.display = show ? '' : 'none'; }
+        if (headingRow) { headingRow.style.display = show ? '' : 'none'; }
+    }
+    if (core) { core.addEventListener('change', refresh); }
+    if (plugtheme) { plugtheme.addEventListener('change', refresh); }
+})();
+</script>
+</div>
+</div>

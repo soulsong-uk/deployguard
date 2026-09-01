@@ -275,7 +275,7 @@ class ImportAjax
         $plugins_to_disable = array_values(array_filter(array_map(
             static function ($raw): string {
                 $raw = (string) $raw;
-                return preg_match('#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#', $raw) ? $raw : '';
+                return preg_match(ImportManager::PLUGIN_FILE_PATTERN, $raw) ? $raw : '';
             },
             (array) ($_POST['plugins_to_disable'] ?? [])
         )));
@@ -369,8 +369,22 @@ class ImportAjax
     {
         $filename = basename($filename);
         if ($filename === '' || $filename[0] === '.') { return null; }
-        $path       = WP_CONTENT_DIR . '/deployguard-packages/' . $filename;
-        return (file_exists($path) && is_file($path)) ? $path : null;
+        $path = WP_CONTENT_DIR . '/deployguard-packages/' . $filename;
+        if (!file_exists($path) || !is_file($path)) {
+            return null;
+        }
+
+        // basename() alone blocks path-traversal via the filename, but not a
+        // symlink planted inside deployguard-packages/ pointing elsewhere on
+        // disk — realpath()+prefix confinement closes that, same guard
+        // resolveRawPackagePath() below already applies to its own input.
+        $real_path   = realpath($path);
+        $allowed_dir = realpath(WP_CONTENT_DIR . '/deployguard-packages');
+        if (!$real_path || !$allowed_dir || strncmp($real_path, $allowed_dir . DIRECTORY_SEPARATOR, strlen($allowed_dir) + 1) !== 0) {
+            return null;
+        }
+
+        return $real_path;
     }
 
     /**
@@ -407,11 +421,6 @@ class ImportAjax
 
     private function verifyNonce(): void
     {
-        if (!check_ajax_referer('deployguard_ajax', 'nonce', false)) {
-            wp_send_json_error(['message' => 'Invalid security token.'], 403);
-        }
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
+        AjaxGuard::verify();
     }
 }

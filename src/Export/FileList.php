@@ -46,29 +46,76 @@ class FileList
         return file_exists($this->path);
     }
 
-    /** Truncates any existing list — used when a job (re)starts a fresh listing. */
-    public function reset(): void
+    /**
+     * Truncates any existing list — used when a job (re)starts a fresh listing.
+     * Returns whether it actually succeeded — previously void, so a failure
+     * to even open the file for writing (a permissions problem, or the
+     * tmp directory itself having vanished mid-job) passed completely
+     * unnoticed and every subsequent appendMany() call silently no-op'd too.
+     */
+    public function reset(): bool
     {
-        $handle = fopen($this->path, 'w');
-        if ($handle) {
-            fclose($handle);
-        }
-    }
-
-    /** @param string[] $paths Absolute file paths — one per line, appended in order. */
-    public function appendMany(array $paths): void
-    {
-        if (empty($paths)) {
-            return;
-        }
-        $handle = fopen($this->path, 'a');
+        // @-suppressed like this class's own scandir()-adjacent callers
+        // elsewhere in the plugin — the failure is now correctly detected
+        // and reported via the return value either way; letting PHP's own
+        // warning through here would risk it leaking into an AJAX response
+        // ahead of the JSON payload on a host with WP_DEBUG_DISPLAY on.
+        $handle = @fopen($this->path, 'w');
         if (!$handle) {
-            return;
-        }
-        foreach ($paths as $path) {
-            fwrite($handle, $path . "\n");
+            return false;
         }
         fclose($handle);
+        return true;
+    }
+
+    /**
+     * @param string[] $paths Absolute file paths — one per line, appended in order.
+     * @return bool Whether every path was actually written. Previously void —
+     *   neither fopen()'s failure nor an individual fwrite() failing or
+     *   partially writing (the classic disk-full symptom: some bytes land,
+     *   the rest don't) was ever checked, so a scan could silently drop or
+     *   truncate entries for the remainder of a large site's chunked scan
+     *   with the tick loop reporting normal progress the whole time.
+     */
+    public function appendMany(array $paths): bool
+    {
+        if (empty($paths)) {
+            return true;
+        }
+        $handle = @fopen($this->path, 'a'); // see reset()'s own comment on the @
+        if (!$handle) {
+            return false;
+        }
+        $ok = true;
+        foreach ($paths as $path) {
+            $line = $path . "\n";
+            if (fwrite($handle, $line) !== strlen($line)) {
+                $ok = false;
+                break;
+            }
+        }
+        fclose($handle);
+        return $ok;
+    }
+
+    /**
+     * Truncates the list back down to $bytes — used by a resumed chunked
+     * scan tick to discard whatever a PREVIOUS, unacknowledged attempt at
+     * this same tick already committed via appendMany() (which writes to
+     * disk before the caller persists its resume cursor), so a retried tick
+     * from the same cursor doesn't duplicate those entries. A no-op (true)
+     * if the file is already at or below $bytes.
+     */
+    public function truncateTo(int $bytes): bool
+    {
+        $bytes  = max(0, $bytes);
+        $handle = @fopen($this->path, 'r+'); // see reset()'s own comment on the @
+        if (!$handle) {
+            return false;
+        }
+        $ok = ftruncate($handle, $bytes);
+        fclose($handle);
+        return $ok;
     }
 
     /** Streaming line count — never loads the whole file into memory. */

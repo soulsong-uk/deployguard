@@ -83,8 +83,12 @@ class ManifestBuilder
             // Wizard's folder grid (exclude_folders) — if it was, this Full
             // Backup carries zero plugin files, so the standalone installer's
             // "disable after restore" checklist must have nothing to offer
-            // either, not the full installed-plugins list.
-            $plugins_excluded = in_array('plugins', $excluded_folders, true);
+            // either, not the full installed-plugins list. Checks both forms:
+            // the grid picker now emits the fuller 'wp-content/plugins' (see
+            // ExportAjax::ajax_list_wp_dirs()'s own note on why), but a manual
+            // custom-path entry can still be the bare 'plugins' fragment.
+            $plugins_excluded = in_array('plugins', $excluded_folders, true)
+                || in_array('wp-content/plugins', $excluded_folders, true);
 
             $manifest['full_backup'] = [
                 'tables'             => $data['all_tables']        ?? [],

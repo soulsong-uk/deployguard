@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.39
+Stable tag: 1.8.44
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,42 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.44 =
+* Fix: a JS crash (missing null-check) in the Export Wizard could interrupt page state after selecting Full Backup mode
+* Fix: Full Backup on large sites could get permanently stuck mid-export with no error shown, caused by an unbounded single-request system-zip call
+* Fix: a latent stuck-cursor bug where a file list shorter than its recorded count could spin for thousands of ticks instead of completing
+* Change: Selective Deploy's plugin-files/media system-zip archiving is now resumable and batched instead of a single unbounded call
+* Change: removed the "Chunked Build" checkbox for Full Backup — both scanning and archiving are now always chunked, since there's no longer a reason to leave either off
+
+= 1.8.43 =
+* Fix: WooCommerce rollback silently skipped tables (64-char identifier limit + FK constraint name collision)
+* Fix: deselecting WordPress.org-hosted plugins during import had no effect
+* Fix: chunked Full Restore could crash with "Rollback point missing" due to a stale object cache after a raw table swap
+* Fix: chunked scan on large sites could silently drop files (dead cache-exclude rule, undetected disk-full writes, stall-watchdog false positive)
+* Add: adaptive per-tick execution-time budget derived from the host's own limits; fixed chunked-scan files being skipped/duplicated when site files change mid-scan
+* Security: an empty destination URL in the standalone installer's Full Restore could wipe the site's siteurl/home — now rejected with a clear error first
+* Fix: the Wizard's "Show detailed log" checkbox was permanently overwriting the global Verbose Logging setting instead of only affecting the current run
+* Change: reworded a plugin-availability warning, added default Full Backup exclude patterns, aligned picker checkboxes, added an activity indicator during export
+
+= 1.8.42 =
+* Add: Export Wizard now detects a build that has stopped making progress (even when the server keeps responding normally) and offers to check its status or cancel it, instead of the wizard appearing to hang indefinitely
+
+= 1.8.41 =
+* Fix: Selective Deploy no longer silently drops categories/tags/menu links on sites with 2,000+ term relationships
+* Fix: standalone installer's URL rewrite no longer risks blanking every source-URL occurrence when the destination URL is empty
+* Fix: standalone installer's plugin-download step no longer loops indefinitely on multi-plugin Full Backup restores
+* Fix: chunked Full Backup exports no longer silently omit files on large sites, and now survive a brief network blip instead of aborting
+* Fix: Full Backup's Exclude Folders picker now correctly scopes to wp-content subfolders instead of matching a same-named folder anywhere in the tree (e.g. a plugin's own internal cache folder)
+* Fix: Plugin Backup could fail to build on the WordPress.org release
+* Fix: Export/Import wizards, Packages, and Import History screens now show a clear timeout error instead of hanging on a slow or dropped connection
+* Fix: theme picker on the Full Backup screen now displays correctly on narrow browser windows
+* Security: hardened nonce and capability checks across import/export AJAX endpoints
+
+= 1.8.40 =
+* Add: "Include Plugin Files" and "Include Generated Image Sizes" checkboxes are now hidden entirely on the wordpress.org build (rather than shown disabled with an upgrade notice), matching wordpress.org's guideline against in-plugin upsell nagging; the standalone Free build keeps the disabled-with-notice version
+* Fix: build.bat now pauses on every error exit, not just on success, so the console window doesn't close before an error message can be read
+* Fix: a descriptive code comment that happened to contain the literal build-strip marker tokens was breaking wporg builds (a false "nested marker" error) — reworded to stop the build script's marker scanner from misreading it
 
 = 1.8.39 =
 * Add: "Include Plugin Files" and "Include Generated Image Sizes" are now Pro-only everywhere they appear (Full Backup, Plugin Backup, Media Files, Selective Deploy, Tracking Deploy) — enforced server-side, not just in the UI, so a crafted request can't bypass it on Free/wporg

@@ -3,6 +3,7 @@
 namespace DeployGuard\Import;
 
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Sql\TableHelper;
 
 defined('ABSPATH') || exit;
 
@@ -39,6 +40,17 @@ defined('ABSPATH') || exit;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ImportManager
 {
+    /**
+     * Matches a plugin's main file path exactly as WordPress itself identifies
+     * a plugin ('slug/main-file.php' or a flat 'file.php'), used to validate
+     * plugin-file-path strings read from user input (plugins_to_disable) before
+     * they're trusted. Also defined, identically, as
+     * DeployGuard\Installer\Manifest::PLUGIN_FILE_PATTERN — the standalone
+     * installer runs with no WordPress loaded and its own separate autoloader,
+     * so it can't reference this class; keep both in sync if this ever changes.
+     */
+    public const PLUGIN_FILE_PATTERN = '#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#';
+
     const SQL_FILES = [
         'posts'               => ['sql/posts.sql',              'posts'],
         'postmeta'            => ['sql/postmeta.sql',           'postmeta'],
@@ -49,7 +61,12 @@ class ImportManager
         'options'             => ['sql/options.sql',            'options'],
     ];
 
-    public function __construct() {}
+    private TableHelper $helper;
+
+    public function __construct()
+    {
+        $this->helper = new TableHelper();
+    }
 
     /**
      * Zip-bomb / disk-exhaustion guard — sums every entry's DECLARED uncompressed
@@ -107,9 +124,19 @@ class ImportManager
      * a restore's progress log shows one summary line per phase (e.g.
      * "Restored 342 files", "All tables imported") instead of one line per
      * file/table/batch.
+     *
+     * $data['verbose_override'], when present, is the Progress panel's own
+     * "Show detailed log" checkbox (SettingsAdmin::ajaxToggleVerbose()) — a
+     * TEMPORARY, per-job setting stored only in this job's own ImportState
+     * row (naturally gone once the job finishes/expires), never written back
+     * to the persisted deployguard_export option — see
+     * ExportManager::verboseExportLogging()'s identical note.
      */
-    private function verboseImportLogging(): bool
+    private function verboseImportLogging(array $data = []): bool
     {
+        if (array_key_exists('verbose_override', $data)) {
+            return (bool) $data['verbose_override'];
+        }
         return !empty(get_option('deployguard_export', [])['verbose']);
     }
 
@@ -169,9 +196,7 @@ class ImportManager
                         if (!is_string($table) || !preg_match('/^[A-Za-z0-9_]+$/', $table)) {
                             return false;
                         }
-                        $short = ($source_prefix && strncmp($table, $source_prefix, strlen($source_prefix)) === 0)
-                            ? substr($table, strlen($source_prefix))
-                            : $table;
+                        $short = $this->helper->stripPrefix($table, $source_prefix);
                         return strncmp($short, TableSwapper::TMP_PREFIX, strlen(TableSwapper::TMP_PREFIX)) !== 0
                             && strncmp($short, TableSwapper::BACKUP_PREFIX, strlen(TableSwapper::BACKUP_PREFIX)) !== 0;
                     }
@@ -179,11 +204,7 @@ class ImportManager
 
                 $short_tables = [];
                 foreach ($all_tables as $table) {
-                    if ($source_prefix && strncmp($table, $source_prefix, strlen($source_prefix)) === 0) {
-                        $short = substr($table, strlen($source_prefix));
-                    } else {
-                        $short = $table;
-                    }
+                    $short = $this->helper->stripPrefix($table, $source_prefix);
                     $short_tables[$table] = $short ?: $table;
                 }
 
@@ -475,9 +496,16 @@ class ImportManager
         if ($importer->canUseSystemUnzip()) {
             $unzip_ok = true;
             if (!empty($selected_slugs)) {
-                // Extract each selected slug individually so unselected plugins are untouched.
+                // Extract each selected slug individually so unselected plugins are
+                // untouched. Same all-or-nothing shape as tickPluginFilesScanImport()'s
+                // equivalent loop — a single slug's extraction failure now falls through
+                // to the PHP ZipArchive path below instead of being silently ignored.
                 foreach ($selected_slugs as $slug) {
-                    $importer->extractAllViaExec($zip_path, $prefix . $slug . '/', $dest . '/' . $slug, $tmp_dir);
+                    $result = $importer->extractAllViaExec($zip_path, $prefix . $slug . '/', $dest . '/' . $slug, $tmp_dir);
+                    if (!$result['success']) {
+                        $unzip_ok = false;
+                        break;
+                    }
                 }
             } else {
                 $result   = $importer->extractAllViaExec($zip_path, $prefix, $dest, $tmp_dir);
@@ -504,10 +532,11 @@ class ImportManager
 
     /**
      * PHP ZipArchive fallback for tickRestoreBackupScan() — used when the system
-     * unzip binary isn't available, or failed for the "extract everything under
-     * $prefix" case (per-slug extraction above doesn't have a single combined
-     * success/failure to fall back on, so it's left as-is relying on system
-     * unzip's per-file best-effort result).
+     * unzip binary isn't available, or a system-unzip extraction failed (either the
+     * single "extract everything under $prefix" case, or any one slug in the
+     * per-slug loop above, same all-or-nothing shape as
+     * tickPluginFilesScanImport()'s equivalent fallback). Re-extracting slugs that
+     * already succeeded before the failure is harmless — extraction is idempotent.
      */
     private function tickRestoreBackupScanPhpZipFallback(
         ImportState $state,
@@ -589,7 +618,7 @@ class ImportManager
             'done'      => false,
             'progress'  => $progress,
             'next_tick' => $next,
-            'message'   => $this->verboseImportLogging()
+            'message'   => $this->verboseImportLogging($data)
                 ? 'Restoring files (' . $result['new_offset'] . '/' . $total . ')'
                 : ($done ? "Restored {$total} files" : ''),
         ];
@@ -837,7 +866,7 @@ class ImportManager
             'done'      => false,
             'progress'  => $progress,
             'next_tick' => $done ? 'done' : 'restore_plugin_batch',
-            'message'   => $this->verboseImportLogging()
+            'message'   => $this->verboseImportLogging($data)
                 ? 'Restoring plugin files (' . $result['new_offset'] . '/' . $total . ')'
                 : ($done ? "Restored {$total} plugin files" : ''),
         ];
@@ -928,7 +957,7 @@ class ImportManager
         // single line for the whole phase, logged once on the very first
         // table's first tick, not repeated per table.
         $is_new_table = ($byte_offset === 0);
-        if ($this->verboseImportLogging()) {
+        if ($this->verboseImportLogging($data)) {
             // The actual destination table name (this site's own prefix + the
             // short name), not $full_table (the source site's raw name, which
             // can carry a different prefix and means nothing to this site's
@@ -1042,7 +1071,7 @@ class ImportManager
             'done'      => false,
             'progress'  => $current['progress'] ?? 0,
             'next_tick' => $current['next_tick'] ?? 'restore_files_batch',
-            'message'   => $this->verboseImportLogging()
+            'message'   => $this->verboseImportLogging($data)
                 ? 'Restoring files (' . $result['new_offset'] . '/' . $total . ')'
                 : ($result['done'] ? "Restored {$total} files" : ''),
         ];
@@ -1122,7 +1151,7 @@ class ImportManager
 
         $result = [];
         foreach ($plugins as $p) {
-            if (!is_string($p) || !preg_match('#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#', $p)) {
+            if (!is_string($p) || !preg_match(self::PLUGIN_FILE_PATTERN, $p)) {
                 continue;
             }
             $slug = strpos($p, '/') !== false ? strtok($p, '/') : basename($p, '.php');
@@ -1547,129 +1576,99 @@ class ImportManager
         );
     }
 
+    private function pluginFileRestoreKind(): FileRestoreKind
+    {
+        return new FileRestoreKind(
+            label: 'plugin',
+            manifestSlugsKey: 'plugin_slugs',
+            zipPrefix: 'plugins/',
+            destDir: static fn(): string => WP_PLUGIN_DIR,
+            transientToDelete: 'update_plugins',
+            offsetStateKey: 'plugin_files_offset',
+            listFileName: 'plugin_files_import_list.json',
+            scanTick: 'plugin_files_scan_import',
+            batchTick: 'plugin_files_batch_import',
+            batchProgress: 77,
+            nextTickResolver: fn(array $data, string $current): string => $this->afterSelectivePluginFiles($data, $current)
+        );
+    }
+
+    private function themeFileRestoreKind(): FileRestoreKind
+    {
+        return new FileRestoreKind(
+            label: 'theme',
+            manifestSlugsKey: 'theme_slugs',
+            zipPrefix: 'themes/',
+            destDir: static fn(): string => get_theme_root(),
+            transientToDelete: 'update_themes',
+            offsetStateKey: 'theme_files_offset',
+            listFileName: 'theme_files_import_list.json',
+            scanTick: 'theme_files_scan_import',
+            batchTick: 'theme_files_batch_import',
+            batchProgress: 81,
+            nextTickResolver: fn(array $data, string $current): string => $this->selectiveNextTick(
+                $current,
+                $data['has_media'] ?? false,
+                $data['has_plugin_files'] ?? false,
+                $data['has_theme_files'] ?? false
+            )
+        );
+    }
+
     private function tickPluginFilesScanImport(ImportState $state, array $data): array
     {
-        $zip_path = $data['job']['package_path'] ?? '';
-        $tmp_dir  = $this->tmpDir($state->id());
-        $importer = new FileImporter();
-
-        // Scoped to whatever's still checked in the Import Wizard's plugin-files restore
-        // picker (import-wizard.js's filteredManifest logic) — this tick only ever runs
-        // when has_plugin_files was true (see selectiveNextTick()), so an empty list here
-        // unambiguously means every plugin was unchecked, not "no filter, restore all."
-        $selected_slugs = $this->sanitizeSlugs($data['manifest']['content']['plugin_slugs'] ?? []);
-
-        if (empty($selected_slugs)) {
-            $next = $this->afterSelectivePluginFiles($data, 'plugin_files_scan_import');
-            $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-            return ['tick' => 'plugin_files_scan_import', 'done' => false,
-                    'progress' => $this->progressFor($next), 'next_tick' => $next,
-                    'message' => 'No plugin files selected to restore'];
-        }
-
-        if ($importer->canUseSystemUnzip()) {
-            $all_ok = true;
-            $count  = 0;
-            foreach ($selected_slugs as $slug) {
-                $result = $importer->extractAllViaExec($zip_path, 'plugins/' . $slug . '/', WP_PLUGIN_DIR . '/' . $slug, $tmp_dir);
-                if (!$result['success']) {
-                    $all_ok = false;
-                    break;
-                }
-                $count += $result['count'] ?? 0;
-            }
-            if ($all_ok) {
-                delete_site_transient('update_plugins');
-                $next = $this->afterSelectivePluginFiles($data, 'plugin_files_batch_import');
-                $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-                return ['tick' => 'plugin_files_scan_import', 'done' => false,
-                        'progress' => $this->progressFor($next), 'next_tick' => $next,
-                        'message' => "Restored {$count} plugin files"];
-            }
-            // Fall through to the PHP path on system-unzip failure.
-        }
-
-        $list_file = $tmp_dir . '/plugin_files_import_list.json';
-        $total     = $importer->listFiles($zip_path, 'plugins/', $list_file);
-
-        // Filter the file list to selected slugs only (first path segment of rel path) —
-        // same approach as tickRestoreBackupScan()'s PHP ZipArchive fallback.
-        $entries = json_decode(file_get_contents($list_file), true) ?: [];
-        $entries = array_values(array_filter($entries, function (array $e) use ($selected_slugs): bool {
-            $slug = strtok((string) ($e[1] ?? ''), '/');
-            return in_array($slug, $selected_slugs, true);
-        }));
-        file_put_contents($list_file, json_encode($entries));
-        $total = count($entries);
-
-        $next = $total > 0 ? 'plugin_files_batch_import' : $this->afterSelectivePluginFiles($data, 'plugin_files_scan_import');
-        $state->update(['next_tick' => $next, 'plugin_files_offset' => 0, 'progress' => $this->progressFor($next)]);
-        return ['tick' => 'plugin_files_scan_import', 'files' => $total, 'done' => false,
-                'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => "Found {$total} plugin files…"];
+        return $this->tickFilesScanImport($state, $data, $this->pluginFileRestoreKind());
     }
 
     private function tickPluginFilesBatchImport(ImportState $state, array $data): array
     {
-        $zip_path  = $data['job']['package_path'] ?? '';
-        $tmp_dir   = $this->tmpDir($state->id());
-        $list_file = $tmp_dir . '/plugin_files_import_list.json';
-        $offset    = (int) ($data['plugin_files_offset'] ?? 0);
-
-        $importer = new FileImporter();
-        // Relative paths are like "woocommerce/woocommerce.php" (the "plugins/" prefix
-        // was stripped), so extracting into WP_PLUGIN_DIR reconstructs the plugin layout.
-        $result = $importer->extractBatch($zip_path, $list_file, $offset, WP_PLUGIN_DIR);
-
-        if (!empty($result['error'])) {
-            return ['error' => $result['error'], 'done' => false];
-        }
-
-        if ($result['done']) {
-            delete_site_transient('update_plugins');
-            $next = $this->afterSelectivePluginFiles($data, 'plugin_files_batch_import');
-            $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-            return ['tick' => 'plugin_files_batch_import', 'extracted' => $result['extracted'], 'done' => false,
-                    'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => 'Plugin files extracted'];
-        }
-
-        $state->update(['plugin_files_offset' => $result['new_offset'], 'progress' => 77]);
-        return ['tick' => 'plugin_files_batch_import', 'extracted' => $result['extracted'], 'done' => false,
-                'progress' => 77, 'next_tick' => 'plugin_files_batch_import',
-                'message' => $this->verboseImportLogging()
-                    ? "Extracting plugin files ({$result['new_offset']}/{$result['total']})…"
-                    : ''];
+        return $this->tickFilesBatchImport($state, $data, $this->pluginFileRestoreKind());
     }
 
     private function tickThemeFilesScanImport(ImportState $state, array $data): array
     {
+        return $this->tickFilesScanImport($state, $data, $this->themeFileRestoreKind());
+    }
+
+    private function tickThemeFilesBatchImport(ImportState $state, array $data): array
+    {
+        return $this->tickFilesBatchImport($state, $data, $this->themeFileRestoreKind());
+    }
+
+    /**
+     * Shared "scan" phase for both plugin-files and theme-files selective
+     * restore — was two near-identical, independently-maintained copies of
+     * this exact logic (differing only in the strings/callbacks FileRestoreKind
+     * now carries). See that class's own docblock for why media's restore
+     * isn't unified onto this too.
+     */
+    private function tickFilesScanImport(ImportState $state, array $data, FileRestoreKind $kind): array
+    {
         $zip_path = $data['job']['package_path'] ?? '';
         $tmp_dir  = $this->tmpDir($state->id());
         $importer = new FileImporter();
+        $dest_dir = ($kind->destDir)();
 
-        // Scoped to whatever's still checked in the Import Wizard's theme-files restore
-        // picker (import-wizard.js's filteredManifest logic) — this tick only ever runs
-        // when has_theme_files was true (see selectiveNextTick()), so an empty list here
-        // unambiguously means every theme was unchecked, not "no filter, restore all."
-        $selected_slugs = $this->sanitizeSlugs($data['manifest']['content']['theme_slugs'] ?? []);
+        // Scoped to whatever's still checked in the Import Wizard's restore picker
+        // (import-wizard.js's filteredManifest logic) — this tick only ever runs when
+        // has_plugin_files/has_theme_files was true (see selectiveNextTick()), so an
+        // empty list here unambiguously means everything was unchecked, not "no
+        // filter, restore all."
+        $selected_slugs = $this->sanitizeSlugs($data['manifest']['content'][$kind->manifestSlugsKey] ?? []);
 
         if (empty($selected_slugs)) {
-            $next = $this->selectiveNextTick(
-                'theme_files_scan_import',
-                $data['has_media'] ?? false,
-                $data['has_plugin_files'] ?? false,
-                $data['has_theme_files'] ?? false
-            );
+            $next = ($kind->nextTickResolver)($data, $kind->scanTick);
             $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-            return ['tick' => 'theme_files_scan_import', 'done' => false,
+            return ['tick' => $kind->scanTick, 'done' => false,
                     'progress' => $this->progressFor($next), 'next_tick' => $next,
-                    'message' => 'No theme files selected to restore'];
+                    'message' => "No {$kind->label} files selected to restore"];
         }
 
         if ($importer->canUseSystemUnzip()) {
             $all_ok = true;
             $count  = 0;
             foreach ($selected_slugs as $slug) {
-                $result = $importer->extractAllViaExec($zip_path, 'themes/' . $slug . '/', get_theme_root() . '/' . $slug, $tmp_dir);
+                $result = $importer->extractAllViaExec($zip_path, $kind->zipPrefix . $slug . '/', $dest_dir . '/' . $slug, $tmp_dir);
                 if (!$result['success']) {
                     $all_ok = false;
                     break;
@@ -1677,23 +1676,20 @@ class ImportManager
                 $count += $result['count'] ?? 0;
             }
             if ($all_ok) {
-                delete_site_transient('update_themes');
-                $next = $this->selectiveNextTick(
-                    'theme_files_batch_import',
-                    $data['has_media'] ?? false,
-                    $data['has_plugin_files'] ?? false,
-                    $data['has_theme_files'] ?? false
-                );
+                if ($kind->transientToDelete !== null) {
+                    delete_site_transient($kind->transientToDelete);
+                }
+                $next = ($kind->nextTickResolver)($data, $kind->batchTick);
                 $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-                return ['tick' => 'theme_files_scan_import', 'done' => false,
+                return ['tick' => $kind->scanTick, 'done' => false,
                         'progress' => $this->progressFor($next), 'next_tick' => $next,
-                        'message' => "Restored {$count} theme files"];
+                        'message' => "Restored {$count} {$kind->label} files"];
             }
             // Fall through to the PHP path on system-unzip failure.
         }
 
-        $list_file = $tmp_dir . '/theme_files_import_list.json';
-        $total     = $importer->listFiles($zip_path, 'themes/', $list_file);
+        $list_file = $tmp_dir . '/' . $kind->listFileName;
+        $importer->listFiles($zip_path, $kind->zipPrefix, $list_file);
 
         // Filter the file list to selected slugs only (first path segment of rel path) —
         // same approach as tickRestoreBackupScan()'s PHP ZipArchive fallback.
@@ -1705,51 +1701,50 @@ class ImportManager
         file_put_contents($list_file, json_encode($entries));
         $total = count($entries);
 
-        $next = $total > 0 ? 'theme_files_batch_import' : $this->selectiveNextTick(
-            'theme_files_scan_import',
-            $data['has_media'] ?? false,
-            $data['has_plugin_files'] ?? false,
-            $data['has_theme_files'] ?? false
-        );
-        $state->update(['next_tick' => $next, 'theme_files_offset' => 0, 'progress' => $this->progressFor($next)]);
-        return ['tick' => 'theme_files_scan_import', 'files' => $total, 'done' => false,
-                'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => "Found {$total} theme files…"];
+        $next = $total > 0 ? $kind->batchTick : ($kind->nextTickResolver)($data, $kind->scanTick);
+        $state->update(['next_tick' => $next, $kind->offsetStateKey => 0, 'progress' => $this->progressFor($next)]);
+        return ['tick' => $kind->scanTick, 'files' => $total, 'done' => false,
+                'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => "Found {$total} {$kind->label} files…"];
     }
 
-    private function tickThemeFilesBatchImport(ImportState $state, array $data): array
+    /**
+     * Shared "batch extract" phase for both plugin-files and theme-files
+     * selective restore — see tickFilesScanImport()'s own docblock.
+     */
+    private function tickFilesBatchImport(ImportState $state, array $data, FileRestoreKind $kind): array
     {
         $zip_path  = $data['job']['package_path'] ?? '';
         $tmp_dir   = $this->tmpDir($state->id());
-        $list_file = $tmp_dir . '/theme_files_import_list.json';
-        $offset    = (int) ($data['theme_files_offset'] ?? 0);
+        $list_file = $tmp_dir . '/' . $kind->listFileName;
+        $offset    = (int) ($data[$kind->offsetStateKey] ?? 0);
+        $dest_dir  = ($kind->destDir)();
 
         $importer = new FileImporter();
-        // Relative paths are like "twentytwentyfour/style.css" (the "themes/" prefix
-        // was stripped), so extracting into the theme root reconstructs the theme layout.
-        $result = $importer->extractBatch($zip_path, $list_file, $offset, get_theme_root());
+        // Relative paths have their zip prefix already stripped (e.g.
+        // "woocommerce/woocommerce.php" for plugins), so extracting into
+        // $dest_dir reconstructs the plugin/theme's own layout.
+        $result = $importer->extractBatch($zip_path, $list_file, $offset, $dest_dir);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
         }
 
         if ($result['done']) {
-            delete_site_transient('update_themes');
-            $next = $this->selectiveNextTick(
-                'theme_files_batch_import',
-                $data['has_media'] ?? false,
-                $data['has_plugin_files'] ?? false,
-                $data['has_theme_files'] ?? false
-            );
+            if ($kind->transientToDelete !== null) {
+                delete_site_transient($kind->transientToDelete);
+            }
+            $next = ($kind->nextTickResolver)($data, $kind->batchTick);
             $state->update(['next_tick' => $next, 'progress' => $this->progressFor($next)]);
-            return ['tick' => 'theme_files_batch_import', 'extracted' => $result['extracted'], 'done' => false,
-                    'progress' => $this->progressFor($next), 'next_tick' => $next, 'message' => 'Theme files extracted'];
+            return ['tick' => $kind->batchTick, 'extracted' => $result['extracted'], 'done' => false,
+                    'progress' => $this->progressFor($next), 'next_tick' => $next,
+                    'message' => ucfirst($kind->label) . ' files extracted'];
         }
 
-        $state->update(['theme_files_offset' => $result['new_offset'], 'progress' => 81]);
-        return ['tick' => 'theme_files_batch_import', 'extracted' => $result['extracted'], 'done' => false,
-                'progress' => 81, 'next_tick' => 'theme_files_batch_import',
-                'message' => $this->verboseImportLogging()
-                    ? "Extracting theme files ({$result['new_offset']}/{$result['total']})…"
+        $state->update([$kind->offsetStateKey => $result['new_offset'], 'progress' => $kind->batchProgress]);
+        return ['tick' => $kind->batchTick, 'extracted' => $result['extracted'], 'done' => false,
+                'progress' => $kind->batchProgress, 'next_tick' => $kind->batchTick,
+                'message' => $this->verboseImportLogging($data)
+                    ? "Extracting {$kind->label} files ({$result['new_offset']}/{$result['total']})…"
                     : ''];
     }
 
@@ -1813,7 +1808,7 @@ class ImportManager
         $state->update(['media_import_offset' => $result['new_offset'], 'progress' => 83]);
         return ['tick' => 'media_batch_import', 'extracted' => $result['extracted'], 'done' => false,
                 'progress' => 83, 'next_tick' => 'media_batch_import',
-                'message' => $this->verboseImportLogging()
+                'message' => $this->verboseImportLogging($data)
                     ? "Extracting media files ({$result['new_offset']}/{$result['total']})…"
                     : ''];
     }
@@ -1976,7 +1971,7 @@ class ImportManager
             $this->remapMenuItemObjectReferences($job_id, $flip, []);
             $this->remapTmpTermRelationships($job_id, $flip, []);
 
-            if ($wpdb->get_var("SHOW TABLES LIKE '{$tmp_posts}'")) {
+            if ($this->helper->tableExists($tmp_posts)) {
                 $wpdb->query($wpdb->prepare(
                     "UPDATE `{$tmp_posts}` SET ID = %d WHERE ID = %d",
                     $source_id, $fresh_id
@@ -2048,7 +2043,7 @@ class ImportManager
 
             $assigned_term_id = (int) ($entry['assigned_term_id'] ?? 0);
             $term_id_collided = $assigned_term_id && $assigned_term_id !== $source_id;
-            if ($term_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_terms}'")) {
+            if ($term_id_collided && $this->helper->tableExists($tmp_terms)) {
                 $wpdb->query($wpdb->prepare(
                     "UPDATE `{$tmp_terms}` SET term_id = %d WHERE term_id = %d",
                     $source_id, $assigned_term_id
@@ -2059,13 +2054,13 @@ class ImportManager
             $source_tt_id   = (int) ($entry['source_tt_id'] ?? 0);
             $tt_id_collided = $assigned_tt_id && $source_tt_id && $assigned_tt_id !== $source_tt_id;
 
-            if ($tt_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_tt}'")) {
+            if ($tt_id_collided && $this->helper->tableExists($tmp_tt)) {
                 $wpdb->query($wpdb->prepare(
                     "UPDATE `{$tmp_tt}` SET term_id = %d, term_taxonomy_id = %d WHERE term_taxonomy_id = %d",
                     $source_id, $source_tt_id, $assigned_tt_id
                 ));
                 $flip_tt[$assigned_tt_id] = $source_tt_id;
-            } elseif ($term_id_collided && $wpdb->get_var("SHOW TABLES LIKE '{$tmp_tt}'")) {
+            } elseif ($term_id_collided && $this->helper->tableExists($tmp_tt)) {
                 // term_id collided but term_taxonomy_id didn't — the term_taxonomy row
                 // still needs its term_id FK corrected back to the source, even though
                 // its own term_taxonomy_id was never reassigned. Scoped by taxonomy too,
@@ -2200,29 +2195,38 @@ class ImportManager
             return;
         }
 
+        // Read the raw siteurl value actually imported — BEFORE the UPDATE
+        // below overwrites it — as a second source-URL candidate alongside
+        // $job->source_url. Mirrors the standalone installer's aux_source_url
+        // (see resources/installer/src/Manifest.php's readSourceUrlFromBackup()
+        // docblock): if the SOURCE site had a WP_SITEURL/WP_HOME constant
+        // overriding an older wp_options.siteurl value, $job->source_url
+        // (captured via get_site_url() at export time, which is constant-
+        // aware) never sees that older raw value, even though some serialized
+        // content on the source may still literally reference it. The
+        // freshly-restored wp_options row read here IS that raw value — no
+        // new file-parsing needed the way the installer requires (it has no
+        // WordPress loaded to just query this directly).
+        $raw_source_siteurl = (string) $wpdb->get_var(
+            "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = 'siteurl' LIMIT 1"
+        );
+
         $wpdb->query($wpdb->prepare(
             "UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name IN ('siteurl', 'home')",
             $dest
         ));
 
-        $src       = rtrim($job->source_url, '/');
-        $src_https = preg_replace('/^https?/i', 'https', $src);
-        $src_http  = preg_replace('/^https?/i', 'http',  $src);
-        $dst_http  = preg_replace('/^https?/i', 'http',  $dest);
+        $pairs = UrlReplacer::buildPairs([$job->source_url, $raw_source_siteurl], $dest);
 
-        $guid_searches = array_unique(array_filter([$src_https, $src_http]));
-        if ($dst_http !== $dest) {
-            $guid_searches[] = $dst_http;
-        }
-
-        foreach ($guid_searches as $search) {
-            if ($search === $dest) {
+        foreach ($pairs['search'] as $i => $search) {
+            $replace = $pairs['replace'][$i];
+            if ($search === $replace) {
                 continue;
             }
             $wpdb->query($wpdb->prepare(
                 "UPDATE `{$wpdb->posts}` SET guid = REPLACE(guid, %s, %s)",
                 $search,
-                $dest
+                $replace
             ));
         }
     }
@@ -2279,6 +2283,22 @@ class ImportManager
 
                 $short_tables = array_unique(array_values($data['short_tables'] ?? []));
                 $result       = $swapper->swap($short_tables);
+
+                // swap() itself writes deployguard_last_backup_{timestamp,tables,mode}
+                // BEFORE its per-table loop runs — but that same loop swaps wp_options
+                // wholesale along with every other table, silently overwriting those
+                // writes with the SOURCE package's own copy the moment 'options' is
+                // processed (which, alphabetically, is before nearly every real table,
+                // WooCommerce's included). Without this, the rollback pointer this run
+                // needs is either missing entirely or points at a foreign timestamp,
+                // and rollback() silently no-ops. Re-applied here (success or abort —
+                // swap()/abortSwap() both return 'backup_timestamp'/'tables' for this
+                // exact purpose) under whichever wp_options row is now actually live.
+                if (isset($result['backup_timestamp'])) {
+                    update_option('deployguard_last_backup_timestamp', $result['backup_timestamp'], false);
+                    update_option('deployguard_last_backup_tables', $result['tables'] ?? [], false);
+                    update_option('deployguard_last_backup_mode', 'swap', false);
+                }
 
                 // TableSwapper::swap() itself already called ImportHistory::record()
                 // for THIS run — but wp_options had already been wholesale replaced by
@@ -2401,6 +2421,26 @@ class ImportManager
             }
 
             return $response;
+        } catch (\Throwable $e) {
+            // Previously absent — unlike tick()'s own identical catch a few
+            // methods up, any uncaught exception/error here (e.g. a plugin's
+            // update_option hook throwing while running against the
+            // just-swapped database — see TableSwapper::swap()'s own docblock
+            // on this exact hazard) escaped as a raw PHP fatal, which the
+            // browser sees as malformed HTML instead of JSON — surfaced as
+            // util.js's generic "unexpected response" error with no
+            // indication anything ever ran, even though TableSwapper::swap()
+            // may have already fully replaced the live database by the time
+            // this fires. hasPendingBackup() is the same signal tick()'s own
+            // catch uses to tell "nothing was actually applied yet" apart
+            // from "changes ARE live, go resolve them," so the message and
+            // cleanup decision below match that established precedent exactly.
+            error_log('[DEPLOYGUARD] Import swap fatal for job ' . $job_id . ': ' . $e->getMessage());
+            if ((new TableSwapper())->hasPendingBackup()) {
+                return ['error' => 'The restore ran into an unexpected error after applying changes (' . $e->getMessage() . '). Go to the Imports page to Accept or Rollback the pending changes.', 'done' => true];
+            }
+            $this->cancel($job_id);
+            return ['error' => 'The restore failed unexpectedly (' . $e->getMessage() . ') and any partial data has been cleaned up.', 'done' => true];
         } finally {
             MaintenanceMode::disable();
             // swap() is the actual end of the restore for both the interactive
@@ -2817,7 +2857,7 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'postmeta';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
@@ -2887,7 +2927,7 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'termmeta';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
@@ -2914,7 +2954,7 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'posts';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
@@ -2950,15 +2990,27 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'postmeta';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
         $meta_keys         = ['_et_body_layout_id', '_et_header_layout_id', '_et_footer_layout_id', '_et_template'];
         $placeholders_sql  = implode(',', array_fill(0, count($meta_keys), '%s'));
 
-        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
-        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
+        // Two-phase remap via negative placeholders: a single pass of sequential
+        // per-pair UPDATEs is unsafe when remap entries chain (one entry's dest_id
+        // equal to a different entry's source_id) — phase one moves every source_id
+        // to a placeholder no real id can collide with, phase two moves every
+        // placeholder to its real destination id, so a chained pair can never be
+        // double-remapped mid-pass. This target column (meta_value) is longtext/
+        // varchar, storing the id as a STRING — unlike remapTmpPostmeta(), which
+        // used to do the same thing against wp_postmeta.post_id itself (a real
+        // `bigint UNSIGNED` COLUMN) and was switched to buildRemapCaseUpdate()'s
+        // single CASE-based UPDATE after that two-phase form silently clamped a
+        // negative placeholder to 0 outside strict SQL mode (see that method's own
+        // docblock for the full incident). That failure mode is specific to a
+        // numeric column's storage type — it doesn't apply to a text value holding
+        // a stringified id, so two-phase remains correct and necessary here.
         $placeholder    = 0;
         $placeholder_of = [];
         foreach ($id_remap as $source_id => $dest_id) {
@@ -2997,12 +3049,24 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'postmeta';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
-        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
-        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
+        // Two-phase remap via negative placeholders: a single pass of sequential
+        // per-pair UPDATEs is unsafe when remap entries chain (one entry's dest_id
+        // equal to a different entry's source_id) — phase one moves every source_id
+        // to a placeholder no real id can collide with, phase two moves every
+        // placeholder to its real destination id, so a chained pair can never be
+        // double-remapped mid-pass. This target column (meta_value) is longtext/
+        // varchar, storing the id as a STRING — unlike remapTmpPostmeta(), which
+        // used to do the same thing against wp_postmeta.post_id itself (a real
+        // `bigint UNSIGNED` COLUMN) and was switched to buildRemapCaseUpdate()'s
+        // single CASE-based UPDATE after that two-phase form silently clamped a
+        // negative placeholder to 0 outside strict SQL mode (see that method's own
+        // docblock for the full incident). That failure mode is specific to a
+        // numeric column's storage type — it doesn't apply to a text value holding
+        // a stringified id, so two-phase remains correct and necessary here.
         $placeholder    = 0;
         $placeholder_of = [];
         foreach ($id_remap as $source_id => $dest_id) {
@@ -3053,7 +3117,7 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'postmeta';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
 
@@ -3101,8 +3165,20 @@ class ImportManager
         global $wpdb;
         $item_placeholders = implode(',', array_fill(0, count($item_post_ids), '%d'));
 
-        // Two-phase remap via negative placeholders — see remapTmpPostmeta() for why a
-        // single pass of sequential per-pair UPDATEs is unsafe when remap entries chain.
+        // Two-phase remap via negative placeholders: a single pass of sequential
+        // per-pair UPDATEs is unsafe when remap entries chain (one entry's dest_id
+        // equal to a different entry's source_id) — phase one moves every source_id
+        // to a placeholder no real id can collide with, phase two moves every
+        // placeholder to its real destination id, so a chained pair can never be
+        // double-remapped mid-pass. This target column (meta_value) is longtext/
+        // varchar, storing the id as a STRING — unlike remapTmpPostmeta(), which
+        // used to do the same thing against wp_postmeta.post_id itself (a real
+        // `bigint UNSIGNED` COLUMN) and was switched to buildRemapCaseUpdate()'s
+        // single CASE-based UPDATE after that two-phase form silently clamped a
+        // negative placeholder to 0 outside strict SQL mode (see that method's own
+        // docblock for the full incident). That failure mode is specific to a
+        // numeric column's storage type — it doesn't apply to a text value holding
+        // a stringified id, so two-phase remains correct and necessary here.
         $placeholder    = 0;
         $placeholder_of = [];
         foreach ($id_map as $source_id => $dest_id) {
@@ -3145,7 +3221,7 @@ class ImportManager
         }
         global $wpdb;
         $tmp_table = $wpdb->prefix . TableSwapper::TMP_PREFIX . 'term_relationships';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tmp_table}'")) {
+        if (!$this->helper->tableExists($tmp_table)) {
             return;
         }
         // See buildRemapCaseUpdate()'s docblock — a single CASE-based UPDATE per column,
@@ -3220,7 +3296,7 @@ class ImportManager
 
         foreach ($post_types as $type) {
             $tmp_table = $tmp_prefix . 'posts';
-            if (!$GLOBALS['wpdb']->get_var("SHOW TABLES LIKE '$tmp_table'")) {
+            if (!$this->helper->tableExists($tmp_table)) {
                 continue;
             }
             $incoming = (int) $wpdb->get_var($wpdb->prepare(
@@ -3234,7 +3310,7 @@ class ImportManager
 
         if (!empty($manifest['content']['include_menus'])) {
             $terms_tmp = $tmp_prefix . 'terms';
-            $incoming  = $GLOBALS['wpdb']->get_var("SHOW TABLES LIKE '{$terms_tmp}'")
+            $incoming  = $this->helper->tableExists($terms_tmp)
                 ? (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$terms_tmp}`")
                 : 0;
             $live = (int) $wpdb->get_var(

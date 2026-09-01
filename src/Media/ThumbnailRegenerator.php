@@ -2,6 +2,8 @@
 
 namespace DeployGuard\Media;
 
+use DeployGuard\Runtime\ServerLimits;
+
 defined('ABSPATH') || exit;
 
 /**
@@ -166,8 +168,10 @@ class ThumbnailRegenerator
         if (function_exists('wp_raise_memory_limit')) {
             wp_raise_memory_limit('image');
         }
-        // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-        @set_time_limit(300);
+        if (!ServerLimits::raiseTimeLimit(300)) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            error_log('[DEPLOYGUARD] regenerateBatch(): host refused to raise max_execution_time; proceeding with the existing limit');
+        }
 
         $upload_dir = wp_get_upload_dir();
         $base_dir   = rtrim($upload_dir['basedir'], '/\\');

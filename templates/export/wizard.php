@@ -431,7 +431,7 @@ $deployguard_tooltip = function (string $full): string {
                     <div id="deployguard-folder-grid-root" style="display:none;margin-top:14px"></div>
                 </div>
 
-                <div class="deployguard-section deployguard-full-file-row">
+                <div id="deployguard-ext-filter-full" class="deployguard-section deployguard-full-file-row">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('exclude_file_extensions')); ?></p>
                     <fieldset>
                         <?php foreach ($ext_options as $ext => $label) :
@@ -446,14 +446,6 @@ $deployguard_tooltip = function (string $full): string {
                         <label><?php echo esc_html(Strings::get('additional_ext_label_full')); ?></label><br>
                         <input type="text" id="deployguard-custom-ext-full" class="regular-text" placeholder="mp4, iso, dmg" />
                     </p>
-                </div>
-
-                <div class="deployguard-section deployguard-full-file-row">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('chunked_build_label')); ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-chunked-build" />
-                        <?php echo esc_html(Strings::get('chunked_build_desc')); ?>
-                    </label>
                 </div>
 
                 <!-- Package Name deliberately last — it's the one field that
@@ -500,7 +492,19 @@ $deployguard_tooltip = function (string $full): string {
             <p class="deployguard-panel-title"><?php echo esc_html(Strings::get('building_package_title')); ?></p>
             <div class="deployguard-progress-wrap">
                 <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
-                <p id="deployguard-progress-label">0%</p>
+                <div style="display:flex;align-items:center;margin:4px 0 0">
+                    <!-- Same rotating spinner used next to the Scan button (see
+                         export-wizard.js's showScanningIndicator()) — reused here so a
+                         tick loop whose progress% legitimately holds flat for a while
+                         (e.g. the chunked-scan phase, which can't compute a real
+                         percentage until it's done) still visibly shows activity rather
+                         than looking frozen. A sibling of #deployguard-progress-label,
+                         not a child — updateProgress() sets that label's textContent
+                         wholesale on every tick, which would otherwise wipe this out.
+                         Shown/hidden by showProgress()/poll(). -->
+                    <span id="deployguard-build-spinner" class="deployguard-spinner" aria-hidden="true" style="display:none;margin:0 6px 0 0"></span>
+                    <p id="deployguard-progress-label" style="margin:0">0%</p>
+                </div>
             </div>
             <p id="deployguard-verbose-toggle-wrap" style="margin:6px 0">
                 <label>

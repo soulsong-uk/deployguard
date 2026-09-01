@@ -139,6 +139,39 @@ class Environment
     }
 
     /**
+     * Strips a source site's table prefix off a full table name, if present —
+     * e.g. 'wp_posts' with prefix 'wp_' becomes 'posts'. Also defined,
+     * identically, as DeployGuard\Sql\TableHelper::stripPrefix() on the plugin
+     * side — this installer runs with no WordPress loaded and its own separate
+     * autoloader, so it can't reference that class; keep both in sync if this
+     * ever changes. Returns $table unchanged if it doesn't start with $prefix.
+     */
+    public static function stripPrefix(string $table, string $prefix): string
+    {
+        if ($prefix !== '' && strncmp($table, $prefix, strlen($prefix)) === 0) {
+            return substr($table, strlen($prefix));
+        }
+        return $table;
+    }
+
+    /**
+     * Validates a plugin/theme slug read from the backup ZIP's own manifest —
+     * attacker-influenceable JSON inside the package, not re-derived from the
+     * ZIP's actual contents — before it's used to build a filesystem path.
+     * Mirrors ImportManager::sanitizeSlugs() on the WordPress side exactly
+     * (same pattern, same '.'/'..' rejection); that method's own docblock
+     * explains why a crafted slug like '..' or '../mu-plugins' must be
+     * rejected outright rather than merely character-filtered.
+     */
+    public static function safeSlug(string $slug): ?string
+    {
+        if ($slug === '' || $slug === '.' || $slug === '..' || preg_match('/^[A-Za-z0-9._-]+$/', $slug) !== 1) {
+            return null;
+        }
+        return $slug;
+    }
+
+    /**
      * Drops a self-deleting mu-plugin that regenerates any attachment's image
      * sizes missing on disk (see ThumbnailRegenerator — same class the live
      * in-admin restore uses, delegated to rather than duplicated here so
@@ -168,7 +201,10 @@ class Environment
      */
     public static function dropRegenThumbsMuPlugin(string $mu_dir): void
     {
-        @mkdir($mu_dir, 0755, true);
+        // WP_Filesystem is never an option here — this whole installer runs
+        // before WordPress loads (see this file's own class-level note), so
+        // there's no fallback the way the live plugin's Fs.php wrapper has.
+        @mkdir($mu_dir, 0755, true); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
         $regen_thumbs_deadline = time() + 7 * 86400;
         file_put_contents(
             $mu_dir . DIRECTORY_SEPARATOR . 'deployguard-regen-thumbs.php',

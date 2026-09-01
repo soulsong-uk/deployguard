@@ -46,6 +46,11 @@ class SqlExporter
 {
     const CHUNK_SIZE = 2000;
 
+    // exportTableChunk()'s default per-tick wall-clock budget. Named so
+    // ExportManager can pass it through ServerLimits::tickBudget() rather
+    // than repeating the literal 5.0 at the call site.
+    const CHUNK_MAX_SECONDS = 5.0;
+
     // Options rows above this size are skipped on export. SqlImporter reads its
     // source SQL file line-by-line and only checks its own 512KB chunk boundary
     // (SqlImporter::CHUNK_BYTES) *between* lines — a single oversized serialized
@@ -105,30 +110,26 @@ class SqlExporter
         // ImportManager::tickSql() treats a missing posts.sql as a sign of a
         // corrupt package/failed extraction (it's the one file always expected
         // to exist, even empty), so an empty file here is what makes an
-        // options/widgets-only export importable rather than rejected.
+        // options/widgets-only export importable rather than rejected. Handled
+        // here rather than inside writeChunk() since no other export*() method
+        // has this "must exist even when empty" requirement.
         if (empty($post_types)) {
             fclose($handle);
             return ['row_count' => 0, 'post_ids' => [], 'done' => true, 'total' => 0];
         }
-
-        $sql   = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $post_ids_by_type);
-        $rows  = $wpdb->get_results($sql, ARRAY_A);
-        $count = 0;
-
-        $post_ids = [];
-        foreach ($rows as $row) {
-            $post_ids[] = (int) $row['ID'];
-            $values     = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
         fclose($handle);
 
-        $total = (int) $wpdb->get_var($this->qb->postsCountQuery($post_types, $post_ids_by_type));
+        $sql    = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $post_ids_by_type);
+        $result = $this->writeChunk('posts', $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
+        }
+
+        $post_ids = array_map(static fn(array $row): int => (int) $row['ID'], $result['rows']);
+        $total    = (int) $wpdb->get_var($this->qb->postsCountQuery($post_types, $post_ids_by_type));
 
         return [
-            'row_count' => $count,
+            'row_count' => $result['count'],
             'post_ids'  => $post_ids,
             'done'      => ($offset + self::CHUNK_SIZE) >= $total,
             'total'     => $total,
@@ -140,39 +141,7 @@ class SqlExporter
      */
     public function exportPostmeta(array $post_ids, int $offset, string $tmp_path): array
     {
-        global $wpdb;
-
-        if (empty($post_ids)) {
-            return ['row_count' => 0, 'done' => true];
-        }
-
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
-        }
-
-        $sql   = $this->qb->postmetaQuery($post_ids, $offset, self::CHUNK_SIZE);
-        $rows  = $wpdb->get_results($sql, ARRAY_A);
-        $count = 0;
-
-        foreach ($rows as $row) {
-            $values = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
-        fclose($handle);
-
-        $placeholders = implode(',', array_fill(0, count($post_ids), '%d'));
-        $total        = (int) $wpdb->get_var(
-            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}postmeta` WHERE `post_id` IN ($placeholders)", ...$post_ids)
-        );
-
-        return [
-            'row_count' => $count,
-            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
-            'total'     => $total,
-        ];
+        return $this->exportMetaByIds('postmeta', 'post_id', $post_ids, $offset, $tmp_path, [$this->qb, 'postmetaQuery']);
     }
 
     /**
@@ -180,39 +149,7 @@ class SqlExporter
      */
     public function exportTermMeta(array $term_ids, int $offset, string $tmp_path): array
     {
-        global $wpdb;
-
-        if (empty($term_ids)) {
-            return ['row_count' => 0, 'done' => true];
-        }
-
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
-        }
-
-        $sql   = $this->qb->termmetaQuery($term_ids, $offset, self::CHUNK_SIZE);
-        $rows  = $wpdb->get_results($sql, ARRAY_A);
-        $count = 0;
-
-        foreach ($rows as $row) {
-            $values = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}termmeta` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
-        fclose($handle);
-
-        $placeholders = implode(',', array_fill(0, count($term_ids), '%d'));
-        $total        = (int) $wpdb->get_var(
-            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}termmeta` WHERE `term_id` IN ($placeholders)", ...$term_ids)
-        );
-
-        return [
-            'row_count' => $count,
-            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
-            'total'     => $total,
-        ];
+        return $this->exportMetaByIds('termmeta', 'term_id', $term_ids, $offset, $tmp_path, [$this->qb, 'termmetaQuery']);
     }
 
     /**
@@ -293,24 +230,13 @@ class SqlExporter
     {
         global $wpdb;
 
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        $sql    = $this->qb->menuTermsQuery($offset, self::CHUNK_SIZE);
+        $result = $this->writeChunk('terms', $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
         }
 
-        $sql       = $this->qb->menuTermsQuery($offset, self::CHUNK_SIZE);
-        $rows      = $wpdb->get_results($sql, ARRAY_A);
-        $term_ids  = [];
-        $count     = 0;
-
-        foreach ($rows as $row) {
-            $term_ids[] = (int) $row['term_id'];
-            $values     = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}terms` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
-        fclose($handle);
+        $term_ids = array_map(static fn(array $row): int => (int) $row['term_id'], $result['rows']);
 
         $total = (int) $wpdb->get_var(
             "SELECT COUNT(*) FROM `{$wpdb->prefix}terms` t
@@ -319,7 +245,7 @@ class SqlExporter
         );
 
         return [
-            'row_count' => $count,
+            'row_count' => $result['count'],
             'term_ids'  => $term_ids,
             'done'      => ($offset + self::CHUNK_SIZE) >= $total,
             'total'     => $total,
@@ -334,32 +260,27 @@ class SqlExporter
         global $wpdb;
 
         if (empty($term_ids)) {
-            return ['row_count' => 0, 'done' => true, 'term_taxonomy_ids' => []];
+            return ['row_count' => 0, 'done' => true, 'term_taxonomy_ids' => [], 'total' => 0];
         }
 
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        $sql    = $this->qb->termTaxonomyQuery($term_ids, $offset, self::CHUNK_SIZE);
+        $result = $this->writeChunk('term_taxonomy', $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
         }
 
-        $sql      = $this->qb->termTaxonomyQuery($term_ids, $offset, self::CHUNK_SIZE);
-        $rows     = $wpdb->get_results($sql, ARRAY_A);
-        $tt_ids   = [];
-        $count    = 0;
+        $tt_ids = array_map(static fn(array $row): int => (int) $row['term_taxonomy_id'], $result['rows']);
 
-        foreach ($rows as $row) {
-            $tt_ids[] = (int) $row['term_taxonomy_id'];
-            $values   = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}term_taxonomy` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
-        fclose($handle);
+        $placeholders = implode(',', array_fill(0, count($term_ids), '%d'));
+        $total        = (int) $wpdb->get_var(
+            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}term_taxonomy` WHERE `term_id` IN ($placeholders)", ...$term_ids)
+        );
 
         return [
-            'row_count'        => $count,
+            'row_count'         => $result['count'],
             'term_taxonomy_ids' => $tt_ids,
-            'done'             => true,
+            'done'              => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'             => $total,
         ];
     }
 
@@ -402,35 +323,21 @@ class SqlExporter
      */
     public function exportTermsByIds(array $term_ids, int $offset, string $tmp_path): array
     {
-        global $wpdb;
-
         if (empty($term_ids)) {
             return ['row_count' => 0, 'term_ids' => [], 'done' => true, 'total' => 0];
         }
 
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        $sql    = $this->qb->termsByIdsQuery($term_ids, $offset, self::CHUNK_SIZE);
+        $result = $this->writeChunk('terms', $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
         }
 
-        $sql  = $this->qb->termsByIdsQuery($term_ids, $offset, self::CHUNK_SIZE);
-        $rows = $wpdb->get_results($sql, ARRAY_A);
-        $ids  = [];
-        $count = 0;
-
-        foreach ($rows as $row) {
-            $ids[]  = (int) $row['term_id'];
-            $values = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}terms` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
-        }
-
-        fclose($handle);
-
+        $ids   = array_map(static fn(array $row): int => (int) $row['term_id'], $result['rows']);
         $total = count($term_ids);
 
         return [
-            'row_count' => $count,
+            'row_count' => $result['count'],
             'term_ids'  => $ids,
             'done'      => ($offset + self::CHUNK_SIZE) >= $total,
             'total'     => $total,
@@ -446,29 +353,40 @@ class SqlExporter
         global $wpdb;
 
         if (empty($post_ids) && empty($tt_ids)) {
-            return ['row_count' => 0, 'done' => true];
+            return ['row_count' => 0, 'done' => true, 'total' => 0];
         }
 
-        $handle = $this->openHandle($tmp_path);
-        if (!$handle) {
-            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        $sql    = $this->qb->termRelationshipsQuery($post_ids, $tt_ids, $offset, self::CHUNK_SIZE);
+        $result = $this->writeChunk('term_relationships', $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
         }
 
-        $sql   = $this->qb->termRelationshipsQuery($post_ids, $tt_ids, $offset, self::CHUNK_SIZE);
-        $rows  = $wpdb->get_results($sql, ARRAY_A);
-        $count = 0;
-
-        foreach ($rows as $row) {
-            $values = $this->rowToValues($row);
-            fwrite($handle, "INSERT INTO `{$wpdb->prefix}term_relationships` VALUES(" . implode(', ', $values) . ");\n");
-            $count++;
+        // Mirrors termRelationshipsQuery()'s own WHERE shape exactly (object_id
+        // IN post_ids OR term_taxonomy_id IN tt_ids) so 'done' is computed
+        // against the same result set the paginated SELECT above draws from —
+        // this is the row count that was previously never checked at all,
+        // hardcoding 'done' => true and silently truncating at one CHUNK_SIZE
+        // page on any site with more term_relationships rows than that.
+        $clauses = [];
+        $params  = [];
+        if (!empty($post_ids)) {
+            $clauses[] = '`object_id` IN (' . implode(',', array_fill(0, count($post_ids), '%d')) . ')';
+            $params    = array_merge($params, $post_ids);
         }
-
-        fclose($handle);
+        if (!empty($tt_ids)) {
+            $clauses[] = '`term_taxonomy_id` IN (' . implode(',', array_fill(0, count($tt_ids), '%d')) . ')';
+            $params    = array_merge($params, $tt_ids);
+        }
+        $total = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM `{$wpdb->prefix}term_relationships` WHERE " . implode(' OR ', $clauses),
+            ...$params
+        ));
 
         return [
-            'row_count' => $count,
-            'done'      => true,
+            'row_count' => $result['count'],
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
         ];
     }
 
@@ -666,9 +584,20 @@ class SqlExporter
      * @param resource $handle    Open file handle (append mode).
      * @param string   $table     Full table name (with DB prefix).
      * @param int      $offset    Row offset to start from.
-     * @return array ['rows_written' => int, 'done' => bool, 'new_offset' => int]
+     * @return array ['rows_written' => int, 'done' => bool, 'new_offset' => int, 'bytes' => int]
+     *   'bytes' is the file's true byte size at return, via fstat($handle) —
+     *   NOT ftell($handle), which on at least one real platform (Windows)
+     *   does not reliably report the absolute position on an append-mode
+     *   handle (observed: ftell() returns a count relative to this handle's
+     *   own writes, starting from 0, rather than the pre-existing file's
+     *   true end-of-file position — confirmed via a standalone repro before
+     *   this was caught by tests/sql-export-idempotency-test.php). The
+     *   caller persists this as a high-water mark so a retried tick from the
+     *   same $offset can truncate back to it first, discarding rows written
+     *   by an attempt whose new_offset was never actually acknowledged (see
+     *   ExportManager's tickFullSqlTable() docblock).
      */
-    public function exportTableChunk($handle, string $table, int $offset, float $maxSeconds = 5.0): array
+    public function exportTableChunk($handle, string $table, int $offset, float $maxSeconds = self::CHUNK_MAX_SECONDS): array
     {
         global $wpdb;
 
@@ -709,10 +638,13 @@ class SqlExporter
             fwrite($handle, "\n");
         }
 
+        $stat = fstat($handle);
+
         return [
             'rows_written' => $total_written,
             'done'         => $done,
             'new_offset'   => $offset,
+            'bytes'        => $stat['size'],
         ];
     }
 
@@ -730,5 +662,73 @@ class SqlExporter
             $values[] = is_null($value) ? 'NULL' : $this->helper->escapeValue($value);
         }
         return $values;
+    }
+
+    /**
+     * Shared open→query→write-INSERT→close skeleton every export*() method
+     * below repeats with only the table name and query differing. Runs $sql,
+     * writes each result row as an INSERT into $table via the temp file, and
+     * returns the row count plus the raw rows themselves — callers that need
+     * to collect specific column values (post_ids, term_ids, etc.) do that
+     * from the returned rows rather than this helper needing to know about
+     * them. exportOptions() is NOT built on this — it conditionally SKIPS
+     * writing certain rows (oversized/overly-complex option values), which
+     * doesn't fit a helper whose whole contract is "write every row".
+     *
+     * @return array{count: int, rows: array[]}|array{error: string}
+     */
+    private function writeChunk(string $table, string $sql, string $tmp_path): array
+    {
+        global $wpdb;
+
+        $handle = $this->openHandle($tmp_path);
+        if (!$handle) {
+            return ['error' => 'Cannot open temp file: ' . $tmp_path];
+        }
+
+        $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $count = 0;
+        foreach ($rows as $row) {
+            $values = $this->rowToValues($row);
+            fwrite($handle, "INSERT INTO `{$wpdb->prefix}{$table}` VALUES(" . implode(', ', $values) . ");\n");
+            $count++;
+        }
+        fclose($handle);
+
+        return ['count' => $count, 'rows' => $rows];
+    }
+
+    /**
+     * Shared body of exportPostmeta()/exportTermMeta() — ~95% identical apart
+     * from the table name and which column scopes the affected rows. Both
+     * paginate via writeChunk() then compute a real total (and therefore a
+     * real 'done') via a COUNT query scoped to the same ID list.
+     *
+     * @param int[] $ids
+     */
+    private function exportMetaByIds(string $table, string $id_column, array $ids, int $offset, string $tmp_path, callable $query_builder): array
+    {
+        global $wpdb;
+
+        if (empty($ids)) {
+            return ['row_count' => 0, 'done' => true];
+        }
+
+        $sql    = $query_builder($ids, $offset, self::CHUNK_SIZE);
+        $result = $this->writeChunk($table, $sql, $tmp_path);
+        if (isset($result['error'])) {
+            return $result;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $total        = (int) $wpdb->get_var(
+            $wpdb->prepare("SELECT COUNT(*) FROM `{$wpdb->prefix}{$table}` WHERE `{$id_column}` IN ($placeholders)", ...$ids)
+        );
+
+        return [
+            'row_count' => $result['count'],
+            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'total'     => $total,
+        ];
     }
 }

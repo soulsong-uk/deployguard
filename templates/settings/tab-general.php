@@ -1,0 +1,35 @@
+<?php
+/**
+ * Settings screen — "General" tab content. Required unconditionally (this
+ * is the default tab) from templates/settings/index.php, which computes
+ * every local variable used below ($domain_root_display, etc.) before the
+ * tab switch — see that file for the full variable setup this tab relies on.
+ */
+defined('ABSPATH') || exit;
+?>
+<div class="deployguard-card">
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('General', 'deployguard'); ?></p>
+        <p><?php esc_html_e('Site-wide DeployGuard settings.', 'deployguard'); ?></p>
+
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <?php wp_nonce_field('deployguard_general_nonce'); ?>
+            <input type="hidden" name="action" value="deployguard_save_general" />
+            <input type="hidden" name="tab" value="general" />
+
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
+                    <td>
+                        <input type="text" name="deployguard_domain_root" class="regular-text" value="<?php echo esc_attr($domain_root_display); ?>" />
+                        <p class="description">
+                            <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-...deployguard.zip"). This shows the value currently in use — edit it to override, or clear the field to go back to auto-detecting it from your site URL.', 'deployguard'); ?>
+                        </p>
+                    </td>
+                </tr>
+            </table>
+
+            <?php submit_button(__('Save General Settings', 'deployguard')); ?>
+        </form>
+    </div>
+</div>

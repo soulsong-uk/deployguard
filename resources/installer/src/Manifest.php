@@ -25,6 +25,18 @@ use DeployGuard\Installer\Sql\ValueTokenizer;
 class Manifest
 {
     /**
+     * Matches a plugin's main file path exactly as WordPress itself identifies
+     * a plugin ('slug/main-file.php' or a flat 'file.php'), used to validate
+     * plugin-file-path strings read from this manifest (or from POSTed
+     * installer-wizard input) before they're trusted. Also defined, identically,
+     * as DeployGuard\Import\ImportManager::PLUGIN_FILE_PATTERN on the plugin
+     * side — this installer runs with no WordPress loaded and its own separate
+     * autoloader, so it can't reference that class; keep both in sync if this
+     * ever changes.
+     */
+    public const PLUGIN_FILE_PATTERN = '#^[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?\.php$#';
+
+    /**
      * Confines a POSTed zip path to DEPLOYGUARD_INSTALLER_ROOT — the destination
      * directory the installer's own dg-installer/ folder sits inside, not the
      * installer's own folder.

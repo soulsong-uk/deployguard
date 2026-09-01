@@ -56,21 +56,7 @@ class TickSqlAction
 
         // Build search/replace pairs from all known source URLs (both protocols each),
         // plus an http→https normalisation pass when the destination is https.
-        $search  = [];
-        $replace = [];
-        foreach (array_unique(array_filter([$source_url, $aux_source_url])) as $src) {
-            $search[] = preg_replace('#^https?://#i', 'https://', $src);
-            $search[] = preg_replace('#^https?://#i', 'http://',  $src);
-            $replace[] = $dest_url;
-            $replace[] = $dest_url;
-        }
-        // If dest is https, also upgrade any lingering http:// references to the dest domain
-        $dst_http = preg_replace('#^https?://#i', 'http://', $dest_url);
-        if ($dest_url !== '' && $dst_http !== $dest_url) {
-            $search[]  = $dst_http;
-            $replace[] = $dest_url;
-        }
-        $do_replace = $dest_url !== '' && !empty($search);
+        ['search' => $search, 'replace' => $replace] = $this->buildUrlPairs([$source_url, $aux_source_url], $dest_url);
 
         // Compute destination table name
         $full_table = $tables[$idx];
@@ -84,9 +70,7 @@ class TickSqlAction
         if (!preg_match('/^[A-Za-z0-9_]+$/', $full_table)) {
             throw new \Exception('Backup contains an invalid table name — refusing to import.');
         }
-        $short_table = (strlen($src_prefix) > 0 && strncmp($full_table, $src_prefix, strlen($src_prefix)) === 0)
-            ? substr($full_table, strlen($src_prefix))
-            : $full_table;
+        $short_table = Environment::stripPrefix($full_table, $src_prefix);
         $dest_table  = $dest_prefix . $short_table;
 
         // Rewrite table-prefix-embedded meta_key/option_name values — WordPress core
@@ -112,6 +96,11 @@ class TickSqlAction
             $search[]  = $src_prefix . $suffix;
             $replace[] = $dest_prefix . $suffix;
         }
+        // Recomputed here (not just once, above) since the prefix-remap pairs
+        // just above are appended after the URL pairs and can make $search
+        // non-empty on their own. Safe to check $search alone without also
+        // re-checking $dest_url !== '' — buildUrlPairs() already guarantees
+        // it never contributed anything when $dest_url was blank.
         $do_replace = !empty($search);
 
         // Extract SQL file from ZIP to tmp on first access
@@ -251,8 +240,16 @@ class TickSqlAction
                 throw new \Exception('The restored database is missing the wp_options table — this backup package is incomplete. Re-export from the source site and try again.');
             }
 
-            // Force siteurl and home to the destination URL
-            $conn_done->query("UPDATE `{$pfx}options` SET option_value = '{$dest_esc}' WHERE option_name IN ('siteurl', 'home')");
+            // Force siteurl and home to the destination URL. Guarded against a
+            // blank dest_url — StartAction now rejects that up front, but this
+            // is the actual write that would otherwise blank out siteurl/home
+            // (unlike buildUrlPairs() below, which already treats a blank
+            // dest_url as a no-op), so it gets its own explicit check rather
+            // than trusting that guard is the only way to reach this point
+            // (e.g. a state file written by an older installer version).
+            if (($state['dest_url'] ?? '') !== '') {
+                $conn_done->query("UPDATE `{$pfx}options` SET option_value = '{$dest_esc}' WHERE option_name IN ('siteurl', 'home')");
+            }
             $conn_done->query("DELETE FROM `{$pfx}options` WHERE option_name = 'rewrite_rules'");
 
             // Update wp_posts.guid for all known source URL variants.
@@ -262,18 +259,15 @@ class TickSqlAction
             // Not fatal if wp_posts is missing (unlike wp_options above) — skip quietly,
             // same reasoning as the getStream()===false skip during table import itself.
             if ($this->tableExists($conn_done, $pfx . 'posts')) {
-                $guid_searches = [];
-                foreach (array_unique(array_filter([$state['source_url'] ?? '', $state['aux_source_url'] ?? ''])) as $src) {
-                    $guid_searches[] = preg_replace('#^https?://#i', 'https://', $src);
-                    $guid_searches[] = preg_replace('#^https?://#i', 'http://',  $src);
-                }
-                // Also normalise any http:// references to the dest domain when dest is https
-                $dst_http = preg_replace('#^https?://#i', 'http://', $state['dest_url'] ?? '');
-                if ($dst_http !== ($state['dest_url'] ?? '')) {
-                    $guid_searches[] = $dst_http;
-                }
-                foreach (array_unique($guid_searches) as $search) {
-                    if ($search === '' || $search === ($state['dest_url'] ?? '')) { continue; }
+                $guid_pairs = $this->buildUrlPairs(
+                    [$state['source_url'] ?? '', $state['aux_source_url'] ?? ''],
+                    $state['dest_url'] ?? ''
+                );
+                foreach ($guid_pairs['search'] as $i => $search) {
+                    // $replace is always $state['dest_url'] here (buildUrlPairs()
+                    // never maps to anything else) — reuse the already-escaped
+                    // $dest_esc from above rather than re-escaping per iteration.
+                    if ($search === $guid_pairs['replace'][$i]) { continue; }
                     $s_esc = mysqli_real_escape_string($conn_done, $search);
                     $conn_done->query("UPDATE `{$pfx}posts` SET guid = REPLACE(guid, '{$s_esc}', '{$dest_esc}')");
                 }
@@ -388,6 +382,54 @@ class TickSqlAction
         $safe   = mysqli_real_escape_string($conn, $table);
         $result = $conn->query("SHOW TABLES LIKE '{$safe}'");
         return $result instanceof \mysqli_result && $result->num_rows > 0;
+    }
+
+    /**
+     * Builds search/replace pairs rewriting one or more known source URLs to
+     * a single destination: both http and https variants of each source URL,
+     * plus a normalisation pass for any lingering http://{dest} reference
+     * when the destination itself is https. Shared by the per-row SQL
+     * rewrite pass in run() and the wp_posts.guid pass above — previously
+     * two independently-maintained copies of this exact logic in this file.
+     *
+     * Returns empty pairs outright when $dest_url is blank — folding this
+     * guard in here (rather than leaving it to each caller) is the actual
+     * fix for a real bug this method's extraction surfaced: run()'s own
+     * $do_replace flag was computed twice, and the second computation
+     * (after appending table-prefix-remap pairs) dropped the
+     * `$dest_url !== ''` condition the first one had, so a blank dest_url
+     * could have replaced every source-URL occurrence in the whole restored
+     * database with an empty string. Guaranteeing empty search/replace
+     * arrays here whenever $dest_url is blank makes every caller's
+     * "!empty($search)" check correct by construction instead of relying on
+     * each one to separately remember the guard.
+     *
+     * @param string[] $source_urls
+     * @return array{search: string[], replace: string[]}
+     */
+    private function buildUrlPairs(array $source_urls, string $dest_url): array
+    {
+        if ($dest_url === '') {
+            return ['search' => [], 'replace' => []];
+        }
+
+        $search = [];
+        foreach (array_unique(array_filter($source_urls)) as $src) {
+            $search[] = preg_replace('#^https?://#i', 'https://', $src);
+            $search[] = preg_replace('#^https?://#i', 'http://',  $src);
+        }
+        $search  = array_values(array_unique($search));
+        $replace = array_fill(0, count($search), $dest_url);
+
+        // Also normalise any lingering http:// references to the dest domain
+        // when dest is https.
+        $dst_http = preg_replace('#^https?://#i', 'http://', $dest_url);
+        if ($dst_http !== $dest_url) {
+            $search[]  = $dst_http;
+            $replace[] = $dest_url;
+        }
+
+        return ['search' => $search, 'replace' => $replace];
     }
 
     /**

@@ -11,32 +11,11 @@
 
     var S = window.DeployGuardStrings.importHistory;
 
-    function ajax(action, data, onSuccess, onError) {
-        var body = new FormData();
-        body.append('action', action);
-        body.append('nonce', deployguard.nonce);
-        for (var k in data) {
-            if (Object.prototype.hasOwnProperty.call(data, k)) {
-                var val = data[k];
-                // Matches packages.js's/import-wizard.js's ajax() convention —
-                // FormData.append() would otherwise coerce an array to a single
-                // comma-joined string (Array#toString), which PHP's $_POST
-                // would then see as one scalar, not a real array.
-                if (Array.isArray(val)) {
-                    val.forEach(function (v) { body.append(k + '[]', v); });
-                } else {
-                    body.append(k, val);
-                }
-            }
-        }
-        fetch(deployguard.ajax_url, { method: 'POST', body: body })
-            .then(function (r) { return r.json(); })
-            .then(function (resp) {
-                if (resp.success) { onSuccess(resp.data); }
-                else { onError((resp.data && resp.data.message) || S.errorUnknown); }
-            })
-            .catch(function (e) { onError(e.message || S.errorNetwork); });
-    }
+    // Shared ajax()/escHtml() — see util.js's own docblock. This screen's
+    // ajax() previously had none of the reverse-proxy-timeout or hung-request
+    // protections export-wizard.js/import-wizard.js already had.
+    var ajax    = window.DeployGuardUtil.ajax;
+    var escHtml = window.DeployGuardUtil.escHtml;
 
     function showError(msg) {
         var el = document.getElementById('deployguard-imp-error');
@@ -83,12 +62,6 @@
         var pad = function (n) { return n < 10 ? '0' + n : String(n); };
         return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
              + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-    }
-
-    function escHtml(str) {
-        return String(str)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
     function formatStatusBadge(status) {
@@ -245,8 +218,12 @@
                 // unmistakable the rollback happened and every row on the page
                 // (status badges, other pending entries) reflects the real post-
                 // rollback state rather than relying on this one AJAX re-fetch.
-                ajax('deployguard_import_rollback', {}, function () {
-                    alert(S.rollbackCompleteAlert);
+                ajax('deployguard_import_rollback', {}, function (data) {
+                    // TableSwapper::doRollbackSwap() sets this when one or more
+                    // tables had no backup to restore from (see its own docblock) —
+                    // a real, if rare, partial-rollback case that must not look
+                    // identical to a clean one.
+                    alert((data && data.warning) ? data.warning : S.rollbackCompleteAlert);
                     location.reload();
                 }, function (err) {
                     btn.disabled = false;
