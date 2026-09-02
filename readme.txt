@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.46
+Stable tag: 1.8.47
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,11 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.47 =
+* Fix: Deploy Change Tracking's "Reset Current Export Baseline" description and confirmation text described the opposite of what it actually does
+* Fix: Divi Library content could keep showing as "changed" in Deploy Change Tracking no matter how many times the baseline was reset, since Divi's Library post type wasn't loaded on the admin-ajax/admin-post requests those actions use
+* Change: shortened the internal prefix used for temporary/backup database tables during import (deployguard_ to dgrd_) to leave more headroom within MySQL's 64-character table name limit
 
 = 1.8.46 =
 * Add: Packages screen "View Contents" button shows an expandable summary of what's inside each package (plugins, themes, posts, files, settings, database, media), including whether each plugin is bundled or will be restored via WordPress.org

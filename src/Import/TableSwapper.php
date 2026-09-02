@@ -45,8 +45,8 @@ use DeployGuard\Runtime\ServerLimits;
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, Squiz.PHP.DiscouragedFunctions.Discouraged
 class TableSwapper
 {
-    const TMP_PREFIX    = 'deployguard_tmp_';
-    const BACKUP_PREFIX = 'deployguard_bak_';
+    const TMP_PREFIX    = 'dgrd_tmp_';
+    const BACKUP_PREFIX = 'dgrd_bak_';
 
     private TableHelper $helper;
 
@@ -56,11 +56,11 @@ class TableSwapper
     }
 
     /**
-     * Builds a deployguard_bak_{timestamp}_{suffix} table name, kept within
+     * Builds a dgrd_bak_{timestamp}_{suffix} table name, kept within
      * MySQL's 64-character identifier limit. The straightforward
      * concatenation (prefix + BACKUP_PREFIX + 14-digit timestamp + '_' +
      * suffix) has 31 characters more fixed overhead than the corresponding
-     * deployguard_tmp_{suffix} name's 16 — a gap wide enough that a real
+     * dgrd_tmp_{suffix} name's 16 — a gap wide enough that a real
      * WooCommerce install's stock table names (e.g.
      * `wc_product_download_directories`, `woocommerce_attribute_taxonomies`,
      * `woocommerce_downloadable_product_permissions`) fit under the tmp
@@ -142,7 +142,7 @@ class TableSwapper
 
         // Written before the loop below runs (not after) so that a mid-loop PHP
         // timeout or fatal still leaves a trackable, roll-back-able pending backup
-        // instead of orphaning deployguard_bak_* tables with nothing pointing at
+        // instead of orphaning dgrd_bak_* tables with nothing pointing at
         // them — those would otherwise be silently DROPped by
         // ImportCleanupHooks::sweepOrphanedTables() 24h later with no way to know
         // they were the only surviving copy of the pre-restore data.
@@ -216,7 +216,7 @@ class TableSwapper
 
             if ($wpdb->query("RENAME TABLE {$this->helper->backquote($tmp_table)} TO {$this->helper->backquote($live_table)}") === false) {
                 // Worst case: the live table above was already dropped and its backup
-                // (deployguard_bak_{$timestamp}_{$table}) exists but never got renamed
+                // (dgrd_bak_{$timestamp}_{$table}) exists but never got renamed
                 // into place. Say so explicitly rather than a generic error — this
                 // needs to be findable for manual recovery, not just logged.
                 return $this->abortSwap($wpdb, $timestamp, $done, $table,
@@ -358,7 +358,7 @@ class TableSwapper
         // stops here rather than proceeding to merge new content on top of it.
         if (!$this->clearStaleMenus($timestamp)) {
             $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
-            return ['error' => 'Import failed while clearing stale navigation menu content — the destination\'s menu tables may be left partially cleared. Check the pre-import backup tables (deployguard_bak_' . $timestamp . '_stalemenu_*) for manual recovery, and see the PHP error log for the exact query that failed.'];
+            return ['error' => 'Import failed while clearing stale navigation menu content — the destination\'s menu tables may be left partially cleared. Check the pre-import backup tables (dgrd_bak_' . $timestamp . '_stalemenu_*) for manual recovery, and see the PHP error log for the exact query that failed.'];
         }
 
         foreach ($tables as $table) {
@@ -373,7 +373,7 @@ class TableSwapper
             // ensureTempTable() (SqlImporter) unconditionally creates the tmp table from the
             // live table's own schema regardless of whether the source .sql file had any rows
             // (e.g. a Selective export with no post types selected still ships a 0-byte
-            // posts.sql, and the tick loop still creates deployguard_tmp_posts for it). Without
+            // posts.sql, and the tick loop still creates dgrd_tmp_posts for it). Without
             // this check that table runs through the full backup/merge/$touched cycle as a
             // no-op and gets wrongly recorded as "touched" in Import History. Treat zero staged
             // rows the same as the tmp table not existing at all.
@@ -424,7 +424,7 @@ class TableSwapper
 
             // Drop the tmp table now that its rows are merged — it holds nothing useful
             // beyond this point in a successful import. doRollbackUpsert() already has a
-            // graceful fallback to the deployguard_bak_* backup table when tmp is gone (it just
+            // graceful fallback to the dgrd_bak_* backup table when tmp is gone (it just
             // can't remove brand-new rows the import added, only restore overwritten ones),
             // so this trades a small amount of rollback precision for never leaving stale
             // staging tables in the live database (they were previously showing up in
@@ -510,9 +510,9 @@ class TableSwapper
      * and a new import superseding an unresolved older one are all this same
      * operation, distinguished only by $reason.
      *
-     * Deliberately does NOT touch deployguard_tmp_* tables: unlike
-     * deployguard_bak_{timestamp}_{table}, tmp tables are NOT timestamp-namespaced
-     * — the same deployguard_tmp_{table} name is reused by every import run. This
+     * Deliberately does NOT touch dgrd_tmp_* tables: unlike
+     * dgrd_bak_{timestamp}_{table}, tmp tables are NOT timestamp-namespaced
+     * — the same dgrd_tmp_{table} name is reused by every import run. This
      * method is called as the very first step of swap()/upsert() (to supersede any
      * still-pending prior backup) *after* the current import's own tick loop has
      * already staged fresh data into those same tmp tables — dropping them here
@@ -605,14 +605,14 @@ class TableSwapper
      * and other content doesn't). Backs up the COMPLETE current live nav_menu_item
      * posts/postmeta/term_relationships/terms/term_taxonomy — not just rows
      * overlapping the incoming package, unlike the regular per-table backup below —
-     * into dedicated `deployguard_bak_{timestamp}_stalemenu_*` tables (a distinct
+     * into dedicated `dgrd_bak_{timestamp}_stalemenu_*` tables (a distinct
      * naming suffix so these never collide with the regular per-run backup tables
      * for the same tables), then deletes them from live. The existing per-table
      * merge loop in upsert() then runs unchanged and populates the fresh tmp
      * content into what's now empty space, with nothing old left behind.
      *
      * A no-op whenever this import doesn't touch menus at all (no
-     * deployguard_tmp_term_taxonomy table, or it has no nav_menu row) — every other
+     * dgrd_tmp_term_taxonomy table, or it has no nav_menu row) — every other
      * selective import is completely unaffected.
      *
      * @param string $timestamp Same run timestamp upsert() uses for its own
@@ -851,7 +851,7 @@ class TableSwapper
 
     /**
      * Build a WHERE clause that selects the live rows affected by the given tmp table.
-     * $tmp is the unquoted full table name (prefix + deployguard_tmp_ + short).
+     * $tmp is the unquoted full table name (prefix + dgrd_tmp_ + short).
      */
     private function affectedRowsWhere(string $tmp, string $short): string
     {

@@ -486,7 +486,7 @@ window.DeployGuardStrings = {
         trackingSettingsChanged: function (label) { return label + ' changed'; },
         resetBaselineButton: 'Reset Current Export Baseline',
         resetBaselineExplanation: 'Already deployed everything above some other way? Reset the baseline instead of exporting it again.',
-        resetBaselineConfirm: 'Reset the export baseline? DeployGuard will forget what\'s already been deployed — every post type, media file, menu, and setting will show as "changed" the next time you open this page, until you deploy again. This only affects DeployGuard\'s own tracking data; nothing on this site or any destination site is changed or deleted.',
+        resetBaselineConfirm: 'Reset the export baseline? DeployGuard will mark everything currently on this site as already deployed — nothing will show as "changed" the next time you open this page until you make further edits. This only affects DeployGuard\'s own tracking data; nothing on this site or any destination site is changed or deleted.',
         resetBaselineFailedError: 'Could not reset the tracking baseline.',
         resetSelectedButton: 'Reset Selected',
         resetSelectedConfirm: 'Mark only the currently checked items as up to date, without exporting anything? Unchecked items will keep showing as changed.',

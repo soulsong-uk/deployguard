@@ -53,7 +53,7 @@ foreach ($deployguard_option_prefixes as $deployguard_prefix) {
 // the accept/rollback/expiry lifecycle drops them as it resolves each import —
 // but uninstall is the last chance to avoid leaving permanent DB debris behind
 // if that cleanup never ran (e.g. a pending import at the moment of uninstall).
-foreach (['deployguard_bak_', 'deployguard_tmp_'] as $deployguard_table_prefix) {
+foreach (['dgrd_bak_', 'dgrd_tmp_'] as $deployguard_table_prefix) {
     $deployguard_like  = $wpdb->esc_like($wpdb->prefix . $deployguard_table_prefix) . '%';
     $deployguard_found = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $deployguard_like));
     foreach ($deployguard_found as $deployguard_table) {

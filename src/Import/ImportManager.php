@@ -26,10 +26,10 @@ defined('ABSPATH') || exit;
  * earlier two-phase negative-placeholder technique that silently corrupted
  * data on the `bigint UNSIGNED` columns involved). Actually applying the
  * imported data to live tables happens in TableSwapper, not here — this
- * class only populates deployguard_tmp_* tables and then calls swap()/upsert().
+ * class only populates dgrd_tmp_* tables and then calls swap()/upsert().
  *
  * Direct, uncached $wpdb queries throughout (staging-table existence checks,
- * bulk remap UPDATEs, per-row conflict lookups) — deployguard_tmp_* tables
+ * bulk remap UPDATEs, per-row conflict lookups) — dgrd_tmp_* tables
  * are this plugin's own internal staging tables, with no WP_Query/get_post()
  * equivalent. Table names are always $wpdb->prefix plus this plugin's own
  * hardcoded TableSwapper::TMP_PREFIX constant + a fixed suffix (never
@@ -183,7 +183,7 @@ class ImportManager
                 // reject anything else rather than let it reach either a path or a query.
                 //
                 // Also excludes DeployGuard's own transient staging/rollback tables
-                // (deployguard_tmp_*/deployguard_bak_*) — SqlExporter::getAllTables()
+                // (dgrd_tmp_*/dgrd_bak_*) — SqlExporter::getAllTables()
                 // is supposed to keep these out of every export already, but a stray
                 // leftover slipping through (an older package, a hand-edited manifest,
                 // a future export-side regression) must never get written onto a
@@ -1106,7 +1106,7 @@ class ImportManager
      * checklist, mirroring the standalone installer's identical Preflight-step
      * feature (resources/installer/src/Manifest.php::readActivePluginsFromBackup()) —
      * but this runs inside a fully booted WordPress, after every table has
-     * already been staged into deployguard_tmp_* tables (see tickRestoreTable()),
+     * already been staged into dgrd_tmp_* tables (see tickRestoreTable()),
      * so unlike the installer (which has to tokenize raw SQL text before
      * WordPress even exists) this can just read the already-correctly-
      * unserialized value straight out of the tmp options table.
@@ -2598,7 +2598,7 @@ class ImportManager
      * applied at all, so there's nothing to revert on the live site.
      *
      * Previously this window had no on-demand cleanup at all — navigating away
-     * left deployguard_tmp_* tables and the tmp directory to be swept only by
+     * left dgrd_tmp_* tables and the tmp directory to be swept only by
      * the hourly cron, hours to 24h+ later (see ImportCleanupHooks).
      */
     public function cancel(string $job_id): void
@@ -2761,7 +2761,7 @@ class ImportManager
         // direct wp_posts / wp_options writes — neither is covered by the normal options
         // snapshot (wp_options rows named in the export's whitelist only; theme_mods_ isn't
         // in that list unless "Theme & Plugin Settings" was also selected) or the table-swap
-        // rollback (only tracks the exported deployguard_tmp_* tables, and the custom_css post isn't
+        // rollback (only tracks the exported dgrd_tmp_* tables, and the custom_css post isn't
         // one of them since it's applied here via direct SQL, not the normal row-merge path).
         $mods_key_for_snapshot = 'theme_mods_' . $stylesheet;
         update_option('deployguard_customcss_pre_import', [
@@ -2841,7 +2841,7 @@ class ImportManager
     // =========================================================================
 
     /**
-     * After the postmeta tick completes, update deployguard_tmp_postmeta.post_id to use
+     * After the postmeta tick completes, update dgrd_tmp_postmeta.post_id to use
      * destination IDs rather than source IDs for any pages remapped by overwriteBySlug.
      *
      * Without this, postmeta for a remapped page (e.g. source_id=100 → dest_id=45)
@@ -2910,7 +2910,7 @@ class ImportManager
     }
 
     /**
-     * After the termmeta tick completes, update deployguard_tmp_termmeta.term_id to use
+     * After the termmeta tick completes, update dgrd_tmp_termmeta.term_id to use
      * destination IDs rather than source IDs for any terms remapped by resolveTerm().
      *
      * Without this, term meta for a remapped term (e.g. source_id=100 → dest_id=45)
@@ -3200,7 +3200,7 @@ class ImportManager
     }
 
     /**
-     * After the term_relationships tick completes, update deployguard_tmp_term_relationships so
+     * After the term_relationships tick completes, update dgrd_tmp_term_relationships so
      * object_id/term_taxonomy_id reference destination IDs rather than source IDs for any
      * rows shifted by overwriteBySlug()/resolveTermTaxonomy().
      *

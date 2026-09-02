@@ -41,11 +41,11 @@ defined('ABSPATH') || exit;
             <?php submit_button(__('Save Change Tracking Settings', 'deployguard')); ?>
         </form>
 
-        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-top:12px" onsubmit="return confirm('<?php echo esc_js(__('Reset the export baseline? DeployGuard will forget what\'s already been deployed — every post type, media file, menu, and setting will show as "changed" the next time you open the Export Wizard, until you deploy again. This only affects DeployGuard\'s own tracking data; nothing on this site or any destination site is changed or deleted.', 'deployguard')); ?>');">
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-top:12px" onsubmit="return confirm('<?php echo esc_js(__('Reset the export baseline? DeployGuard will mark everything currently on this site as already deployed — nothing will show as "changed" the next time you open the Export Wizard, until you make further edits. This only affects DeployGuard\'s own tracking data; nothing on this site or any destination site is changed or deleted.', 'deployguard')); ?>');">
             <?php wp_nonce_field('deployguard_reset_deploy_baseline_nonce'); ?>
             <input type="hidden" name="action" value="deployguard_reset_deploy_baseline" />
             <p class="description" style="margin-bottom:8px">
-                <?php esc_html_e('Clears DeployGuard\'s memory of what\'s already been deployed — the next Export Wizard visit will treat all content and settings as changed until you deploy again. Useful the first time you\'re setting this up, or if the destination site was changed outside DeployGuard and the tracker no longer reflects reality.', 'deployguard'); ?>
+                <?php esc_html_e('Marks everything currently on this site as already deployed, so the next Export Wizard visit shows nothing as changed until you make further edits. Useful the first time you\'re setting this up, or if the destination site was updated outside DeployGuard and the tracker no longer reflects reality.', 'deployguard'); ?>
             </p>
             <?php submit_button(__('Reset Current Export Baseline', 'deployguard'), 'secondary', 'submit', false); ?>
         </form>

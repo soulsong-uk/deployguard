@@ -121,9 +121,18 @@ class DeployTracker
     /**
      * Seed every trackable category's "last exported" point to right now —
      * used on first plugin activation, when the Settings toggle is switched
-     * from off to on, and by the Settings page's manual "Reset current
-     * export baseline" button. Unlike updateAfterExport(), this always
-     * covers everything regardless of what any specific export job included.
+     * from off to on, and by the manual "Reset Current Export Baseline"
+     * button (Settings → Features and the Tracking Deploy panel): marks
+     * everything currently on the site as already deployed, so nothing
+     * shows as changed until something genuinely changes further. This is
+     * the intended, correct behavior for that button — do not confuse this
+     * with a "clear my tracking history" action; there is no such feature
+     * (a category with no stored baseline is treated as "changed since
+     * forever" — see this class's own top-of-file docblock — which is why
+     * an actual clear would show everything as changed instead, the
+     * opposite of what "Reset Current Export Baseline" is for). Unlike
+     * updateAfterExport(), this always covers everything regardless of what
+     * any specific export job included.
      */
     public function resetAll(): void
     {
@@ -790,7 +799,20 @@ class DeployTracker
         $map = [];
 
         // Divi's et_-prefixed template/library types — dynamically discovered,
-        // not a fixed list, matching resolveDiviTemplatePostTypes() exactly.
+        // not a fixed list, matching resolveDiviTemplatePostTypes() exactly,
+        // including its et_builder_load_library() call: Divi only registers
+        // its classic Library post type (et_pb_layout) on a handful of
+        // specific wp-admin pages, deliberately skipped on admin-ajax.php/
+        // admin-post.php requests — both of which are exactly how this method
+        // gets called (Settings → Features's reset button, the Tracking
+        // Deploy AJAX reset, and activation). Without this, et_pb_layout
+        // would silently vanish from tracking on those requests while still
+        // being diffed on the admin.php page load that renders the panel,
+        // making it look permanently "changed" no matter how many times the
+        // baseline is reset.
+        if (function_exists('et_builder_load_library')) {
+            et_builder_load_library();
+        }
         $et_types = array_values(array_filter(
             get_post_types(),
             static fn(string $pt): bool => strncmp($pt, 'et_', 3) === 0

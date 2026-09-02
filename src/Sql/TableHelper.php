@@ -86,7 +86,7 @@ class TableHelper
     /**
      * Strips every `CONSTRAINT `name`` FOREIGN KEY clause from a SHOW CREATE
      * TABLE statement, for use when cloning a table into a staging/backup
-     * copy (TableSwapper's deployguard_bak_ or deployguard_tmp_ tables). Two
+     * copy (TableSwapper's dgrd_bak_ or dgrd_tmp_ tables). Two
      * independent, real failure modes a cloned FK clause causes, neither
      * relevant to a staging/backup copy that's never subject to live
      * referential-integrity requirements: (1) InnoDB foreign key CONSTRAINT

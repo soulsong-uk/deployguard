@@ -428,9 +428,12 @@ class SettingsAdmin
     }
 
     /**
-     * The Misc tab's manual "Reset Current Export Baseline" button — always
-     * runs regardless of the on/off toggle above, since it's an explicit,
-     * deliberate action (see DeployTracker::resetAll()'s docblock).
+     * The Features tab's manual "Reset Current Export Baseline" button —
+     * always runs regardless of the on/off toggle above, since it's an
+     * explicit, deliberate action (see DeployTracker::resetAll()'s
+     * docblock: marks everything currently on the site as already
+     * deployed, so nothing shows as changed until something changes
+     * further).
      */
     public function resetDeployBaseline(): void
     {

@@ -10,7 +10,7 @@ use DeployGuard\Export\ExportState;
 /**
  * Hourly backstop for the accept/rollback lifecycle: auto-accepts a pending
  * import backup after 24h with no user decision, and sweeps any orphaned
- * deployguard_bak_* / deployguard_tmp_* tables that ended up untracked by the
+ * dgrd_bak_* / dgrd_tmp_* tables that ended up untracked by the
  * deployguard_last_backup_* options (e.g. left behind by a bug, a crashed
  * request, or an older plugin version predating this cleanup). Also runs
  * ExportState's and ImportState's own cleanup() methods — both existed but
@@ -24,7 +24,7 @@ use DeployGuard\Export\ExportState;
  * by default) — never touches manual backups or regular exports.
  *
  * Direct SHOW TABLES/DROP TABLE queries throughout — sweeping orphaned
- * deployguard_bak_ / deployguard_tmp_ staging tables is inherently schema-
+ * dgrd_bak_ / dgrd_tmp_ staging tables is inherently schema-
  * level maintenance with no WP_Query/dbDelta() equivalent. Table names come
  * from $wpdb->prefix plus this plugin's own hardcoded TableSwapper::
  * TMP_PREFIX/BACKUP_PREFIX constants (never external input) or, for the
@@ -54,7 +54,7 @@ class ImportCleanupHooks
 
     /**
      * Immediate (no age gate, unlike sweepOrphanedTables()'s 24h-old cron sweep)
-     * cleanup of deployguard_tmp_* / deployguard_bak_* tables — called by
+     * cleanup of dgrd_tmp_* / dgrd_bak_* tables — called by
      * ExportManager right before a Full Backup builds its table list, so a
      * lingering staging table from a crashed/abandoned import never sits around
      * until the next hourly cron. Only acts when there is definitively no
@@ -104,7 +104,7 @@ class ImportCleanupHooks
     }
 
     /**
-     * Defense-in-depth: directly scan for deployguard_bak_* / deployguard_tmp_*
+     * Defense-in-depth: directly scan for dgrd_bak_* / dgrd_tmp_*
      * tables older than 24h that aren't the currently-tracked pending backup
      * (which expireStalePendingBackup() above already handles), and drop them.
      */
@@ -138,7 +138,7 @@ class ImportCleanupHooks
             $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
         }
 
-        // deployguard_tmp_* tables carry no embedded timestamp — fall back to
+        // dgrd_tmp_* tables carry no embedded timestamp — fall back to
         // information_schema.TABLES.CREATE_TIME. Skip (never guess) if it's
         // unavailable, rather than risk dropping a tmp table an in-flight
         // import is still using.

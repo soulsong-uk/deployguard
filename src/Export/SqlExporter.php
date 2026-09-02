@@ -558,7 +558,7 @@ class SqlExporter
 
     /**
      * Return all non-view table names in the database, excluding this plugin's own
-     * transient staging/rollback tables (deployguard_tmp_*, deployguard_bak_*). Those exist only
+     * transient staging/rollback tables (dgrd_tmp_*, dgrd_bak_*). Those exist only
      * momentarily during/immediately after an import for merging and rollback — by
      * the time any export runs they're either stale leftovers (pre-cleanup bug,
      * since fixed in TableSwapper::upsert()) or a site-specific rollback snapshot,

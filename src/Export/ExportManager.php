@@ -907,7 +907,7 @@ class ExportManager
                 'theme_info'  => $theme_info,
             ];
         } elseif ($job->full_backup) {
-            // getAllTables() already excludes deployguard_tmp_*/deployguard_bak_*
+            // getAllTables() already excludes dgrd_tmp_*/dgrd_bak_*
             // from the table LIST regardless, but this also actually DROPS any
             // lingering ones (from a crashed/abandoned import) right before that
             // list is built, rather than leaving that to the next hourly cron —
