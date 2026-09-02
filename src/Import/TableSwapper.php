@@ -367,6 +367,17 @@ class TableSwapper
             $bak  = $this->buildBackupTableName($table, $timestamp);
 
             if (!$this->helper->tableExists($tmp)) {
+                // Mirrors swap()'s own equivalent WP_DEBUG log (see its "no staging
+                // table" branch) — upsert() previously had no diagnostic trail at
+                // all for this skip, making a mismatch between what SqlImporter
+                // staged and what this expects to find here (e.g. a stale
+                // opcache still running an old TMP_PREFIX value on one file but
+                // not another after a direct file-copy deploy) silently look
+                // identical to "this table legitimately had nothing to import."
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                    error_log("[DEPLOYGUARD] upsert(): no staging table for \"{$table}\" ({$tmp}) — skipping.");
+                }
                 continue;
             }
 
@@ -376,8 +387,20 @@ class TableSwapper
             // posts.sql, and the tick loop still creates dgrd_tmp_posts for it). Without
             // this check that table runs through the full backup/merge/$touched cycle as a
             // no-op and gets wrongly recorded as "touched" in Import History. Treat zero staged
-            // rows the same as the tmp table not existing at all.
+            // rows the same as the tmp table not existing at all for backup/merge/$touched
+            // purposes — but unlike a genuinely nonexistent table (the `continue` above,
+            // which has nothing to clean up), this one really does exist on disk and must
+            // still be dropped here, or it lingers permanently: nothing else in the normal
+            // accept/rollback flow ever revisits a table this loop skipped over. Confirmed
+            // live — a Selective Deploy with no actual term/nav/category changes left
+            // dgrd_tmp_term_relationships (created empty by ensureTempTable() regardless)
+            // behind indefinitely.
             if ((int) $wpdb->get_var('SELECT COUNT(*) FROM ' . $this->helper->backquote($tmp)) === 0) {
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                    error_log("[DEPLOYGUARD] upsert(): \"{$table}\" ({$tmp}) staged zero rows — dropping and skipping.");
+                }
+                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp)}");
                 continue;
             }
 

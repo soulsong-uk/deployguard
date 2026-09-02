@@ -2397,12 +2397,17 @@ class ImportManager
             // library's metadata wholesale, so there's no cheaper way to know
             // whether it's needed than just checking. A Selective Deploy only
             // runs it when Media Files was actually part of THIS import
-            // ($job->include_media) — gated, unlike full_restore, because
+            // ($data['has_media'], set from the package's own manifest at
+            // job-init time — see $state->set()'s 'has_media' key above;
+            // ImportJob itself has no include_media property at all, unlike
+            // ExportJob, so reading $job->include_media here always silently
+            // evaluated false via a PHP warning rather than ever gating
+            // anything real) — gated, unlike full_restore, because
             // scanForMissing() walks every attachment site-wide regardless of
             // what changed, and most selective deploys don't touch media at
             // all; running a full-library scan after every one of those would
             // be pure overhead for no benefit.
-            if ($job->full_restore || $job->include_media) {
+            if ($job->full_restore || !empty($data['has_media'])) {
                 $response['regen_thumbs'] = true;
             }
 

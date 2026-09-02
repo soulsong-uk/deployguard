@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.47
+Stable tag: 1.8.48
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,12 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.48 =
+* Fix: a Selective Deploy import with no actual term, nav, or category changes could leave an empty dgrd_tmp_term_relationships staging table behind after accepting
+* Fix: large SQL files in a package (e.g. WooCommerce product attribute/term/option data) could silently fail to extract during import instead of erroring, since the whole file was read into memory at once - extraction now streams to disk in chunks regardless of file size
+* Fix: a PHP warning from a nonexistent property meant Selective Deploy imports that included media files never correctly triggered the post-import missing-thumbnail check
+* Add: diagnostic logging (under WP_DEBUG) when import accept skips a staging table, to make this kind of issue traceable from the PHP error log
 
 = 1.8.47 =
 * Fix: Deploy Change Tracking's "Reset Current Export Baseline" description and confirmation text described the opposite of what it actually does

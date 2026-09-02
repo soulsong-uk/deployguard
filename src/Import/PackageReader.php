@@ -79,6 +79,25 @@ class PackageReader
     /**
      * Extract a named SQL file from the package to a local path.
      */
+    /**
+     * Streams a zip entry straight to disk rather than reading it whole into a
+     * PHP string first — this class's own docblock predates this method being
+     * used for real SQL dumps rather than just the small manifest.json, and
+     * getFromName() decompresses the ENTIRE entry into memory before returning
+     * anything. Confirmed live on a WooCommerce site: terms.sql/term_taxonomy.sql/
+     * termmeta.sql/options.sql (large product-attribute/term/autoloaded-option
+     * data) failed extraction while posts.sql/postmeta.sql/term_relationships.sql
+     * — smaller for that particular catalog — succeeded, silently skipping every
+     * downstream table with no clear error (getFromName() returns false rather
+     * than a PHP fatal, so this looked like ordinary missing content rather than
+     * an extraction failure until TableSwapper::upsert()'s own diagnostic
+     * logging traced it back here). ZipArchive::getStream() decompresses on
+     * read, in chunks, so memory use stays bounded by CHUNK_BYTES regardless of
+     * the entry's real size — the same reasoning SqlImporter::importFile()'s own
+     * line-by-line read and ChunkedWriter already apply on the export side.
+     */
+    private const EXTRACT_CHUNK_BYTES = 1048576; // 1 MB
+
     public function extractSqlFile(string $archive_path, string $dest_path): bool
     {
         $zip = new \ZipArchive();
@@ -86,14 +105,39 @@ class PackageReader
             return false;
         }
 
-        $content = $zip->getFromName($archive_path);
-        $zip->close();
-
-        if (false === $content) {
+        $in = $zip->getStream($archive_path);
+        if (!$in) {
+            $zip->close();
             return false;
         }
 
-        return file_put_contents($dest_path, $content) !== false;
+        $out = fopen($dest_path, 'wb');
+        if (!$out) {
+            fclose($in);
+            $zip->close();
+            return false;
+        }
+
+        $ok = true;
+        while (!feof($in)) {
+            $chunk = fread($in, self::EXTRACT_CHUNK_BYTES);
+            if ($chunk === false || ($chunk !== '' && fwrite($out, $chunk) === false)) {
+                $ok = false;
+                break;
+            }
+        }
+
+        fclose($in);
+        fclose($out);
+        $zip->close();
+
+        if (!$ok) {
+            // Never leave a truncated file for the caller to mistake for a
+            // complete, valid extraction.
+            @unlink($dest_path);
+        }
+
+        return $ok;
     }
 
     private function detectConflicts(array $manifest): array
