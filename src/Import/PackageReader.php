@@ -77,26 +77,34 @@ class PackageReader
     }
 
     /**
-     * Extract a named SQL file from the package to a local path.
-     */
-    /**
      * Streams a zip entry straight to disk rather than reading it whole into a
      * PHP string first — this class's own docblock predates this method being
      * used for real SQL dumps rather than just the small manifest.json, and
      * getFromName() decompresses the ENTIRE entry into memory before returning
-     * anything. Confirmed live on a WooCommerce site: terms.sql/term_taxonomy.sql/
-     * termmeta.sql/options.sql (large product-attribute/term/autoloaded-option
-     * data) failed extraction while posts.sql/postmeta.sql/term_relationships.sql
-     * — smaller for that particular catalog — succeeded, silently skipping every
-     * downstream table with no clear error (getFromName() returns false rather
-     * than a PHP fatal, so this looked like ordinary missing content rather than
-     * an extraction failure until TableSwapper::upsert()'s own diagnostic
-     * logging traced it back here). ZipArchive::getStream() decompresses on
-     * read, in chunks, so memory use stays bounded by CHUNK_BYTES regardless of
-     * the entry's real size — the same reasoning SqlImporter::importFile()'s own
+     * anything. ZipArchive::getStream() decompresses on read, in chunks, so
+     * memory use stays bounded by EXTRACT_CHUNK_BYTES regardless of the entry's
+     * real size — the same reasoning SqlImporter::importFile()'s own
      * line-by-line read and ChunkedWriter already apply on the export side.
+     *
+     * Returns false both when the entry genuinely doesn't exist in the package
+     * (e.g. options.sql is only ever written when at least one settings group
+     * was actually exported — see ExportManager::tickSqlOptions()) and when it
+     * exists but extraction failed — callers that need to tell those two apart
+     * (a missing-and-expected-to-be-missing file is not an error; a
+     * present-but-failed-to-extract one is) must check entryExists() first.
      */
     private const EXTRACT_CHUNK_BYTES = 1048576; // 1 MB
+
+    public function entryExists(string $archive_path): bool
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($this->zip_path) !== true) {
+            return false;
+        }
+        $exists = $zip->locateName($archive_path) !== false;
+        $zip->close();
+        return $exists;
+    }
 
     public function extractSqlFile(string $archive_path, string $dest_path): bool
     {
@@ -118,10 +126,34 @@ class PackageReader
             return false;
         }
 
-        $ok = true;
+        $ok               = true;
+        $consecutive_empty = 0;
         while (!feof($in)) {
             $chunk = fread($in, self::EXTRACT_CHUNK_BYTES);
-            if ($chunk === false || ($chunk !== '' && fwrite($out, $chunk) === false)) {
+            if ($chunk === false) {
+                $ok = false;
+                break;
+            }
+            if ($chunk === '') {
+                // fread() can return '' one call before feof() reports true on
+                // some stream wrappers — loop again to let the feof() check
+                // above end it cleanly, rather than treating a single empty
+                // read as failure. Bounded, not unconditional: a genuinely
+                // stuck stream (never reaches EOF) would otherwise spin here
+                // forever instead of failing.
+                if (++$consecutive_empty > 3) {
+                    $ok = false;
+                    break;
+                }
+                continue;
+            }
+            $consecutive_empty = 0;
+            // fwrite() returns the number of BYTES written, not a bool — a
+            // short write (disk full, quota) is not `false` and would
+            // otherwise pass the old `!== false` check while silently
+            // truncating the extracted file, which the caller would then
+            // treat as a complete, valid extraction.
+            if (fwrite($out, $chunk) !== strlen($chunk)) {
                 $ok = false;
                 break;
             }

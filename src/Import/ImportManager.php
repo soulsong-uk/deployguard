@@ -172,6 +172,27 @@ class ImportManager
                 return $state->id();
             }
 
+            // Every dgrd_tmp_* name is shared by every import run (no timestamp
+            // namespacing), so the moment THIS job starts staging, any staging
+            // table still on disk from an earlier run stops being that run's —
+            // and stops being safe. Two distinct things go wrong if it's left:
+            //   1. upsert() is always called with the full SQL_FILES table list,
+            //      but tickSql() skips any table this package has no .sql for —
+            //      so a stale tmp table from an earlier import would be picked
+            //      up and merged into live by THIS import, silently re-applying
+            //      (or reverting) content this package never contained.
+            //   2. doRollbackUpsert() uses the tmp table as its authoritative
+            //      "which rows did this import touch" reference. A tmp table
+            //      refilled by a different run would make it delete live rows
+            //      the pending backup never actually touched.
+            // Clearing here — before a single row is staged — is the only
+            // point where dropping them is unambiguously safe (see
+            // TableSwapper::commitBackup()'s own docblock for why the same
+            // drop can't be done from inside upsert() itself). Covers both the
+            // full_restore and selective branches below; the file-only modes
+            // above never stage any DB tables at all.
+            (new TableSwapper())->invalidateStagedTables();
+
             if ($job->full_restore) {
                 $source_prefix = $manifest['source']['db_prefix'] ?? $wpdb->prefix;
 
@@ -265,7 +286,17 @@ class ImportManager
                 $extract_errors = [];
                 foreach (self::SQL_FILES as $key => [$archive_path, $table]) {
                     $ok = $reader->extractSqlFile($archive_path, $tmp_dir . '/' . $table . '.sql');
-                    if (!$ok) {
+                    // A missing entry is expected and non-fatal here — options.sql/
+                    // terms.sql/term_taxonomy.sql/termmeta.sql are only ever written
+                    // by the export in the first place when there was something to
+                    // put in them (see ExportManager::tickSqlOptions() and
+                    // SqlExporter's term/termmeta export methods, all of which skip
+                    // creating the file entirely for an empty set) — a Selective
+                    // Deploy that didn't touch settings/terms simply won't have
+                    // these files, and that's correct, not a failure. Only an entry
+                    // that's genuinely PRESENT in the package but failed to extract
+                    // (corruption, a truncated/partial write) is worth logging.
+                    if (!$ok && $reader->entryExists($archive_path)) {
                         $extract_errors[] = $archive_path;
                     }
                 }
@@ -2604,7 +2635,10 @@ class ImportManager
      *
      * Previously this window had no on-demand cleanup at all — navigating away
      * left dgrd_tmp_* tables and the tmp directory to be swept only by
-     * the hourly cron, hours to 24h+ later (see ImportCleanupHooks).
+     * the hourly cron, hours to 24h+ later (see ImportCleanupHooks). The next
+     * import's own init() (invalidateStagedTables()) is now also a guaranteed
+     * cleanup point regardless, but this explicit call still means a cancelled
+     * import doesn't leave debris sitting around in the meantime.
      */
     public function cancel(string $job_id): void
     {

@@ -558,11 +558,15 @@ class SqlExporter
 
     /**
      * Return all non-view table names in the database, excluding this plugin's own
-     * transient staging/rollback tables (dgrd_tmp_*, dgrd_bak_*). Those exist only
-     * momentarily during/immediately after an import for merging and rollback — by
-     * the time any export runs they're either stale leftovers (pre-cleanup bug,
-     * since fixed in TableSwapper::upsert()) or a site-specific rollback snapshot,
-     * neither of which is meaningful on a destination site.
+     * transient staging/rollback tables (dgrd_tmp_*, dgrd_bak_*). dgrd_bak_* is
+     * always a site-specific rollback snapshot, never meaningful on a
+     * destination site. dgrd_tmp_* now legitimately lives for a whole
+     * accept/rollback pending window (TableSwapper::upsert() keeps it on
+     * purpose, to support a complete rollback that can remove rows an import
+     * added, not just revert rows it overwrote — see its own docblock) rather
+     * than only "momentarily during/immediately after an import" as before —
+     * either way it's this site's own in-progress staging state, not content
+     * a destination should ever receive.
      *
      * @return string[]
      */

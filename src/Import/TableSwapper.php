@@ -25,6 +25,31 @@ use DeployGuard\Runtime\ServerLimits;
  * cycles (see ImportHistory) that accept, rollback, and supersede all
  * resolve and log correctly under normal (non-colliding) dev→deploy use.
  *
+ * A fourth slot option, deployguard_last_backup_staging_intact, carries its
+ * own invariant: present ⇒ every {prefix}dgrd_tmp_* table currently in the
+ * database was staged by the pending backup named in
+ * deployguard_last_backup_timestamp, and nothing has staged over them since.
+ * This exists because upsert() (unlike swap()) now KEEPS its tmp tables
+ * through the whole pending window rather than dropping them right after
+ * merging — they're the only record of which rows an import ADDED as
+ * opposed to overwrote, and a complete rollback needs to remove the former
+ * as well as revert the latter (see upsert()'s and doRollbackUpsert()'s own
+ * docblocks). But dgrd_tmp_{table} names are NOT timestamp-namespaced — the
+ * same name is reused by every import run — so a tmp table's mere presence
+ * is never enough to prove it belongs to the pending run once another run
+ * could plausibly have started since. This one flag answers that for every
+ * consumer at once: doRollbackUpsert() trusts tmp only while it's set,
+ * commitBackup() may only drop tmp tables while it's set (see its own
+ * docblock for the 'superseded' hazard this specifically guards against),
+ * and ImportCleanupHooks' 24h sweep exempts a still-pending run's tables from
+ * its orphan check only while it's set. Written by upsert() before its merge
+ * loop runs; cleared by ImportManager::init() at the start of every new
+ * DB-staging import (invalidateStagedTables()), by doSwap() (a swap-mode
+ * backup never has usable staging tables to begin with), and by
+ * clearBackupOptions(). Absence is the safe default — never written as
+ * `false`, only ever deleted — so a crash between statements can only ever
+ * leave the safe (degrade-to-bak-only) state, never the dangerous one.
+ *
  * Every query in this class builds table identifiers via TableHelper::backquote()
  * (doubles embedded backticks — correct, verified in a full security audit) rather
  * than $wpdb->prepare()'s newer %i placeholder. Deliberately left this way rather
@@ -149,6 +174,13 @@ class TableSwapper
         update_option('deployguard_last_backup_timestamp', $timestamp, false);
         update_option('deployguard_last_backup_tables', $tables, false);
         update_option('deployguard_last_backup_mode', 'swap', false);
+
+        // A swap-mode pending backup never has usable staging tables — RENAME
+        // consumes each tmp table into place as the new live table, so there
+        // is nothing left to retain for it — the marker must never be left set
+        // for one. Belt-and-braces: init() and commitBackup('superseded') have
+        // both already cleared it by this point regardless.
+        delete_option('deployguard_last_backup_staging_intact');
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
@@ -313,6 +345,14 @@ class TableSwapper
      * Backup: only the affected rows are saved, not whole tables, so rollback is
      * surgical and doesn't wipe unrelated content.
      *
+     * Rollback is driven from two sources, not one: the dgrd_bak_ table
+     * supplies the ORIGINAL content of rows that already existed, and the
+     * retained dgrd_tmp_ table (see the per-table loop's own comment on why
+     * it's no longer dropped after a successful merge) supplies the complete
+     * set of IDs this import touched — including rows it created, which
+     * appear in no backup by definition. Both are needed for a rollback that
+     * actually removes new content instead of only reverting changed content.
+     *
      * @param string[] $tables  Short table names without DB prefix
      */
     public function upsert(array $tables): array
@@ -340,6 +380,25 @@ class TableSwapper
         update_option('deployguard_last_backup_timestamp', $timestamp, false);
         update_option('deployguard_last_backup_tables', $tables, false);
         update_option('deployguard_last_backup_mode', 'upsert', false);
+
+        // Claims every dgrd_tmp_* table now in the database as this run's own
+        // (see the option's invariant in invalidateStagedTables()'s own
+        // docblock). Written here, before the merge loop, for the same reason
+        // the three pointer options above are: a mid-loop fatal must still
+        // leave a pending backup whose staging tables are known-good, not an
+        // unmarked one that silently degrades to a bak-only rollback.
+        update_option('deployguard_last_backup_staging_intact', true, false);
+
+        // Recorded here too, not just at the end — ImportHistory::record() with
+        // the same $id (the timestamp) replaces rather than duplicates, so the
+        // final call below still refines this down to $touched on success. Without
+        // this, a mid-loop PHP fatal/timeout (which never reaches that final call,
+        // and which abortUpsert() below can no longer be relied on alone to cover —
+        // see its own updated docblock) left the pointer options set with NO
+        // ImportHistory entry at all, and the Import History page's Accept/Rollback
+        // UI renders solely from a 'pending' history row — so the pending backup
+        // existed in the database with no way to act on it from the UI.
+        ImportHistory::record($timestamp, time(), 'upsert', $tables);
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
 
@@ -439,21 +498,34 @@ class TableSwapper
                 // Stop here rather than continuing to merge further tables once one
                 // has failed — term_relationships/postmeta etc. depend on posts/terms
                 // already being correct, and continuing compounds the damage rather
-                // than limiting it. The tmp table for the failed table is deliberately
-                // left in place (not dropped) for troubleshooting/manual recovery.
+                // than limiting it. Every table's tmp (including this failing one) is
+                // retained through the pending window regardless of outcome now, so
+                // this is no longer a special case — but it's still worth stating that
+                // the FAILED table's staging data specifically survives for
+                // troubleshooting, and abortUpsert() lists it in
+                // deployguard_last_backup_tables so a rollback can still drive off it.
                 return $this->abortUpsert($wpdb, $timestamp, $touched, $table,
                     "failed to merge it into the live site ({$wpdb->last_error})");
             }
 
-            // Drop the tmp table now that its rows are merged — it holds nothing useful
-            // beyond this point in a successful import. doRollbackUpsert() already has a
-            // graceful fallback to the dgrd_bak_* backup table when tmp is gone (it just
-            // can't remove brand-new rows the import added, only restore overwritten ones),
-            // so this trades a small amount of rollback precision for never leaving stale
-            // staging tables in the live database (they were previously showing up in
-            // subsequent Full Backups via SqlExporter::getAllTables()).
-            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp)}");
-
+            // The tmp table is deliberately KEPT past its merge, until this import
+            // is accepted, rolled back, expired, or superseded. It is the only
+            // record of which rows this import ADDED as opposed to overwrote: the
+            // dgrd_bak_* table above holds only rows that already existed on live,
+            // so a rollback driven from it alone restores what was overwritten but
+            // silently leaves every brand-new post/term/relationship in place —
+            // which is not a complete rollback. Retaining tmp is what lets
+            // doRollbackUpsert() delete by the complete touched-ID set and then
+            // restore just the pre-existing subset from bak, landing exactly on
+            // the pre-import state.
+            //
+            // Cleaned up at every real exit from the pending state: commitBackup()
+            // (accept/expiry) drops it, doRollbackUpsert() drops it as it consumes
+            // it, ImportManager::init() drops it when a new import starts, and
+            // ImportCleanupHooks' 24h sweep is the final backstop. The stale-
+            // staging-table leak this drop was originally added for is closed by
+            // init()'s clean slate instead, which also covers tables an aborted
+            // run never reached.
             $touched[] = $table;
         }
 
@@ -477,20 +549,34 @@ class TableSwapper
 
     /**
      * Shared abort path for upsert()'s per-table loop — re-enables FK checks,
-     * records whatever tables were already fully merged before the failure (so
-     * they still roll back correctly rather than being lost along with the
-     * error), and returns a precise error naming the table and the exact step
-     * that failed.
+     * records whatever tables were already fully merged before the failure PLUS
+     * the failing table itself (so they still roll back/accept correctly rather
+     * than being lost along with the error), and returns a precise error naming
+     * the table and the exact step that failed.
+     *
+     * Including $failed_table matters: backupAffectedRows() already creates that
+     * table's own dgrd_bak_* backup BEFORE mergeIntoLive() runs, so a merge
+     * failure still leaves a real backup table on disk — previously excluded
+     * from deployguard_last_backup_tables here, so nothing could ever find it
+     * again (commitBackup() wouldn't drop it, doRollbackUpsert() wouldn't
+     * restore from it). Harmless to include even when backupAffectedRows()
+     * itself was what failed (no real bak table exists in that case) —
+     * doRollbackUpsert()/commitBackup() already tolerate a listed table with no
+     * actual bak/tmp present.
+     *
+     * Always calls ImportHistory::record() now (previously skipped when $touched
+     * was empty) — $tracked below is never empty, it always contains at least
+     * $failed_table, so there is always something for the Accept/Rollback UI to
+     * act on rather than a pending backup with no visible history entry.
      *
      * @param string[] $touched  Tables already fully merged before this failure.
      */
     private function abortUpsert($wpdb, string $timestamp, array $touched, string $failed_table, string $reason): array
     {
         $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
-        update_option('deployguard_last_backup_tables', $touched, false);
-        if (!empty($touched)) {
-            ImportHistory::record($timestamp, time(), 'upsert', $touched);
-        }
+        $tracked = array_values(array_unique(array_merge($touched, [$failed_table])));
+        update_option('deployguard_last_backup_tables', $tracked, false);
+        ImportHistory::record($timestamp, time(), 'upsert', $tracked);
         return ['error' => 'Import aborted while processing "' . $failed_table . '": ' . $reason . '.'
             . (empty($touched) ? ' No live tables were changed.' : ' Already merged before the failure: ' . implode(', ', $touched) . '.')];
     }
@@ -508,7 +594,13 @@ class TableSwapper
         $tables    = get_option('deployguard_last_backup_tables', []);
         $mode      = get_option('deployguard_last_backup_mode', 'swap');
 
-        if (!$timestamp || empty($tables)) {
+        // Keyed on $timestamp alone — see commitBackup()'s identical fix and its
+        // own comment for why an empty $tables list is a real, valid pending
+        // state (e.g. a settings/media/plugin-files-only Selective Deploy), not
+        // "no rollback point found". doRollbackUpsert()/doRollbackSwap() already
+        // handle an empty $tables list fine (their per-table loops simply do
+        // nothing), still reaching clearBackupOptions() and reporting success.
+        if (!$timestamp) {
             return ['error' => 'No rollback point found.'];
         }
 
@@ -528,21 +620,27 @@ class TableSwapper
     // =========================================================================
 
     /**
-     * Finalize the currently pending backup: drop its bak table(s), clear the
-     * pointer + snapshot options, and log the outcome. Accept, 24h auto-expiry,
-     * and a new import superseding an unresolved older one are all this same
-     * operation, distinguished only by $reason.
+     * Finalize the currently pending backup: drop its bak table(s) and staging
+     * table(s), clear the pointer + snapshot options, and log the outcome.
+     * Accept, 24h auto-expiry, and a new import superseding an unresolved
+     * older one are all this same operation, distinguished only by $reason.
      *
-     * Deliberately does NOT touch dgrd_tmp_* tables: unlike
-     * dgrd_bak_{timestamp}_{table}, tmp tables are NOT timestamp-namespaced
-     * — the same dgrd_tmp_{table} name is reused by every import run. This
-     * method is called as the very first step of swap()/upsert() (to supersede any
-     * still-pending prior backup) *after* the current import's own tick loop has
-     * already staged fresh data into those same tmp tables — dropping them here
-     * would silently destroy the current import before it's applied. Tmp-table
-     * cleanup is already handled elsewhere: upsert() drops its own tmp right after
-     * a successful merge, swap() consumes it via RENAME, doRollbackUpsert() drops
-     * it during rollback, and cleanupTemp() covers explicit error-path cleanup.
+     * Whether it's safe to also drop dgrd_tmp_* tables here depends entirely
+     * on $reason, and that safety condition is exactly what
+     * deployguard_last_backup_staging_intact means — see
+     * TableSwapper::invalidateStagedTables()'s own docblock for the invariant.
+     * dgrd_tmp_{table} names are NOT timestamp-namespaced — the same name is
+     * reused by every import run — and this method's 'superseded' call site is
+     * the FIRST line of swap()/upsert(), by which point the CURRENT import's
+     * own tick loop has already staged fresh data into those very names. An
+     * unconditional drop here would destroy that in-flight import moments
+     * before it merges. The marker is absent in exactly that case:
+     * ImportManager::init() deletes it before this run stages anything, so
+     * 'superseded' can never reach the drop below, while 'accepted' (the
+     * Accept button) and 'expired' (the hourly cron, 24h+ later) only ever run
+     * with no import concurrently staging, so the marker is still present and
+     * the drop is safe. Solved structurally here rather than by asking every
+     * caller to know which reason values are safe.
      *
      * @param string $reason 'accepted'|'expired'|'superseded'
      */
@@ -553,7 +651,19 @@ class TableSwapper
         $timestamp = get_option('deployguard_last_backup_timestamp', '');
         $tables    = get_option('deployguard_last_backup_tables', []);
 
-        if (!$timestamp || empty($tables)) {
+        // Keyed on $timestamp ALONE, not "$timestamp AND $tables non-empty" — a
+        // real pending backup can legitimately have an empty $tables list (e.g.
+        // a Selective Deploy of settings/plugin-files/media only, which never
+        // touches any per-table tmp/bak tables at all). The old empty($tables)
+        // check made THIS method return early before ever reaching
+        // dropStaleMenuBackups()/clearBackupOptions()/ImportHistory::resolve()
+        // below — permanently stranding the pending pointer options, any stale-
+        // menu backup tables, and the ImportHistory row at 'pending' forever
+        // (the hourly cron's expireStalePendingBackup() calls this exact method
+        // with the exact same guard, so it could never self-heal either). The
+        // foreach loop right below already does nothing useful for an empty
+        // $tables list, which is the only thing that check was ever protecting.
+        if (!$timestamp) {
             return ['ok' => true, 'noop' => true];
         }
 
@@ -563,6 +673,16 @@ class TableSwapper
         }
 
         $this->dropStaleMenuBackups($timestamp);
+
+        // Drop this run's staging tables now that its outcome is settled —
+        // they exist purely so doRollbackUpsert() can identify (and remove)
+        // the rows this import ADDED, and a committed backup is never rolled
+        // back. Gated on the marker — see this method's own docblock for why
+        // that gate is exactly what makes the drop safe for every $reason
+        // that can actually reach this point.
+        if (get_option('deployguard_last_backup_staging_intact', false)) {
+            $this->dropAllStagingTables();
+        }
 
         $this->clearBackupOptions();
 
@@ -963,43 +1083,85 @@ class TableSwapper
         return $result;
     }
 
+    /**
+     * Every DELETE/INSERT/DROP below is checked individually — previously this
+     * method ran them all unconditionally and relied on a single
+     * `$wpdb->last_error` check at the very end, but `$wpdb->query()` calls
+     * `flush()` internally, which resets `last_error` on every single call. That
+     * end-of-method check could therefore only ever see the LAST query's error
+     * (the final table's DROP, or restoreStaleMenus()'s own last query) — a
+     * failed restoring INSERT for an EARLIER table was silently overwritten by
+     * later successful queries, and the very next line still DROPped that
+     * table's only backup regardless. The net effect: a real restore failure
+     * could delete the live rows, destroy the one backup that could have
+     * recovered them, and still return ['ok' => true]. Fixed by checking each
+     * query's own return value and never DROPping a backup until its restoring
+     * INSERT is confirmed to have actually succeeded.
+     */
     private function doRollbackUpsert(array $tables, string $timestamp): array
     {
         global $wpdb;
-        $prefix = $wpdb->prefix;
+        $prefix  = $wpdb->prefix;
+        $skipped = [];
         $wpdb->query('SET FOREIGN_KEY_CHECKS=0');
+
+        // Presence of a dgrd_tmp_ table is NOT proof it belongs to THIS backup
+        // — the names are shared by every import run. A newer import that
+        // started (and was then cancelled or abandoned) before this rollback
+        // was clicked will have refilled these same tables with ITS rows;
+        // driving the DELETE below off those would remove live rows this
+        // backup never touched. ImportManager::init() deletes this marker the
+        // moment any new import begins (see invalidateStagedTables()), so it's
+        // present only while the tmp tables really are still this run's.
+        $staging_intact = (bool) get_option('deployguard_last_backup_staging_intact', false);
 
         foreach ($tables as $table) {
             $live = $prefix . $table;
             $tmp  = $prefix . self::TMP_PREFIX . $table;
             $bak  = $this->buildBackupTableName($table, $timestamp);
 
-            $has_tmp = $this->helper->tableExists($tmp);
+            $has_tmp = $staging_intact && $this->helper->tableExists($tmp);
             $has_bak = $this->helper->tableExists($bak);
 
             if (!$has_tmp && !$has_bak) {
+                // Tracked and surfaced as a warning below (mirrors
+                // doRollbackSwap()'s own $skipped handling) — previously silent,
+                // so a rollback could skip half its tables and still report
+                // unqualified success.
+                $skipped[] = $table;
                 continue;
             }
 
-            // Prefer tmp as the reference for which rows to remove — it holds the complete
-            // set of IDs that were upserted, including rows that were NEW (not in backup).
-            // Fall back to bak if tmp was already dropped by a subsequent import start; in
-            // that case new pages won't be removed but modified ones are still restored.
+            // Prefer tmp as the reference for which rows to remove — while it's
+            // confirmed ours (staging_intact), it holds the COMPLETE set of IDs
+            // this import touched, including rows that were NEW (absent from any
+            // backup by definition) — this is what makes the rollback actually
+            // remove brand-new content instead of only reverting overwritten
+            // content. Fall back to bak whenever tmp isn't both present AND
+            // confirmed ours (a newer import started and either refilled it with
+            // its own data, or this backup's own upsert() never got the chance
+            // to retain it) — in that degraded case new rows can't be identified
+            // and won't be removed, only overwritten rows are restored.
             $ref   = $has_tmp ? $tmp : $bak;
             $where = $this->affectedRowsWhere($ref, $table);
-            if ($where) {
-                $wpdb->query("DELETE FROM {$this->helper->backquote($live)} WHERE {$where}");
+            if ($where && $wpdb->query("DELETE FROM {$this->helper->backquote($live)} WHERE {$where}") === false) {
+                $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+                return ['error' => 'Rollback aborted while restoring "' . $table . '": failed to remove its current rows ('
+                    . $wpdb->last_error . '). Nothing for this table was dropped — its backup is still available for manual recovery.'];
             }
 
             if ($has_bak) {
-                $wpdb->query(
-                    "INSERT INTO {$this->helper->backquote($live)} SELECT * FROM {$this->helper->backquote($bak)}"
-                );
-                $wpdb->query("DROP TABLE {$this->helper->backquote($bak)}");
+                if ($wpdb->query("INSERT INTO {$this->helper->backquote($live)} SELECT * FROM {$this->helper->backquote($bak)}") === false) {
+                    $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
+                    return ['error' => 'Rollback aborted while restoring "' . $table . '": failed to insert its backed-up rows back into the live table ('
+                        . $wpdb->last_error . '). Its backup table (' . $bak . ') was NOT dropped — check it for manual recovery.'];
+                }
+                // Only drop the backup now that its rows are confirmed restored.
+                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
             }
 
             if ($has_tmp) {
-                $wpdb->query("DROP TABLE {$this->helper->backquote($tmp)}");
+                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp)}");
             }
         }
 
@@ -1008,17 +1170,34 @@ class TableSwapper
         // in $bak/$tmp — it can never remove a brand-new menu clearStaleMenus()
         // never touched, since menus aren't in $tables' per-table backup at all).
         // Runs independently, after that loop, still inside the same FK-checks-off
-        // window.
-        $this->restoreStaleMenus($timestamp);
+        // window. Now returns its own success/error rather than relying on the
+        // same stale-last_error pattern this method itself used to have.
+        $menu_result = $this->restoreStaleMenus($timestamp);
 
         $wpdb->query('SET FOREIGN_KEY_CHECKS=1');
 
-        if (!empty($wpdb->last_error)) {
-            return ['error' => 'Rollback failed: ' . $wpdb->last_error];
+        if (!$menu_result['ok']) {
+            return ['error' => $menu_result['error']];
+        }
+
+        // Catches staging tables the loop above never consumed — an aborted
+        // upsert() stops at its first failing table, but the SQL tick phase
+        // had already staged every table before it ran, so tables past the
+        // failure point are absent from deployguard_last_backup_tables and
+        // would otherwise linger until the 24h cron sweep. Same marker gate as
+        // commitBackup()'s, for the same reason.
+        if ($staging_intact) {
+            $this->dropAllStagingTables();
         }
 
         $this->clearBackupOptions();
-        return ['ok' => true];
+
+        $result = ['ok' => true];
+        if (!empty($skipped)) {
+            $result['warning'] = 'Rollback completed, but no backup existed for: ' . implode(', ', $skipped)
+                . ' — that data was NOT reverted.';
+        }
+        return $result;
     }
 
     /**
@@ -1029,12 +1208,15 @@ class TableSwapper
      * to overlap an ID also present in a backup table), then restores everything
      * from the five `_stalemenu_` tables clearStaleMenus() created and drops them.
      *
-     * No-op if this import's backup never touched menus (option not set).
+     * No-op (returns ok) if this import's backup never touched menus (option not
+     * set). Returns ['ok' => bool, 'error'? => string] rather than void — see
+     * doRollbackUpsert()'s own docblock for why an unchecked void return here
+     * was part of the same stale-last_error bug.
      */
-    private function restoreStaleMenus(string $timestamp): void
+    private function restoreStaleMenus(string $timestamp): array
     {
         if (!get_option('deployguard_last_backup_has_stale_menus', false)) {
-            return;
+            return ['ok' => true];
         }
 
         global $wpdb;
@@ -1054,28 +1236,31 @@ class TableSwapper
             'term_taxonomy'      => "DELETE FROM `{$prefix}term_taxonomy` WHERE `taxonomy` = 'nav_menu'",
         ];
 
-        // Previously every DELETE above ran unconditionally, then only the INSERT/
-        // restore step was skipped per-table when that table's backup was missing —
-        // meaning a table whose backup never got created (e.g. a prior partial
-        // clearStaleMenus() failure) still had its current content deleted here with
-        // nothing to replace it. Now: only delete+restore a table if its backup
-        // actually exists; a table with no backup is left untouched (its current,
-        // post-import content stays as-is) rather than being wiped with nothing to
-        // put back — an incomplete rollback for that one table, but never a total
-        // loss of it.
+        // Previously every DELETE/INSERT/DROP below ran unconditionally (only
+        // gated on whether that table's backup exists at all) — now each query
+        // is checked, and a backup is never dropped until its restoring INSERT
+        // is confirmed to have succeeded, matching the per-table loop above.
+        // Stops at the first failure (rather than continuing to the next table)
+        // so a partial nav-menu restore is reported precisely instead of masked
+        // by whatever query happens to run last.
         foreach ($deletes as $short => $delete_sql) {
             $bak = $this->buildBackupTableName('stalemenu_' . $short, $timestamp);
             if (!$this->helper->tableExists($bak)) {
                 continue;
             }
-            $wpdb->query($delete_sql);
-            $wpdb->query(
-                "INSERT INTO {$this->helper->backquote($prefix . $short)} SELECT * FROM {$this->helper->backquote($bak)}"
-            );
-            $wpdb->query("DROP TABLE {$this->helper->backquote($bak)}");
+            if ($wpdb->query($delete_sql) === false) {
+                return ['ok' => false, 'error' => 'Rollback aborted while restoring stale navigation menu content: failed to clear current "'
+                    . $short . '" rows (' . $wpdb->last_error . '). Its backup table (' . $bak . ') was NOT dropped.'];
+            }
+            if ($wpdb->query("INSERT INTO {$this->helper->backquote($prefix . $short)} SELECT * FROM {$this->helper->backquote($bak)}") === false) {
+                return ['ok' => false, 'error' => 'Rollback aborted while restoring stale navigation menu content: failed to restore backed-up "'
+                    . $short . '" rows (' . $wpdb->last_error . '). Its backup table (' . $bak . ') was NOT dropped — check it for manual recovery.'];
+            }
+            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($bak)}");
         }
 
         delete_option('deployguard_last_backup_has_stale_menus');
+        return ['ok' => true];
     }
 
     private function clearBackupOptions(): void
@@ -1083,6 +1268,57 @@ class TableSwapper
         delete_option('deployguard_last_backup_timestamp');
         delete_option('deployguard_last_backup_tables');
         delete_option('deployguard_last_backup_mode');
+        delete_option('deployguard_last_backup_staging_intact');
+    }
+
+    /**
+     * Drop every dgrd_tmp_* staging table and surrender any claim the
+     * currently-pending backup had on them. Called by ImportManager::init() at
+     * the very start of a new DB-staging import, before anything is staged.
+     *
+     * Deliberately does NOT resolve the pending backup itself (no
+     * commitBackup() call here): a new import that's later cancelled or
+     * abandoned should not silently destroy the previous import's ability to
+     * roll back. What it DOES cost that import is rollback precision — without
+     * its own tmp tables, doRollbackUpsert() falls back to restoring the rows
+     * it overwrote and cannot remove the rows it added. That degradation is
+     * pre-existing and unavoidable while tmp names are shared: SqlImporter::
+     * ensureTempTable() would have dropped and refilled those same tables a few
+     * ticks later anyway. Making it explicit here (rather than letting it
+     * happen table-by-table as a side effect) is what lets doRollbackUpsert()
+     * tell "this tmp table is mine" from "this tmp table is someone else's".
+     *
+     * Order matters: the marker goes first. A fatal between the two statements
+     * then leaves the SAFE state (no marker, tables possibly still present ->
+     * rollback degrades to bak-only) rather than the dangerous one (marker
+     * still vouching for tables a new import is about to refill).
+     */
+    public function invalidateStagedTables(): void
+    {
+        delete_option('deployguard_last_backup_staging_intact');
+        $this->dropAllStagingTables();
+    }
+
+    /**
+     * Drop every {prefix}dgrd_tmp_* table in the database. Only ever called
+     * where the caller has already established that no import is concurrently
+     * staging into them — i.e. from invalidateStagedTables() (before this job
+     * stages anything) or from a commit/rollback whose
+     * deployguard_last_backup_staging_intact marker is still present (which,
+     * by that option's own invariant, means no newer import has started).
+     * Scans rather than rebuilding names from deployguard_last_backup_tables,
+     * so it also catches tables an aborted upsert() never reached — its loop
+     * stops at the first failing table, but the SQL tick phase had already
+     * staged every table before it ever ran.
+     */
+    private function dropAllStagingTables(): void
+    {
+        global $wpdb;
+        $like   = $wpdb->esc_like($wpdb->prefix . self::TMP_PREFIX) . '%';
+        $tables = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $like));
+        foreach ($tables as $table) {
+            $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($table)}");
+        }
     }
 
     /**
@@ -1112,6 +1348,7 @@ class TableSwapper
             'deployguard_last_backup_timestamp',
             'deployguard_last_backup_tables',
             'deployguard_last_backup_mode',
+            'deployguard_last_backup_staging_intact',
             'deployguard_import_history',
         ] as $option_name) {
             wp_cache_delete($option_name, 'options');

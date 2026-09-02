@@ -61,6 +61,13 @@ class ImportCleanupHooks
      * accept/rollback decision outstanding (deployguard_last_backup_timestamp
      * empty) — if one exists, these tables may still be needed for that
      * decision and must never be touched here, cron sweep or not.
+     *
+     * A dgrd_tmp_* table sitting alongside a live pending decision is no
+     * longer itself evidence of a crash — TableSwapper::upsert() now KEEPS its
+     * staging tables for the whole pending window on purpose (see its own
+     * docblock), so this guard is more load-bearing than it used to be, not
+     * less: it's the only thing standing between a normal, healthy pending
+     * rollback and this method deleting the very data it needs.
      */
     public function sweepIfNoPendingRollback(): void
     {
@@ -116,6 +123,22 @@ class ImportCleanupHooks
         // Re-fetch — expireStalePendingBackup() may have just cleared it.
         $pending_timestamp = get_option('deployguard_last_backup_timestamp', '');
 
+        // dgrd_tmp_* tables are no longer fleeting: TableSwapper::upsert() now
+        // keeps them for the whole pending window, because they're the only
+        // record of which rows an import ADDED (see its own comment). They
+        // must therefore be exempted below — CREATE_TIME is stamped during the
+        // tick phase, which can be far older than the backup's own timestamp
+        // when an admin leaves the "Ready to apply" preview screen open
+        // overnight before confirming, so the 24h age gate would otherwise
+        // sweep a live, still-pending rollback point's staging tables out from
+        // under it.
+        $pending_tmp = [];
+        if ($pending_timestamp && get_option('deployguard_last_backup_staging_intact', false)) {
+            foreach ((array) get_option('deployguard_last_backup_tables', []) as $short) {
+                $pending_tmp[$prefix . TableSwapper::TMP_PREFIX . $short] = true;
+            }
+        }
+
         $bak_like = $wpdb->esc_like($prefix . TableSwapper::BACKUP_PREFIX) . '%';
         $bak_tables = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $bak_like));
 
@@ -141,7 +164,9 @@ class ImportCleanupHooks
         // dgrd_tmp_* tables carry no embedded timestamp — fall back to
         // information_schema.TABLES.CREATE_TIME. Skip (never guess) if it's
         // unavailable, rather than risk dropping a tmp table an in-flight
-        // import is still using.
+        // import is still using — or, now that upsert() retains tmp for the
+        // whole pending window, a table a resting-but-still-live rollback
+        // point still needs (see $pending_tmp above, checked below).
         $tmp_like = $wpdb->esc_like($prefix . TableSwapper::TMP_PREFIX) . '%';
         $tmp_tables = $wpdb->get_results(
             $wpdb->prepare(
@@ -151,6 +176,9 @@ class ImportCleanupHooks
         );
 
         foreach ((array) $tmp_tables as $row) {
+            if (isset($pending_tmp[$row->TABLE_NAME])) {
+                continue;
+            }
             if (empty($row->CREATE_TIME)) {
                 continue;
             }

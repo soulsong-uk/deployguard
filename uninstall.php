@@ -24,9 +24,13 @@ defined('WP_UNINSTALL_PLUGIN') || exit;
 $deployguard_option_prefixes = [
     'deployguard_export_state_',
     'deployguard_import_state_',
-    'deployguard_last_backup_timestamp',
-    'deployguard_last_backup_tables',
-    'deployguard_last_backup_mode',
+    // One prefix covers all of timestamp/tables/mode/staging_intact/
+    // has_stale_menus — TableSwapper's whole deployguard_last_backup_* family
+    // — rather than naming each key individually, which had already silently
+    // missed has_stale_menus (never listed here, so it survived every past
+    // uninstall) and would otherwise need editing again each time a new one
+    // is added.
+    'deployguard_last_backup_',
     'deployguard_opts_pre_import',
     'deployguard_customcss_pre_import',
     'deployguard_import_history',
