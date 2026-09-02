@@ -253,6 +253,15 @@ defined('ABSPATH') || exit; ?>
             <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
             <p id="deployguard-progress-label">0%</p>
         </div>
+        <!-- Live status for the automatic post-restore image-size regen
+             (ImportManager sets 'regen_thumbs' on the final response when a
+             restore skipped generated sizes) — separate from the scrolling
+             log so many ticks over a large media library don't spam it with
+             one line each; shown/updated in place by pollThumbnailRegen()
+             in import-wizard.js. Also surfaced admin-wide via the toolbar
+             (see ThumbnailRegenAjax::maybeAddAdminBarNode()) in case the
+             admin navigates away before it finishes. -->
+        <p id="deployguard-thumb-regen-status" class="description" style="display:none"></p>
         <p id="deployguard-verbose-toggle-wrap" style="margin:6px 0">
             <label>
                 <input type="checkbox" id="deployguard-verbose-toggle" <?php checked($deployguard_verbose_checked); ?> />

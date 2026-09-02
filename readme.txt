@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.44
+Stable tag: 1.8.46
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,18 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
 == Changelog ==
+
+= 1.8.46 =
+* Add: Packages screen "View Contents" button shows an expandable summary of what's inside each package (plugins, themes, posts, files, settings, database, media), including whether each plugin is bundled or will be restored via WordPress.org
+* Add: Safe Update can now choose, per update (with a default in Settings), whether to bundle a plugin's real files or just its version info for a WordPress.org re-download on restore, for smaller backups
+* Fix: export log said "Found 0 files to include" for backups made entirely of WordPress.org-restorable plugins, reading as broken - it now reports how many plugins will be fetched from WordPress.org instead
+
+= 1.8.45 =
+* Change: moved "Regenerate Missing Image Sizes" from the Misc tab to a new, always-visible Cleanup tab
+* Add: an admin toolbar indicator shows live progress whenever an image-size regeneration is running, whether triggered manually or automatically after a restore
+* Fix: refreshing or navigating away during an image-size regeneration used to permanently lose progress and leave the toolbar indicator stuck — it now persists a resume point and automatically continues on the next admin page load
+* Add: an interrupted or superseded image-regeneration pass is now flagged to the user instead of silently discarded
+* Add: the Import Wizard now announces when image-size regeneration is running in the background after a restore, with live progress
 
 = 1.8.44 =
 * Fix: a JS crash (missing null-check) in the Export Wizard could interrupt page state after selecting Full Backup mode

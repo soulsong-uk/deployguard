@@ -22,13 +22,15 @@ class ExportJob
     // WordPress.org during restore instead (see ExportManager::resolvePluginRepoAvailability()).
     // Shared verbatim by Plugin Backup mode (same wording, same field, same
     // default) — the Export Wizard's own manual Plugin Backup panel sets
-    // this the same way full_backup's checkbox does. Safe Update's automatic
-    // pre-update backup and Reinstall (assets/js/safe-update.js) build
-    // plugin_backup jobs directly via POST and explicitly send
-    // include_plugin_files=1 there, since their whole purpose is a same-
-    // request, no-network-dependency safety copy that must never depend on
-    // WordPress.org being reachable later — never left to this field's
-    // default the way the wizard path is.
+    // this the same way full_backup's checkbox does. Safe Update and
+    // Reinstall (assets/js/safe-update.js) both build plugin_backup jobs
+    // directly via POST and always send this explicitly rather than leaving
+    // it to this field's default, but they no longer send the same value:
+    // Reinstall always sends include_plugin_files=1 (its whole purpose is a
+    // same-request, no-network-dependency safety copy that must never depend
+    // on WordPress.org being reachable later), while Safe Update sends the
+    // user's own per-action checkbox choice, defaulted from Settings →
+    // Features → Safe Update Backup Method.
     public bool   $include_plugin_files = false;
     // Computed by ExportManager::init()/scan(), never read from POST (see
     // ExportAjax::jobFromPost() — these two keys are deliberately never set

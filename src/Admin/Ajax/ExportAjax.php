@@ -487,7 +487,10 @@ PHP;
         $raw['include_core']        = !empty($_POST['include_core']);
         // Shared verbatim by full_backup and plugin_backup — see ExportJob's
         // own docblock for why Safe Update/Reinstall's plugin_backup jobs
-        // must always explicitly send this rather than relying on its default.
+        // always send this explicitly rather than relying on its default.
+        // Reinstall always sends 1; Safe Update sends whatever its per-action
+        // "Bundle plugin files" checkbox was set to, so a real 0 can arrive
+        // here from that path.
         $raw['include_plugin_files'] = !empty($_POST['include_plugin_files']);
         $raw['include_image_sizes'] = !empty($_POST['include_image_sizes']);
         $raw['database_only']       = !empty($_POST['database_only']);
@@ -547,10 +550,13 @@ PHP;
             // WordPress.org-fetchable plugins, generated image sizes) is Pro-
             // only — force both back to their "include everything" checked
             // state regardless of what was POSTed, so an unchecked box can't
-            // be forced through via a crafted request either. This is also
-            // exactly the value Safe Update's/Reinstall's own plugin_backup
-            // jobs already explicitly send (see ExportJob's own docblock) —
-            // forcing true here is a no-op for them, never a behavior change.
+            // be forced through via a crafted request either. For Reinstall's
+            // own plugin_backup jobs this is exactly the value they already
+            // explicitly send (see ExportJob's own docblock), so forcing true
+            // is a no-op there. For Safe Update it is a real override: its
+            // per-action "Bundle plugin files" checkbox may legitimately have
+            // been unchecked, and on Free that choice is correctly ignored —
+            // the WordPress.org-re-download mode is Pro-only.
             $raw['include_plugin_files'] = true;
             $raw['include_image_sizes']  = true;
 

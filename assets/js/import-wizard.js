@@ -1114,23 +1114,94 @@
     // here are logged but never block the wizard from reaching "done" —
     // this is a self-heal, not a required step; the Settings page button
     // remains available as a fallback if it doesn't finish.
-    function pollThumbnailRegen(lastId, totalRegenerated, totalErrors) {
+    // Same reasoning as settings.js's own upsertAdminBarNode() — the
+    // PHP-rendered admin-bar node only appears on a fresh page load, and
+    // this poll loop never triggers one, so the node has to be created/kept
+    // in sync here directly. Mirrors ThumbnailRegenAjax::formatBarLabel()'s
+    // exact phrasing — see that method's own docblock for why the wording
+    // must stay in sync across every place that renders it.
+    function upsertAdminBarNode(label) {
+        var li = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
+        if (li) {
+            var labelEl = li.querySelector('.ab-label');
+            if (labelEl) { labelEl.textContent = label; }
+            return;
+        }
+        var parent = document.getElementById('wp-admin-bar-root-default');
+        if (!parent || typeof deployguard === 'undefined' || !deployguard.admin_url) { return; }
+
+        li = document.createElement('li');
+        li.id = 'wp-admin-bar-deployguard-thumbnail-regen';
+        var a = document.createElement('a');
+        a.className = 'ab-item';
+        a.href = deployguard.admin_url + 'admin.php?page=deployguard-settings&tab=cleanup';
+        var icon = document.createElement('span');
+        icon.className = 'ab-icon dashicons dashicons-format-image';
+        icon.style.top = '2px';
+        var labelSpan = document.createElement('span');
+        labelSpan.className = 'ab-label';
+        labelSpan.textContent = label;
+        a.appendChild(icon);
+        a.appendChild(labelSpan);
+        li.appendChild(a);
+        parent.appendChild(li);
+    }
+
+    function removeAdminBarNode() {
+        var li = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
+        if (li && li.parentNode) { li.parentNode.removeChild(li); }
+    }
+
+    function pollThumbnailRegen(lastId, totalChecked, totalRegenerated, totalErrors) {
+        totalChecked = totalChecked || 0;
         totalRegenerated = totalRegenerated || 0;
         totalErrors = totalErrors || 0;
+
+        var statusEl = document.getElementById('deployguard-thumb-regen-status');
+        // First call (lastId === 0) — tell the admin this is happening at
+        // all, immediately, rather than leaving them looking at a completed
+        // "Import Complete!" screen with no indication anything is still
+        // running underneath it. Appended to the scrolling log ONCE (unlike
+        // the per-tick progress below, which replaces statusEl's text in
+        // place — a large media library can take many ticks, and one log
+        // line per tick would flood the log the same way this codebase
+        // already avoids elsewhere for exactly this reason).
+        if (lastId === 0) {
+            updateProgress(100, S.regenThumbsStarted);
+            if (statusEl) {
+                statusEl.textContent = S.regenThumbsProgress(0, 0);
+                statusEl.style.display = '';
+            }
+            upsertAdminBarNode('Regenerating images… (starting)');
+        }
+
         ajax('deployguard_regen_thumbs_tick', { last_id: lastId }, function (data) {
+            totalChecked += data.checked || 0;
             totalRegenerated += data.regenerated || 0;
             totalErrors += (data.errors && data.errors.length) || 0;
+            // A previous/concurrent pass being interrupted or superseded
+            // (see ThumbnailRegenAjax::ajax_tick()'s $note) — worth its own
+            // log line rather than silently folding into the ongoing
+            // progress text above it.
+            if (data.note) { updateProgress(100, data.note); }
             if (data.done) {
-                if (totalRegenerated > 0 || totalErrors > 0) {
-                    var msg = 'Regenerated image sizes for ' + totalRegenerated + ' attachment(s)';
-                    if (totalErrors > 0) {
-                        msg += ' (' + totalErrors + ' could not be regenerated — see Settings to retry)';
+                if (statusEl) {
+                    if (totalRegenerated > 0 || totalErrors > 0) {
+                        var msg = 'Regenerated image sizes for ' + totalRegenerated + ' attachment(s)';
+                        if (totalErrors > 0) {
+                            msg += ' (' + totalErrors + ' could not be regenerated — see Settings → Cleanup to retry)';
+                        }
+                        statusEl.textContent = msg;
+                    } else {
+                        statusEl.style.display = 'none';
                     }
-                    updateProgress(100, msg);
                 }
+                removeAdminBarNode();
                 return;
             }
-            pollThumbnailRegen(data.last_id, totalRegenerated, totalErrors);
+            if (statusEl) { statusEl.textContent = S.regenThumbsProgress(totalChecked, totalRegenerated); }
+            upsertAdminBarNode('Regenerating images… (' + data.total_checked + ' checked, ' + data.total_regenerated + ' fixed)');
+            pollThumbnailRegen(data.last_id, totalChecked, totalRegenerated, totalErrors);
         }, function () {
             // Silent — this is a background self-heal; a network hiccup here
             // shouldn't surface as an error on an otherwise-successful restore.

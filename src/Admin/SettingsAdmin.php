@@ -260,6 +260,10 @@ class SettingsAdmin
 
         update_option('deployguard_features', [
             'safe_update' => !empty($_POST['deployguard_feature_safe_update']),
+            // Unlike a checkbox, the radio pair backing this always submits an
+            // explicit '1' or '0', so !empty() correctly reads the literal
+            // string '0' as false — no absent-key-means-default ambiguity.
+            'safe_update_bundle_files' => !empty($_POST['deployguard_feature_safe_update_bundle_files']),
             'reinstall'   => !empty($_POST['deployguard_feature_reinstall']),
         ]);
 

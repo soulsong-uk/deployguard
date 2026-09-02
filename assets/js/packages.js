@@ -31,6 +31,125 @@
         document.getElementById('deployguard-pkg-error').style.display = 'none';
     }
 
+    // "View Contents" popup — same shell/open/close/Escape pattern as
+    // Import History's own popup (see templates/imports/history.php +
+    // import-history.js), duplicated with this page's own deployguard-pkg-*
+    // IDs/classes rather than shared, matching this codebase's established
+    // per-template convention for this exact popup pattern. Unlike Import
+    // History's plain-text body, this one needs real structured markup
+    // (multiple independently-expandable categories), so the body is filled
+    // via renderSummaryBody() below, not a bare .textContent assignment.
+    var popupOverlay = document.getElementById('deployguard-pkg-popup-overlay');
+    var popupTitle   = document.getElementById('deployguard-pkg-popup-title');
+    var popupBody    = document.getElementById('deployguard-pkg-popup-body');
+
+    function closePopup() {
+        popupOverlay.classList.remove('deployguard-pkg-popup-open');
+    }
+
+    document.getElementById('deployguard-pkg-popup-close').addEventListener('click', closePopup);
+    popupOverlay.addEventListener('click', function (e) {
+        if (e.target === popupOverlay) { closePopup(); }
+    });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && popupOverlay.classList.contains('deployguard-pkg-popup-open')) { closePopup(); }
+    });
+
+    // One toggle button + detail block per category present in the summary
+    // (only categories relevant to that package's mode are ever present —
+    // see PackageSummary::build()). Kept collapsed by default; each opens
+    // independently, matching the "summary line, expand to detail" request.
+    function renderCategory(key, cat) {
+        var line = S.categorySummaryLine(key, cat);
+        if (line === null) { return ''; }
+        return '<div class="deployguard-pkg-summary-cat">'
+            + '<button type="button" class="deployguard-pkg-cat-toggle" data-cat="' + escHtml(key) + '">'
+            + '<span class="dashicons dashicons-arrow-right-alt2"></span> ' + escHtml(line)
+            + '</button>'
+            + '<div class="deployguard-pkg-cat-detail" id="deployguard-pkg-cat-' + escHtml(key) + '" style="display:none">'
+            + renderCategoryDetail(key, cat)
+            + '</div>'
+            + '</div>';
+    }
+
+    function sourceBadge(source) {
+        var cls  = source === 'download' ? 'deployguard-pkg-source-download' : 'deployguard-pkg-source-bundled';
+        var text = source === 'download' ? S.downloadBadge : S.bundledBadge;
+        return '<span class="deployguard-pkg-source-badge ' + cls + '">' + escHtml(text) + '</span>';
+    }
+
+    function renderIdList(ids) {
+        if (!ids.length) { return ''; }
+        return '<p><code>' + escHtml(ids.join(', ')) + '</code></p>';
+    }
+
+    function renderCategoryDetail(key, cat) {
+        if (key === 'plugins' || key === 'themes') {
+            var rows = cat.items.map(function (item) {
+                return '<tr><td><strong>' + escHtml(item.name) + '</strong> <code>' + escHtml(item.slug) + '</code></td>'
+                    + '<td>' + (item.version ? escHtml(item.version) : '') + '</td>'
+                    + '<td>' + sourceBadge(item.source) + '</td></tr>';
+            }).join('');
+            return '<table>' + rows + '</table>';
+        }
+        if (key === 'posts') {
+            var html = '';
+            if (cat.post_types.length) { html += '<p>' + escHtml(S.postTypesLine(cat.post_types)) + '</p>'; }
+            html += renderIdList(cat.post_ids);
+            if (cat.term_count) { html += '<p>' + escHtml(S.termCountLine(cat.term_count)) + '</p>' + renderIdList(cat.term_ids); }
+            if (cat.attachment_count) { html += '<p>' + escHtml(S.attachmentCountLine(cat.attachment_count)) + '</p>' + renderIdList(cat.attachment_ids); }
+            return html;
+        }
+        if (key === 'files') {
+            var groupRows = Object.keys(cat.groups).sort().map(function (prefix) {
+                return '<tr><td><code>' + escHtml(prefix) + '</code></td><td>' + cat.groups[prefix] + '</td></tr>';
+            }).join('');
+            return '<table>' + groupRows + '</table>';
+        }
+        if (key === 'settings' || key === 'database') {
+            return renderIdList(cat.items);
+        }
+        if (key === 'media') {
+            return '<p>' + escHtml(S.allMediaNote(cat.include_image_sizes)) + '</p>';
+        }
+        return '';
+    }
+
+    function wireCategoryToggles() {
+        document.querySelectorAll('.deployguard-pkg-cat-toggle').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var detail = document.getElementById('deployguard-pkg-cat-' + btn.dataset.cat);
+                var icon   = btn.querySelector('.dashicons');
+                var open   = detail.style.display !== 'none';
+                detail.style.display = open ? 'none' : '';
+                if (icon) {
+                    icon.className = 'dashicons ' + (open ? 'dashicons-arrow-right-alt2' : 'dashicons-arrow-down-alt2');
+                }
+            });
+        });
+    }
+
+    function renderSummaryBody(summary) {
+        var order = ['plugins', 'themes', 'posts', 'files', 'settings', 'database', 'media'];
+        var html  = '';
+        order.forEach(function (key) {
+            if (summary[key]) { html += renderCategory(key, summary[key]); }
+        });
+        popupBody.innerHTML = html || escHtml(S.noContentsAvailable);
+        wireCategoryToggles();
+    }
+
+    function viewPackageContents(filename) {
+        popupTitle.textContent = filename;
+        popupBody.innerHTML    = escHtml(S.loadingContents);
+        popupOverlay.classList.add('deployguard-pkg-popup-open');
+        ajax('deployguard_package_summary', { filename: filename }, function (data) {
+            renderSummaryBody(data.summary || {});
+        }, function (err) {
+            popupBody.textContent = err;
+        });
+    }
+
     function formatDate(ts) {
         var d = new Date(ts * 1000);
         var pad = function (n) { return n < 10 ? '0' + n : String(n); };
@@ -38,12 +157,19 @@
              + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
     }
 
+    // The type badge doubles as the "View Contents" trigger (see
+    // .deployguard-view-contents wiring in renderRows()) rather than a
+    // separate Actions-column button — it's a <button>, not a <span>, styled
+    // to still look like the plain badges elsewhere via the
+    // button.deployguard-type-badge reset in this template's inline <style>.
     function formatTypeBadge(pkg) {
         if (!pkg.mode) { return ''; }
         var label   = S.typeLabels[pkg.mode] || pkg.mode;
         var subs    = pkg.subjects || [];
-        var tooltip = subs.length ? ' title="' + escHtml(subs.join(', ')) + '"' : '';
-        var badge   = '<span class="deployguard-type-badge deployguard-type-' + escHtml(pkg.mode) + '"' + tooltip + '>' + escHtml(label) + '</span>';
+        var tooltip = subs.length ? (subs.join(', ') + ' — ' + S.viewContentsButtonText) : S.viewContentsButtonText;
+        var badge   = '<button type="button" class="deployguard-type-badge deployguard-type-' + escHtml(pkg.mode) + ' deployguard-view-contents" data-filename="' + escHtml(pkg.filename) + '" title="' + escHtml(tooltip) + '">'
+            + '<span class="dashicons dashicons-list-view"></span> ' + escHtml(label)
+            + '</button>';
         if (pkg.auto) {
             badge += '<span class="deployguard-type-badge deployguard-auto-badge" title="' + escHtml(S.autoBadgeTitle) + '">' + escHtml(S.autoBadgeText) + '</span>';
         }
@@ -138,6 +264,12 @@
                 window.location.href = deployguard.admin_url
                     + 'admin.php?page=deployguard-import'
                     + '&restore=' + encodeURIComponent(this.dataset.filename);
+            });
+        });
+
+        document.querySelectorAll('.deployguard-view-contents').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                viewPackageContents(this.dataset.filename);
             });
         });
 

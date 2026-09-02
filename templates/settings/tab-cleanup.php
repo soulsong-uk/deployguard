@@ -1,13 +1,33 @@
 <?php
 /**
- * Settings screen — "Cleanup" tab content. Only added to the tab list at
- * all when SettingsAdmin::detectLeftoverInstallerFiles() finds something —
- * see templates/settings/index.php, which computes $deployguard_leftover_items
- * before the tab switch.
+ * Settings screen — "Cleanup" tab content. Always in the tab list (unlike
+ * before, when it only existed when SettingsAdmin::detectLeftoverInstallerFiles()
+ * found something) now that it also hosts the generally-useful "Regenerate
+ * Missing Image Sizes" tool — see templates/settings/index.php. The leftover-
+ * installer-files section below stays conditional on
+ * $deployguard_leftover_items, computed by index.php before the tab switch.
  */
 defined('ABSPATH') || exit;
 ?>
 <div class="deployguard-card">
+<div class="deployguard-section">
+<p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></p>
+<p class="description">
+    <?php esc_html_e('A Full Backup made with "Include Generated Image Sizes" unchecked regenerates thumbnail/medium/large sizes automatically during restore. Use this if that didn\'t complete on its own (e.g. WP-Cron not running), or to repair any attachment with missing image sizes for any other reason. Safe to run any time — it only regenerates what\'s actually missing on disk.', 'deployguard'); ?>
+</p>
+<p>
+    <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></button>
+    <span id="deployguard-regen-thumbs-status" style="margin-left:8px"></span>
+</p>
+<!-- A previous/concurrent pass being interrupted or superseded (see
+     ThumbnailRegenAjax::ajax_tick()'s $note) is distinct from ongoing
+     progress above it — kept as its own line, not appended to
+     #deployguard-regen-thumbs-status, so a new pass's normal "Checking…"
+     text doesn't immediately overwrite/hide it. -->
+<p id="deployguard-regen-thumbs-note" class="notice notice-warning inline" style="display:none;margin-left:0"></p>
+</div>
+
+<?php if (!empty($deployguard_leftover_items)) : ?>
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('Clean Up Leftover Installer Files', 'deployguard'); ?></p>
 <p class="description">
@@ -36,4 +56,5 @@ defined('ABSPATH') || exit;
     <?php submit_button(__('Delete Selected', 'deployguard'), 'secondary', 'submit', false); ?>
 </form>
 </div>
+<?php endif; ?>
 </div>

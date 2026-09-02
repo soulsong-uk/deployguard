@@ -152,8 +152,9 @@ class AdminMenu
                 true
             );
             wp_localize_script('deployguard-settings', 'deployguard', [
-                'ajax_url' => admin_url('admin-ajax.php'),
-                'nonce'    => wp_create_nonce('deployguard_ajax'),
+                'ajax_url'  => admin_url('admin-ajax.php'),
+                'admin_url' => admin_url(),
+                'nonce'     => wp_create_nonce('deployguard_ajax'),
             ]);
             return;
         } elseif (false !== strpos($hook, 'import-history')) {

@@ -83,6 +83,50 @@ window.DeployGuardStrings = {
         loadFailedError: function (err) {
             return 'Failed to load packages: ' + err;
         },
+        viewContentsButtonText: 'View Contents',
+        loadingContents: 'Loading…',
+        noContentsAvailable: 'No details available for this package.',
+        bundledBadge: 'Bundled',
+        downloadBadge: 'From WordPress.org',
+        postTypesLine: function (types) {
+            return 'Post types: ' + types.join(', ');
+        },
+        termCountLine: function (count) {
+            return count + ' term' + (count === 1 ? '' : 's') + ' (menus, categories, tags, etc.)';
+        },
+        attachmentCountLine: function (count) {
+            return count + ' media attachment' + (count === 1 ? '' : 's');
+        },
+        allMediaNote: function (includeImageSizes) {
+            return 'All media files in the uploads directory are included.'
+                + (includeImageSizes ? ' Generated image sizes are included.' : ' Image sizes will be regenerated on import.');
+        },
+        // One summary line per category — the collapsed-by-default text shown
+        // before a category's detail is expanded. Shapes here must match
+        // PackageSummary::build()'s per-category return arrays exactly (see
+        // that class's own docblocks for what each field honestly represents,
+        // e.g. why posts.post_count has no per-type breakdown).
+        categorySummaryLine: function (key, cat) {
+            switch (key) {
+                case 'plugins':
+                    return cat.count + ' plugin' + (cat.count === 1 ? '' : 's')
+                        + ' (' + cat.bundled_count + ' bundled, ' + cat.download_count + ' from WordPress.org)';
+                case 'themes':
+                    return cat.count + ' theme' + (cat.count === 1 ? '' : 's') + ' (bundled)';
+                case 'posts':
+                    return cat.post_count + ' post' + (cat.post_count === 1 ? '' : 's') + '/page(s)/item(s)';
+                case 'files':
+                    return cat.count + ' file' + (cat.count === 1 ? '' : 's') + ' in package';
+                case 'settings':
+                    return cat.count + ' setting' + (cat.count === 1 ? '' : 's') + '/option(s)';
+                case 'database':
+                    return cat.count + ' database table' + (cat.count === 1 ? '' : 's');
+                case 'media':
+                    return 'Media files';
+                default:
+                    return null;
+            }
+        },
     },
 
     importHistory: {
@@ -263,6 +307,8 @@ window.DeployGuardStrings = {
         deployedLabel: 'Deployed!',
         confirmFullRestore: 'Are you absolutely sure? This will replace ALL database tables and files on the live site.',
         restoreCompleteLabel: 'Restore complete!',
+        regenThumbsStarted: 'This backup was made without generated image sizes — DeployGuard is regenerating them in the background now. You can leave this page; a notice in the admin toolbar will show while it\'s still running.',
+        regenThumbsProgress: function (checked, regenerated) { return 'Regenerating missing image sizes… (' + checked + ' checked, ' + regenerated + ' regenerated so far)'; },
         fullRestorePluginsLockedNotice: 'Disabling plugins immediately after a Full Restore is a DeployGuard Pro feature — this package was created by a free-tier site.',
         confirmAccept: 'Accept this import? This finalizes it and removes the rollback backup.',
         acceptedAlert: 'Import accepted. The rollback backup has been removed.',
@@ -311,6 +357,8 @@ window.DeployGuardStrings = {
         },
         proSuffix: function (label) { return label + ' (Pro)'; },
         safeBackupCheckboxLabel: ' Safe Backup',
+        bundleFilesCheckboxLabel: ' Bundle plugin files',
+        bundleFilesCheckboxTitle: 'On: the backup contains the plugin\'s real files and can be restored with no internet connection. Off: it records only the plugin\'s slug and version, and restoring re-downloads that exact version from WordPress.org. Plugins not available there are always bundled either way.',
 
         safeUpdateActionLabel: 'Safe Update',
         safeUpdatePluginsButton: 'Safe Update Plugins',

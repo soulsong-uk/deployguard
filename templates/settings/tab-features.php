@@ -5,7 +5,8 @@
  * own DG_UPSELL block (the whole Features tab is Pro-only — see the tabs-
  * array comment there), which computes every local variable used below
  * ($deployguard_is_pro, $deployguard_pro_badge, $deploy_tracking_enabled,
- * $safe_update_on, $reinstall_on, $reinstall_skip) before the tab switch.
+ * $safe_update_on, $safe_update_bundle_files, $reinstall_on, $reinstall_skip)
+ * before the tab switch.
  */
 defined('ABSPATH') || exit;
 ?>
@@ -81,6 +82,25 @@ defined('ABSPATH') || exit;
                     </td>
                 </tr>
                 <tr>
+                    <th scope="row"><?php esc_html_e('Safe Update Backup Method', 'deployguard'); ?></th>
+                    <td>
+                        <fieldset>
+                            <legend class="screen-reader-text"><span><?php esc_html_e('Safe Update Backup Method', 'deployguard'); ?></span></legend>
+                            <label>
+                                <input type="radio" name="deployguard_feature_safe_update_bundle_files" value="1" <?php checked($safe_update_bundle_files, true); ?> />
+                                <?php esc_html_e('Include the plugin\'s files in the backup (recommended)', 'deployguard'); ?>
+                            </label><br />
+                            <label>
+                                <input type="radio" name="deployguard_feature_safe_update_bundle_files" value="0" <?php checked($safe_update_bundle_files, false); ?> />
+                                <?php esc_html_e('Record the plugin\'s slug and version only, re-downloading from WordPress.org if the backup is ever restored', 'deployguard'); ?>
+                            </label>
+                        </fieldset>
+                        <p class="description">
+                            <?php esc_html_e('Sets the starting state of the "Bundle plugin files" checkbox shown beside each Safe Update action on the Plugins and Updates screens — you can still change it per update. Including the files makes each backup larger but restorable with no internet connection at all. Recording the slug and version only keeps backups small, but restoring then depends on WordPress.org still serving that exact version, and it would be the only backup of that update: Safe Update deliberately suppresses DeployGuard\'s own automatic pre-update backup for the same plugin. Plugins that are not available on WordPress.org always have their real files included regardless of this choice. This applies to Safe Update only — automatic pre-update backups and Reinstall always include the files.', 'deployguard'); ?>
+                        </p>
+                    </td>
+                </tr>
+                <tr>
                     <th scope="row"><?php esc_html_e('Reinstall', 'deployguard'); ?></th>
                     <td>
                         <label>
@@ -119,6 +139,24 @@ defined('ABSPATH') || exit;
                     </label>
                     <p class="description">
                         <?php esc_html_e('Back up a plugin, theme, or WordPress core automatically before it updates, from the Plugins and Updates screens.', 'deployguard'); ?>
+                    </p>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row"><?php esc_html_e('Safe Update Backup Method', 'deployguard'); ?></th>
+                <td>
+                    <fieldset>
+                        <label>
+                            <input type="radio" name="deployguard_feature_safe_update_bundle_files_preview" checked disabled />
+                            <?php esc_html_e('Include the plugin\'s files in the backup (recommended)', 'deployguard'); ?>
+                        </label><br />
+                        <label>
+                            <input type="radio" name="deployguard_feature_safe_update_bundle_files_preview" disabled />
+                            <?php esc_html_e('Record the plugin\'s slug and version only, re-downloading from WordPress.org if the backup is ever restored', 'deployguard'); ?>
+                        </label>
+                    </fieldset>
+                    <p class="description">
+                        <?php esc_html_e('Choose whether a Safe Update backup carries the plugin\'s actual files or just enough information to re-download that exact version from WordPress.org. Part of Safe Update, above.', 'deployguard'); ?>
                     </p>
                 </td>
             </tr>

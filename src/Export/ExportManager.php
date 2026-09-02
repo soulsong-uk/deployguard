@@ -832,10 +832,11 @@ class ExportManager
         // specifically selected slugs are checked (not every installed
         // plugin), and 'latest' mode resolves to whatever WordPress.org
         // currently serves rather than pinning to what's installed here.
-        // Never applies to Safe Update's or Reinstall's own plugin_backup
-        // jobs (assets/js/safe-update.js), which build the job directly via
-        // POST and always explicitly send include_plugin_files=1 — see
-        // ExportJob's own docblock for why.
+        // Never applies to Reinstall's own plugin_backup jobs
+        // (assets/js/safe-update.js), which build the job directly via POST
+        // and always explicitly send include_plugin_files=1. It DOES apply to
+        // Safe Update's jobs whenever the user unchecks that action's "Bundle
+        // plugin files" checkbox — see ExportJob's own docblock.
         if ($job->plugin_backup && !$job->include_plugin_files) {
             $this->applyPluginRepoAvailability($job, $job->plugin_backup_slugs, $job->plugin_backup_version_mode);
         }
@@ -1246,7 +1247,7 @@ class ExportManager
             'progress'           => 62,
         ]);
 
-        $message = "Found {$total} files to include";
+        $message = $this->filesFoundMessage($total, $job);
         $result  = [
             'tick'     => 'files_scan',
             'total'    => $total,
@@ -1337,7 +1338,7 @@ class ExportManager
         if ($idx >= count($dirs)) {
             // Defensive only — normal flow always transitions away from this
             // tick (see finishFilesScan() below) the moment the last dir finishes.
-            return $this->finishFilesScan($state, $data['chunked_scan_map'], (int) $data['chunked_scan_total'], $data['chunked_scan_warning'] ?? null);
+            return $this->finishFilesScan($state, $data['chunked_scan_map'], (int) $data['chunked_scan_total'], $data['chunked_scan_warning'] ?? null, $job);
         }
 
         $entry_dir    = $dirs[$idx]['dir'];
@@ -1452,7 +1453,32 @@ class ExportManager
             ];
         }
 
-        return $this->finishFilesScan($state, $scan_map, $total, $data['chunked_scan_warning'] ?? null);
+        return $this->finishFilesScan($state, $scan_map, $total, $data['chunked_scan_warning'] ?? null, $job);
+    }
+
+    /**
+     * "Found N files to include" reads as a failure when N is 0 — but a
+     * plugin_backup/full_backup/selective job with every requested plugin
+     * fetchable from WordPress.org (job->plugins_from_repo, populated by
+     * applyPluginRepoAvailability() whenever "Bundle plugin files" is
+     * unchecked — see Safe Update's own Settings description) legitimately
+     * bundles zero files while still doing real, useful work: those plugins
+     * are still fully accounted for in the manifest and will be reinstalled
+     * on restore (ImportManager::tickRestorePluginRepoDownload()). Surface
+     * that count affirmatively instead of leaving the reader to wonder
+     * whether "0 files" means the backup is empty/broken.
+     */
+    private function filesFoundMessage(int $total, ExportJob $job, string $noun = 'files to include'): string
+    {
+        $repo_count = count($job->plugins_from_repo);
+        if ($repo_count === 0) {
+            return "Found {$total} {$noun}";
+        }
+        $plugin_word = $repo_count === 1 ? 'plugin' : 'plugins';
+        if ($total === 0) {
+            return "{$repo_count} {$plugin_word} will be fetched from WordPress.org on restore — no other {$noun}";
+        }
+        return "Found {$total} {$noun} ({$repo_count} {$plugin_word} will be fetched from WordPress.org on restore instead)";
     }
 
     /**
@@ -1461,7 +1487,7 @@ class ExportManager
      * (canUseSystemZip() doesn't care how the list was built) and clears the
      * chunked-scan-only bookkeeping now that scan_map has fully absorbed it.
      */
-    private function finishFilesScan(ExportState $state, array $scan_map, int $total, ?string $skip_warning): array
+    private function finishFilesScan(ExportState $state, array $scan_map, int $total, ?string $skip_warning, ExportJob $job): array
     {
         $use_system_zip = $this->canUseSystemZip();
         $next_tick      = $use_system_zip ? 'manifest' : 'files_batch';
@@ -1482,7 +1508,7 @@ class ExportManager
             'chunked_scan_warning' => null,
         ]);
 
-        $message = "Found {$total} files to include";
+        $message = $this->filesFoundMessage($total, $job);
         $result  = [
             'tick'     => 'files_scan',
             'total'    => $total,
@@ -2225,7 +2251,7 @@ class ExportManager
         ]);
 
         return ['tick' => 'plugin_theme_files_scan', 'total' => $total, 'done' => false,
-                'progress' => 68, 'next_tick' => $next, 'message' => "Found {$total} theme/plugin files…"];
+                'progress' => 68, 'next_tick' => $next, 'message' => $this->filesFoundMessage($total, $job, 'theme/plugin files')];
     }
 
     private function tickPluginThemeFilesBatch(ExportState $state, array $data, ExportJob $job, string $tmp_dir, string $job_id): array
@@ -3025,9 +3051,11 @@ class ExportManager
                         // so no directory is scanned for it here at all; the installer
                         // fetches it during restore instead (TickFilesAction's
                         // tickFilesBackupMode() download step). Counted as found, not
-                        // missing — a deliberate omission, never Safe Update's own or
-                        // Reinstall's plugin_backup jobs, which always explicitly send
-                        // include_plugin_files=1.
+                        // missing — a deliberate omission. Never reached for Reinstall's
+                        // plugin_backup jobs, which always explicitly send
+                        // include_plugin_files=1, but it IS reached for Safe Update's
+                        // whenever that action's "Bundle plugin files" checkbox is
+                        // unchecked.
                         if ($this->isPluginFetchedFromRepo($job, $real_dir)) {
                             $found = true;
                             break;

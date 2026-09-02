@@ -1,8 +1,7 @@
 <?php
 /**
  * Settings screen — tabbed: General, Auto-backup, Features, Automatic
- * Updates, Update Notifications, Misc, (only when leftover installer/backup
- * files are detected in ABSPATH) Cleanup, and (free tier only) Upgrade.
+ * Updates, Update Notifications, Misc, Cleanup, and (free tier only) Upgrade.
  * Each form POSTs to admin-post.php and is handled by SettingsAdmin's
  * matching save*()/cleanupLeftovers() method; a hidden "tab" field on each
  * form makes the post-save redirect land back on the same tab. Tab
@@ -15,9 +14,10 @@ $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
 // is safe to echo unescaped everywhere below (it already escapes itself).
 $deployguard_pro_badge = \DeployGuard\Licensing\DevPreview::badge();
 
-// Computed before $deployguard_tabs so the Cleanup tab below can be added
-// conditionally — like the Upgrade tab, it only exists in the tab list at
-// all when relevant, rather than always showing as an empty/irrelevant tab.
+// Cleanup tab is always present (unlike the Upgrade tab below, which really
+// is conditional) — it now always hosts "Regenerate Missing Image Sizes",
+// with the leftover-installer-files section inside it (tab-cleanup.php)
+// staying conditional on this being non-empty.
 $deployguard_leftover_items = \DeployGuard\Admin\SettingsAdmin::detectLeftoverInstallerFiles();
 
 $deployguard_tabs = [
@@ -26,10 +26,8 @@ $deployguard_tabs = [
     'auto_update' => __('Automatic Updates', 'deployguard'),
     'notify'      => __('Update Notifications', 'deployguard'),
     'misc'        => __('Misc', 'deployguard'),
+    'cleanup'     => __('Cleanup', 'deployguard'),
 ];
-if (!empty($deployguard_leftover_items)) {
-    $deployguard_tabs['cleanup'] = __('Cleanup', 'deployguard');
-}
 // Read-only tab navigation / "saved" notice display, not a state-changing
 // action — no nonce is needed per WordPress's own security guidance (nonces
 // protect POST-style mutations, not GET page views), hence .Recommended
@@ -48,6 +46,9 @@ $domain_root_display   = $domain_root_override !== '' ? $domain_root_override : 
 $features       = (array) get_option('deployguard_features', []);
 $safe_update_on = !isset($features['safe_update']) ? true : (bool) $features['safe_update'];
 $reinstall_on   = !isset($features['reinstall'])   ? true : (bool) $features['reinstall'];
+$safe_update_bundle_files = !isset($features['safe_update_bundle_files'])
+    ? true
+    : (bool) $features['safe_update_bundle_files'];
 
 $settings = (array) get_option('deployguard_auto_backup', []);
 $plugins  = !isset($settings['plugins']) ? true : (bool) $settings['plugins'];

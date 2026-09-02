@@ -1,9 +1,11 @@
 <?php
 /**
  * Settings screen — "Misc" tab content (Verbose Logging, On Uninstall,
- * Reset Settings, Regenerate Missing Image Sizes). Required from
- * templates/settings/index.php, which computes $export_verbose and
- * $uninstall_remove_all before the tab switch.
+ * Reset Settings). Required from templates/settings/index.php, which
+ * computes $export_verbose and $uninstall_remove_all before the tab switch.
+ * "Regenerate Missing Image Sizes" used to live here — moved to the Cleanup
+ * tab (templates/settings/tab-cleanup.php), alongside the same background-
+ * regen status the admin bar and import wizard now surface.
  */
 defined('ABSPATH') || exit;
 ?>
@@ -78,16 +80,5 @@ defined('ABSPATH') || exit;
     <input type="hidden" name="action" value="deployguard_reset_settings" />
     <?php submit_button(__('Reset All Settings', 'deployguard'), 'secondary', 'submit', false); ?>
 </form>
-</div>
-
-<div class="deployguard-section">
-<p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></p>
-<p class="description">
-    <?php esc_html_e('A Full Backup made with "Include Generated Image Sizes" unchecked regenerates thumbnail/medium/large sizes automatically during restore. Use this if that didn\'t complete on its own (e.g. WP-Cron not running), or to repair any attachment with missing image sizes for any other reason. Safe to run any time — it only regenerates what\'s actually missing on disk.', 'deployguard'); ?>
-</p>
-<p>
-    <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></button>
-    <span id="deployguard-regen-thumbs-status" style="margin-left:8px"></span>
-</p>
 </div>
 </div>

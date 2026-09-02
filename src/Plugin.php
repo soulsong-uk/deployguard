@@ -68,6 +68,14 @@ class Plugin
         (new UpdateNotificationHooks())->register();
         (new DailySummaryHooks())->register();
         (new ImportCleanupHooks())->register();
+        // Also runs everywhere, deliberately NOT inside the is_admin() block
+        // below — its admin_bar_menu hook needs to fire on front-end page
+        // loads too (the whole point: a logged-in admin sees the "still
+        // regenerating" indicator no matter where they browse to, not just
+        // while sitting in wp-admin). Its wp_ajax_ hook is harmless to
+        // register here as well — that only ever actually fires from within
+        // an admin-ajax.php request regardless of where it's registered.
+        (new ThumbnailRegenAjax())->register();
 
         // Front-end-only enforcement of a restore's continuous "maintenance
         // mode" flag (see MaintenanceMode's docblock) — template_redirect
@@ -84,7 +92,6 @@ class Plugin
             (new ExportAjax())->register();
             (new ImportAjax())->register();
             (new ImportHistoryAjax())->register();
-            (new ThumbnailRegenAjax())->register();
             (new PackageAjax())->register();
 
             // These 3 classes are physically absent from the free build's zip

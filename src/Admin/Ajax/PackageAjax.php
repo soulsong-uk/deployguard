@@ -2,7 +2,9 @@
 
 namespace DeployGuard\Admin\Ajax;
 
+use DeployGuard\Export\PackageSummary;
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Import\PackageReader;
 
 defined('ABSPATH') || exit;
 
@@ -23,8 +25,9 @@ class PackageAjax
 {
     public function register(): void
     {
-        add_action('wp_ajax_deployguard_list_packages',   [$this, 'list_packages']);
-        add_action('wp_ajax_deployguard_delete_packages', [$this, 'delete_packages']);
+        add_action('wp_ajax_deployguard_list_packages',    [$this, 'list_packages']);
+        add_action('wp_ajax_deployguard_delete_packages',  [$this, 'delete_packages']);
+        add_action('wp_ajax_deployguard_package_summary',  [$this, 'package_summary']);
     }
 
     public function list_packages(): void
@@ -98,6 +101,44 @@ class PackageAjax
         }
 
         wp_send_json_success(['deleted' => $deleted, 'errors' => $errors]);
+    }
+
+    /**
+     * Read-only "what's inside this package" preview for the Packages
+     * screen's View Contents popup — the first time this page has ever
+     * opened a package's real manifest.json (list_packages() above only
+     * reads the thin .meta sidecar). Reuses PackageReader as-is (the same
+     * class the Import Wizard's analyse step already uses to safely open
+     * and format-validate a package zip) rather than writing a second
+     * zip/manifest reader; only the decoded manifest is used from its
+     * return — source_url/destination_url/url_mismatch/conflicts are
+     * import-flow concepts (comparing against THIS site's URL, a live-DB
+     * post-count check) that don't apply to a read-only preview and are
+     * harmlessly ignored, not worth stripping out of PackageReader itself.
+     */
+    public function package_summary(): void
+    {
+        $this->verifyNonce();
+
+        // Same validation as delete_packages() above — basename() strips
+        // traversal, reject empty/leading-dot; deliberately NOT
+        // sanitize_file_name() (mangles multi-dot names like .deployguard.zip).
+        $filename = basename((string) ($_POST['filename'] ?? ''));
+        if ($filename === '' || $filename[0] === '.') {
+            wp_send_json_error(['message' => 'Invalid filename.']);
+        }
+
+        $file_path = $this->packageDir() . DIRECTORY_SEPARATOR . $filename;
+        if (!file_exists($file_path)) {
+            wp_send_json_error(['message' => 'Package file not found.']);
+        }
+
+        $result = (new PackageReader($file_path))->read();
+        if (!empty($result['error'])) {
+            wp_send_json_error(['message' => $result['error']]);
+        }
+
+        wp_send_json_success(['summary' => PackageSummary::build($result['manifest'], $file_path)]);
     }
 
     private function packageDir(): string
