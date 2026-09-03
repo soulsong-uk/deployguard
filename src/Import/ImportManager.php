@@ -2086,11 +2086,63 @@ class ImportManager
             $tt_id_collided = $assigned_tt_id && $source_tt_id && $assigned_tt_id !== $source_tt_id;
 
             if ($tt_id_collided && $this->helper->tableExists($tmp_tt)) {
+                // $source_tt_id is the SOURCE package's own term_taxonomy_id — tt_ids
+                // are assigned independently per site, so it has no necessary
+                // relationship to whatever tt_id the DESTINATION already uses for
+                // this same (term_id, taxonomy) pair. wp_term_taxonomy carries a
+                // secondary UNIQUE KEY (term_id, taxonomy) in addition to its PK, so
+                // blindly flipping to $source_tt_id here (as this method used to)
+                // could point tmp at an unrelated/unoccupied tt_id while a DIFFERENT,
+                // real destination term_taxonomy row already occupies
+                // (source_id, taxonomy) — TableSwapper's REPLACE INTO merge deletes
+                // THAT row via the unique-key collision, invisibly to
+                // backupAffectedRows() (which backs up by term_taxonomy_id only),
+                // destroying it with no way to restore it — on Accept as well as on
+                // a later Rollback, since neither ever saw it. Confirmed live: two
+                // sites with the same category term_id colliding is exactly the
+                // "Replace" scenario this branch exists for.
+                //
+                // Fix: look up the destination's OWN tt_id for this exact
+                // (term_id, taxonomy) pair and flip there instead — restoring the
+                // same live-lookup invariant resolveTermTaxonomy() itself already
+                // maintains for the non-ambiguous path (its own
+                // findLiveTermTaxonomyId() call). This turns the operation back into
+                // a genuine same-ID overwrite: backupAffectedRows() captures the real
+                // row, REPLACE hits exactly that one row, and rollback restores it.
+                $live_tt_id = (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT term_taxonomy_id FROM `{$wpdb->prefix}term_taxonomy` WHERE term_id = %d AND taxonomy = %s",
+                    $source_id, $taxonomy
+                ));
+                $target_tt_id = $live_tt_id ?: $source_tt_id;
+
+                // Defensive: if some OTHER row already staged in tmp happens to carry
+                // this exact target_tt_id (e.g. the source package's own original,
+                // untouched term_taxonomy row for a different term coincidentally
+                // numbered the same as the destination's), the UPDATE below would
+                // collide with tmp's own PK and fail outright. Skip this term's flip
+                // entirely rather than risk a half-applied one — it simply keeps
+                // whatever resolveTermTaxonomy() already resolved it to (a fresh,
+                // guaranteed-free id — see this method's own docblock on why that's
+                // already a safe default), so the user's "Replace" choice silently
+                // doesn't take effect for this one term rather than corrupting
+                // anything.
+                $target_occupied = (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM `{$tmp_tt}` WHERE term_taxonomy_id = %d AND term_taxonomy_id != %d",
+                    $target_tt_id, $assigned_tt_id
+                ));
+                if ($target_occupied > 0) {
+                    if (defined('WP_DEBUG') && WP_DEBUG) {
+                        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                        error_log("[DEPLOYGUARD] applyAmbiguousTermMatchDecisions(): skipped term_taxonomy flip for \"{$taxonomy}:{$source_id}\" — target tt_id {$target_tt_id} is already staged by another row in this package.");
+                    }
+                    continue;
+                }
+
                 $wpdb->query($wpdb->prepare(
                     "UPDATE `{$tmp_tt}` SET term_id = %d, term_taxonomy_id = %d WHERE term_taxonomy_id = %d",
-                    $source_id, $source_tt_id, $assigned_tt_id
+                    $source_id, $target_tt_id, $assigned_tt_id
                 ));
-                $flip_tt[$assigned_tt_id] = $source_tt_id;
+                $flip_tt[$assigned_tt_id] = $target_tt_id;
             } elseif ($term_id_collided && $this->helper->tableExists($tmp_tt)) {
                 // term_id collided but term_taxonomy_id didn't — the term_taxonomy row
                 // still needs its term_id FK corrected back to the source, even though
