@@ -310,6 +310,7 @@ document.getElementById('btn-preflight').addEventListener('click', function () {
             document.getElementById('destructive-box').style.display = 'none';
         }
 
+
         showStep(2);
         if (d.all_ok) {
             document.getElementById('btn-begin').disabled = false;
@@ -334,6 +335,7 @@ function renderChecks(checks) {
 document.getElementById('btn-back').addEventListener('click', function () { showStep(1); });
 document.getElementById('s2-dest-url').addEventListener('input', function () { destUrl = this.value.trim(); });
 
+
 // ── Step 2 → 3: begin ────────────────────────────────────────────────────────
 document.getElementById('btn-begin').addEventListener('click', function () {
     var self = this; self.disabled = true;
@@ -345,7 +347,8 @@ document.getElementById('btn-begin').addEventListener('click', function () {
         db_host: db.host, db_user: db.user, db_pass: db.pass,
         db_name: db.name, db_prefix: db.prefix,
         plugins_to_disable: JSON.stringify(pluginsToDisable),
-        destructive_import: destructiveImport ? '1' : ''
+        destructive_import: destructiveImport ? '1' : '',
+        admin_username: adminUsername, admin_email: adminEmail, admin_password: adminPassword
     }, function (d) {
         token = d.token;
         showStep(3);

@@ -138,6 +138,8 @@ class StartAction
 
         $plugins_to_disable = [];
 
+        $admin_account = null;
+
         // Determine first files phase
         if ($core_exists) {
             $files_phase = $destructive_import ? 'wipe' : 'content';
@@ -177,6 +179,7 @@ class StartAction
             'plugins_to_disable' => $plugins_to_disable,
             'maintenance_enabled' => $maintenance_enabled,
             'destructive_import' => $destructive_import,
+            'admin_account'    => $admin_account,
         ];
 
         State::write($state);

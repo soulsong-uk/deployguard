@@ -294,8 +294,56 @@ class ImportAjax
             (array) ($_POST['plugins_to_disable'] ?? [])
         )));
 
+        // Full Restore's opt-in "create or reset an admin account" checkbox
+        // (see ImportManager::createOrResetAdminAfterFullRestore()'s own
+        // docblock) — sent as one JSON object rather than three separate
+        // POST fields since it's a single logical unit, all-or-nothing.
+        // Deliberately only type-cast to strings here, NOT rejected/nulled
+        // out on invalid content (empty username, malformed email, short
+        // password) — createOrResetAdminAfterFullRestore() already owns
+        // that exact validation and turns a failure into a user-visible
+        // warning. Never logged, never echoed back.
+        //
+        // wp_unslash() is required here, not optional — WordPress's own
+        // wp_magic_quotes() addslashes()-escapes every $_POST value on
+        // EVERY request, so a raw json_decode() against
+        // $_POST['admin_account'] always failed (the escaped quotes break
+        // the JSON), silently leaving $admin_account null and this whole
+        // step never running AT ALL — reported live as "the admin password
+        // replacement did not work" a second time, after an unrelated fix,
+        // and root-caused via an Opus-orchestrated live investigation on
+        // mytest: a scratch script POSTing the exact same wizard-shaped
+        // payload confirmed json_decode() on the raw (slashed) value
+        // returns NULL every time, only succeeding once wp_unslash() is
+        // applied first. Same exact bug class already documented at
+        // ExportAjax.php's narrow_post_ids_json handling — this was the
+        // third JSON-encoded POST field on this AJAX surface and the only
+        // one that missed the rule ('manifest', decoded elsewhere in this
+        // same method, already correctly uses wp_unslash()).
+        $admin_account = null;
+        $raw_admin_account_post = (string) ($_POST['admin_account'] ?? '');
+        if ($raw_admin_account_post !== '') {
+            $raw_admin_account = json_decode(wp_unslash($raw_admin_account_post), true);
+            // A non-array result (a genuine decode failure — shouldn't
+            // happen with a well-behaved client sending real JSON, but if
+            // it ever does) deliberately still produces a non-null,
+            // all-empty $admin_account rather than reverting to null:
+            // createOrResetAdminAfterFullRestore()'s own validation then
+            // catches the empty username and returns a real warning,
+            // instead of this whole step silently evaporating with zero
+            // feedback — the exact failure mode that let the bug above go
+            // unnoticed the first time it was reported. Matches this
+            // method's own "validation failure surfaces a clear warning,
+            // never silently vanishes" design, consistently now.
+            $admin_account = [
+                'username' => is_array($raw_admin_account) ? (string) ($raw_admin_account['username'] ?? '') : '',
+                'email'    => is_array($raw_admin_account) ? (string) ($raw_admin_account['email'] ?? '') : '',
+                'password' => is_array($raw_admin_account) ? (string) ($raw_admin_account['password'] ?? '') : '',
+            ];
+        }
+
         $manager = new ImportManager();
-        $result  = $manager->swap($job_id, $merge_source_ids, $merge_term_keys, $plugins_to_disable);
+        $result  = $manager->swap($job_id, $merge_source_ids, $merge_term_keys, $plugins_to_disable, $admin_account);
 
         if (!empty($result['error'])) {
             wp_send_json_error(['message' => $result['error']]);

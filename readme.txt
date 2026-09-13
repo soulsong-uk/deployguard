@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.66
+Stable tag: 1.8.67
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,13 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.67 =
+* Add: an opt-in "Create or reset an admin account" step for Full Backup restores (Pro), on both the standalone installer and the in-admin Import Wizard, so you're never locked out after a restore replaces your user accounts
+* Fix: the admin account password reset silently never ran at all - WordPress escapes every posted value, and the JSON was decoded before that escaping was undone
+* Fix: Database Only Full Backup imports no longer show the "regenerating thumbnails in the background" notice, since a database-only restore never includes any media files to regenerate
+* Fix: the "Clear Divi Static CSS Cache" button is no longer shown after a Full Restore, since that restore can invalidate the current session and make the button fail
+* Fix: the Accept and Rollback buttons are no longer shown after a Full Restore for the same session-invalidation reason - use the Imports page instead, as the on-screen note already explains
 
 = 1.8.66 =
 * Add: a "Clear Divi Static CSS Cache" button and note on the Import Wizard's completion screen, since Divi never notices content DeployGuard writes directly into the database and won't refresh its own generated-CSS cache on its own

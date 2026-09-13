@@ -224,6 +224,11 @@ class PreflightAction
             'active_plugins'          => $active_plugins,
             'plugin_checklist_locked' => $plugin_checklist_locked,
             'wp_content_exists'       => $wp_content_exists,
+            // Drives Step 2's "Create or reset an admin account" box — Pro
+            // only (see TickSqlAction.php's own docblock on where this is
+            // actually acted on). Meaningful for full_backup only; a plain
+            // bare bool here regardless, same as $wp_content_exists above.
+            'admin_account_available' => $mode === 'full_backup' && !empty($manifest['is_pro']),
         ];
     }
 }

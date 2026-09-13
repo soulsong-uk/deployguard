@@ -348,6 +348,38 @@ defined('ABSPATH') || exit; ?>
                 <div id="deployguard-full-restore-plugins-list"></div>
             </div>
 
+            <!-- Opt-in "create or reset an admin account" — see
+                 ImportManager::createOrResetAdminAfterFullRestore()'s own
+                 docblock. Unchecked by default; only shown at all when
+                 deployguard.admin_account_reset_available is true (Pro +
+                 the Security tab's master toggle — see AdminMenu.php's own
+                 comment on that flag). A Full Restore overwrites wp_users
+                 wholesale, which can otherwise leave whoever's performing
+                 this restore locked out if their own account doesn't
+                 survive the swap. -->
+            <div id="deployguard-admin-account-wrap" style="display:none;margin:16px 0">
+                <label>
+                    <input type="checkbox" id="deployguard-admin-account-cb" />
+                    <?php esc_html_e('Create or reset an admin account after this restore', 'deployguard'); ?>
+                </label>
+                <p class="description"><?php esc_html_e('A Full Restore replaces your user accounts with whatever the backup contained. Use this to guarantee a working login regardless of what that turns out to be. If the username below already exists after the restore, its password is reset and it\'s ensured to have the administrator role — nothing else about that account is touched.', 'deployguard'); ?></p>
+                <div id="deployguard-admin-account-fields" style="display:none;margin-top:8px">
+                    <p>
+                        <label for="deployguard-admin-account-username"><?php esc_html_e('Username', 'deployguard'); ?></label><br>
+                        <input type="text" id="deployguard-admin-account-username" class="regular-text" autocomplete="off" />
+                    </p>
+                    <p>
+                        <label for="deployguard-admin-account-email"><?php esc_html_e('Email', 'deployguard'); ?></label><br>
+                        <input type="email" id="deployguard-admin-account-email" class="regular-text" autocomplete="off" />
+                    </p>
+                    <p>
+                        <label for="deployguard-admin-account-password"><?php esc_html_e('Password', 'deployguard'); ?></label><br>
+                        <input type="password" id="deployguard-admin-account-password" class="regular-text" autocomplete="new-password" />
+                        <span class="description"><?php esc_html_e('At least 8 characters.', 'deployguard'); ?></span>
+                    </p>
+                </div>
+            </div>
+
             <button id="deployguard-btn-confirm-restore" class="button button-primary">
                 <?php esc_html_e('Confirm Full Restore', 'deployguard'); ?>
             </button>

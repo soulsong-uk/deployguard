@@ -1093,6 +1093,16 @@
         document.getElementById('deployguard-full-preview-info').innerHTML = html;
 
         renderFullRestorePluginsChecklist(data.active_plugins || [], !!data.plugin_checklist_locked);
+
+        // "Create or reset an admin account" — a static, page-load-time
+        // capability flag (Pro + the Security tab's master toggle), not
+        // per-response data, so it's read from the localized `deployguard`
+        // object rather than `data` — see AdminMenu.php's own comment on
+        // admin_account_reset_available.
+        var adminAccountWrap = document.getElementById('deployguard-admin-account-wrap');
+        if (adminAccountWrap) {
+            adminAccountWrap.style.display = (typeof deployguard !== 'undefined' && deployguard.admin_account_reset_available) ? '' : 'none';
+        }
     }
 
     /**
@@ -1134,6 +1144,38 @@
             document.querySelectorAll('.deployguard-full-restore-plugin-cb:checked'),
             function (cb) { return cb.value; }
         );
+    }
+
+    // Reveal the username/email/password fields only once the opt-in
+    // checkbox itself is ticked — mirrors the checkbox-reveals-fields
+    // pattern already used elsewhere in this wizard (e.g. the Conflict
+    // Strategy control's own expandable detail).
+    (function bindAdminAccountToggle() {
+        var cb     = document.getElementById('deployguard-admin-account-cb');
+        var fields = document.getElementById('deployguard-admin-account-fields');
+        if (!cb || !fields) { return; }
+        cb.addEventListener('change', function () {
+            fields.style.display = cb.checked ? '' : 'none';
+        });
+    })();
+
+    /**
+     * null when the "create or reset an admin account" checkbox isn't
+     * ticked (the common case — this whole feature is opt-in per restore).
+     * Client-side checks here are a courtesy (immediate feedback before a
+     * round trip) only — ImportManager::createOrResetAdminAfterFullRestore()
+     * owns the real, authoritative validation and turns a failure into a
+     * warning rather than silently dropping the step, so this deliberately
+     * does NOT try to replicate that server-side logic exactly.
+     */
+    function gatherFullRestoreAdminAccount() {
+        var cb = document.getElementById('deployguard-admin-account-cb');
+        if (!cb || !cb.checked) { return null; }
+        return {
+            username: (document.getElementById('deployguard-admin-account-username') || {}).value || '',
+            email:    (document.getElementById('deployguard-admin-account-email') || {}).value || '',
+            password: (document.getElementById('deployguard-admin-account-password') || {}).value || ''
+        };
     }
 
     /**
@@ -1203,13 +1245,32 @@
     // include Divi content" precisely isn't feasible today (Divi's own
     // et_ post types are never recorded in the manifest's post_types list);
     // a modest overshow is the right trade-off for an always-safe, purely
-    // optional action. Called from every place that reveals #deployguard-
-    // done-wrap — the generic poll() 'done' branch, and the two explicit
-    // Confirm-swap button handlers below, which reach their own done screen
-    // without ever going through poll()'s branch.
+    // optional action.
+    //
+    // Also never shown for a Full Restore specifically — reported live: a
+    // Full Backup restore swaps wp_users/wp_usermeta wholesale, which can
+    // invalidate the CURRENT session (a changed password hash destroys all
+    // of that user's session tokens; even without that, the destination
+    // admin's own account row is now literally the source's data). The
+    // done screen is still showing in the same browser tab, still holding
+    // the nonce/capability check that was valid when the PAGE loaded, but
+    // any FURTHER AJAX call — including this button's own
+    // deployguard_clear_divi_cache — can fail with an invalid security
+    // token/insufficient permissions once that session is gone. Selective
+    // Deploy never touches wp_users/wp_usermeta at all (confirmed
+    // elsewhere in this codebase — SQL_FILES has no users/usermeta entry),
+    // so it carries none of this risk and keeps showing the button — this
+    // was in fact the original, more common use case the feature was
+    // built for ("after importing divi posts", i.e. a selective content
+    // push, not a disaster-recovery full restore).
+    //
+    // Called from every place that reveals #deployguard-done-wrap — the
+    // generic poll() 'done' branch, and the two explicit Confirm-swap
+    // button handlers below, which reach their own done screen without
+    // ever going through poll()'s branch.
     function maybeShowDiviCacheNote() {
         if (typeof deployguard === 'undefined' || !deployguard.divi_active) { return; }
-        if (isPluginBackup || isThemeBackup || isCoreBackup || isMediaBackup) { return; }
+        if (isPluginBackup || isThemeBackup || isCoreBackup || isMediaBackup || isFullBackup) { return; }
         var wrap = document.getElementById('deployguard-divi-cache-wrap');
         if (wrap) { wrap.style.display = ''; }
     }
@@ -1426,12 +1487,39 @@
         if (!confirm(S.confirmFullRestore)) { return; }
         var btn = this;
         btn.disabled = true;
-        ajax('deployguard_import_swap', { job_id: jobId, plugins_to_disable: gatherFullRestorePluginsToDisable() }, function (data) {
+        var adminAccount = gatherFullRestoreAdminAccount();
+        ajax('deployguard_import_swap', {
+            job_id: jobId,
+            plugins_to_disable: gatherFullRestorePluginsToDisable(),
+            admin_account: adminAccount ? JSON.stringify(adminAccount) : ''
+        }, function (data) {
             pendingDecision = true;
             document.getElementById('deployguard-full-preview-wrap').style.display = 'none';
             document.getElementById('deployguard-done-wrap').style.display = '';
+            // Reported live: Accept also fails here for the same reason the
+            // Divi-cache button does (see maybeShowDiviCacheNote()'s own
+            // comment) — a Full Restore swaps wp_users/wp_usermeta
+            // wholesale, which can invalidate the CURRENT session, so any
+            // further AJAX call from this same page view (Accept included)
+            // can fail with an invalid security token. Rollback is hidden
+            // too — not because it fails the same way (it would, for the
+            // same reason), but because it's redundant at this stage
+            // regardless: the decision note just below already points to
+            // the Imports page, a fresh page load with its own valid
+            // session/nonce, as the real way to Accept or Rollback a Full
+            // Restore after this screen. The note itself and "Go to Imports
+            // Page" stay visible — plain navigation, not an AJAX call, so
+            // neither is affected by the same session risk.
+            document.getElementById('deployguard-btn-accept').style.display   = 'none';
+            document.getElementById('deployguard-btn-rollback').style.display = 'none';
             maybeShowDiviCacheNote();
             updateProgress(100, S.restoreCompleteLabel);
+            // Only real warning this path can produce today is a failed
+            // admin-account create/reset (see ImportManager::swap()'s own
+            // comment on why full_restore never reaches
+            // checkMenuItemReferences()) — surfaced the same way the
+            // selective path's post-import warnings already are.
+            renderPostImportWarnings(data && data.warnings);
             if (data && data.regen_thumbs) {
                 pollThumbnailRegen(0);
             }

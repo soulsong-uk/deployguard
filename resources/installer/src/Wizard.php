@@ -207,6 +207,23 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
     <p style="margin:0;color:var(--muted);font-size:.85em">By default, this installer only adds and overwrites files from the backup — anything already in <code>wp-content</code> that isn't part of this backup (old plugins, themes, uploads) is left behind. Tick this to delete the destination's entire <code>wp-content</code> folder first, so the result matches the backup exactly. This cannot be undone — make sure you have a separate backup of the destination if you're unsure.</p>
     <p id="destructive-import-advisory" class="notice n-warn" style="display:none;margin:10px 0 0"><strong>wp-content already exists on this server</strong> — ticking this box will permanently delete it before the restore begins.</p>
   </div>
+  <div id="admin-account-box" class="box" style="display:none;margin-top:16px">
+    <h3>Admin Account</h3>
+    <label style="font-weight:normal;display:flex;align-items:center;gap:8px;margin-bottom:6px">
+      <input type="checkbox" id="admin-account-cb" style="width:auto;margin:0" />
+      Create or reset an admin account after restoring
+    </label>
+    <p style="margin:0 0 10px;color:var(--muted);font-size:.85em">A Full Backup replaces your user accounts with whatever this backup contained — use this to guarantee a working login regardless of what that turns out to be. If the username below already exists after restoring, its password is reset and it's ensured to have the administrator role; nothing else about that account is touched.</p>
+    <div id="admin-account-fields" style="display:none">
+      <label for="admin-account-username">Username</label>
+      <input type="text" id="admin-account-username" autocomplete="off" />
+      <label for="admin-account-email">Email</label>
+      <input type="email" id="admin-account-email" autocomplete="off" />
+      <label for="admin-account-password">Password</label>
+      <input type="password" id="admin-account-password" autocomplete="new-password" />
+      <p style="margin:4px 0 0;color:var(--muted);font-size:.85em">At least 8 characters.</p>
+    </div>
+  </div>
   <div id="s2-err" class="notice n-err" style="display:none"><p id="s2-err-msg"></p></div>
   <button id="btn-back" class="btn-sec" style="margin-right:8px">&larr; Back</button>
   <button id="btn-begin" disabled>Begin Installation &rarr;</button>

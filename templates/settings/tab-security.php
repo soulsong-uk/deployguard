@@ -53,6 +53,36 @@ defined('ABSPATH') || exit;
         <?php endif; ?>
     </div>
 
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Admin Account Reset on Restore', 'deployguard'); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
+        <p class="description">
+            <?php esc_html_e('A Full Backup restore overwrites your user accounts with whatever the source site had. DeployGuard can optionally create or reset an admin account as part of that restore so you\'re never locked out — offered as a checkbox on the restore itself (standalone installer and the in-admin Import Wizard\'s Full Restore step), unchecked by default. This master switch lets you turn that capability off entirely.', 'deployguard'); ?>
+        </p>
+
+        <?php if (!$deployguard_is_pro) : ?>
+        <p>
+            <?php esc_html_e('Admin account reset is a DeployGuard Pro feature.', 'deployguard'); ?>
+            <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php esc_html_e('Upgrade to Pro', 'deployguard'); ?></a>
+        </p>
+        <?php else : ?>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <?php wp_nonce_field('deployguard_admin_account_reset_nonce'); ?>
+            <input type="hidden" name="action" value="deployguard_save_admin_account_reset" />
+            <input type="hidden" name="tab" value="security" />
+
+            <label>
+                <input type="checkbox" name="deployguard_admin_account_reset_enabled" value="1" <?php checked($admin_account_reset_enabled); ?> />
+                <?php esc_html_e('Allow creating or resetting an admin account during a Full Backup restore', 'deployguard'); ?>
+            </label>
+            <p class="description">
+                <?php esc_html_e('Only affects the in-admin Import Wizard\'s Full Restore step — the standalone installer has no site settings to check yet when it runs (that\'s the point of restoring onto a fresh server), so it\'s only gated by its own on-screen checkbox there.', 'deployguard'); ?>
+            </p>
+
+            <p style="margin-top:16px"><?php submit_button(__('Save Security Settings', 'deployguard'), 'primary', 'submit', false); ?></p>
+        </form>
+        <?php endif; ?>
+    </div>
+
     <?php if ($deployguard_is_pro) : ?>
     <div class="deployguard-section">
         <p class="deployguard-option-section"><?php esc_html_e('Scan Now', 'deployguard'); ?></p>

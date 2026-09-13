@@ -353,6 +353,7 @@ class TickSqlAction
             // not just the ones this feature intentionally excluded at export.
             Environment::dropRegenThumbsMuPlugin($mu_dir);
 
+
             $state['phase'] = 'done';
 
             // Lift maintenance mode now that the restore has actually finished —

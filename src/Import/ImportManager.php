@@ -3,6 +3,7 @@
 namespace DeployGuard\Import;
 
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Licensing\Tier;
 use DeployGuard\Sql\TableHelper;
 
 defined('ABSPATH') || exit;
@@ -2329,7 +2330,7 @@ class ImportManager
      *                 applyAmbiguousTermMatchDecisions()) the user chose "Replace" for —
      *                 same idea as $merge_source_ids, for terms instead of posts.
      */
-    public function swap(string $job_id, array $merge_source_ids = [], array $merge_term_keys = [], array $plugins_to_disable = []): array
+    public function swap(string $job_id, array $merge_source_ids = [], array $merge_term_keys = [], array $plugins_to_disable = [], ?array $admin_account = null): array
     {
         $state = ImportState::load($job_id);
         $data  = $state->get();
@@ -2413,6 +2414,22 @@ class ImportManager
                 if (empty($result['error']) && !empty($plugins_to_disable)) {
                     $this->disablePluginsAfterFullRestore($plugins_to_disable);
                 }
+
+                // Pro-only (see createOrResetAdminAfterFullRestore()'s own
+                // docblock) and gated on the master Settings toggle
+                // (deployguard_admin_account_reset — see templates/settings/
+                // index.php's own comment on why this option only applies
+                // here, not on the standalone installer's equivalent
+                // feature). $admin_account itself is already the per-restore
+                // opt-in — null/absent whenever that checkbox wasn't ticked.
+                $admin_account_settings = (array) get_option('deployguard_admin_account_reset', []);
+                $admin_account_enabled  = !isset($admin_account_settings['enabled']) ? true : (bool) $admin_account_settings['enabled'];
+                if (empty($result['error']) && $admin_account !== null && Tier::isPro() && $admin_account_enabled) {
+                    $admin_account_warning = $this->createOrResetAdminAfterFullRestore($admin_account);
+                    if ($admin_account_warning !== '') {
+                        $admin_account_warnings = [$admin_account_warning];
+                    }
+                }
             } else {
                 // Must run BEFORE upsert() below merges tmp tables into live — corrects
                 // any ambiguous-match rows the user chose to merge back into their
@@ -2476,9 +2493,19 @@ class ImportManager
             // there's no further tick of THIS loop for a thumbnail step to
             // hook into.
             //
-            // A Full Restore always runs this — it replaces the whole media
-            // library's metadata wholesale, so there's no cheaper way to know
-            // whether it's needed than just checking. A Selective Deploy only
+            // A Full Restore runs this whenever files were actually part of
+            // the package — it replaces the whole media library's metadata
+            // wholesale, so there's no cheaper way to know whether it's
+            // needed than just checking, UNLESS this was a Database Only
+            // Full Backup (ManifestBuilder::build() correctly records
+            // full_backup.include_files as false for one — see its own
+            // comment). A DB-only restore never wrote a single file to disk
+            // at all (no files/ in the package to begin with), so there is
+            // nothing here for ThumbnailRegenerator to ever find missing —
+            // running it anyway just shows a confusing "regenerating
+            // thumbnails in the background" notice for a media library that
+            // was never touched. Reported live: exactly this, on a
+            // Database-Only Full Backup restore. A Selective Deploy only
             // runs it when Media Files was actually part of THIS import
             // ($data['has_media'], set from the package's own manifest at
             // job-init time — see $state->set()'s 'has_media' key above;
@@ -2490,7 +2517,8 @@ class ImportManager
             // what changed, and most selective deploys don't touch media at
             // all; running a full-library scan after every one of those would
             // be pure overhead for no benefit.
-            if ($job->full_restore || !empty($data['has_media'])) {
+            $full_restore_included_files = $job->full_restore && !empty($data['manifest']['full_backup']['include_files']);
+            if ($full_restore_included_files || !empty($data['has_media'])) {
                 $response['regen_thumbs'] = true;
             }
 
@@ -2506,6 +2534,15 @@ class ImportManager
                 if (!empty($warnings)) {
                     $response['warnings'] = $warnings;
                 }
+            } elseif (!empty($admin_account_warnings)) {
+                // A full_restore job never reaches checkMenuItemReferences()
+                // above (menu items aren't touched differently than anything
+                // else in a whole-database swap), so 'warnings' is otherwise
+                // never set on this branch — the admin-account step (see its
+                // own call site above) is the one thing on this path that
+                // can produce a real, worth-surfacing failure without
+                // aborting the restore itself.
+                $response['warnings'] = $admin_account_warnings;
             }
 
             return $response;
@@ -2561,6 +2598,110 @@ class ImportManager
         if ($filtered !== array_values($active)) {
             update_option('active_plugins', $filtered);
         }
+    }
+
+    /**
+     * Creates a brand-new administrator, or resets an existing user's
+     * password and ensures they hold the administrator role, right after a
+     * Full Restore's RENAME TABLE swap has made wp_users/wp_usermeta
+     * genuinely live — same call-site reasoning as
+     * disablePluginsAfterFullRestore() just above (must run AFTER the swap,
+     * never before: wp_users is only real from this point on).
+     *
+     * A Full Restore overwrites wp_users/wp_usermeta wholesale with
+     * whatever the source database contained — if the admin performing this
+     * restore doesn't have those source credentials (or their own session's
+     * account no longer exists/matches afterward), they'd otherwise be
+     * locked out of wp-admin with no recovery path. This is opt-in per
+     * restore (the Import Wizard's own checkbox, unchecked by default —
+     * $admin_account is null unless it was ticked), Pro-only, and further
+     * gated by the deployguard_admin_account_reset master Settings toggle
+     * — all three checked by swap()'s own call site before this is ever
+     * invoked; the validation below is a defensive second check, not the
+     * only one, since this creates/mutates a real WordPress account.
+     *
+     * Never throws — any failure is caught and returned as a plain-English
+     * warning for the caller to surface via the same post-import warnings
+     * mechanism checkMenuItemReferences() already feeds, rather than
+     * failing the whole restore over a problem with this one optional step
+     * (the DB restore itself is the operation that actually matters here).
+     *
+     * add_role() (not set_role()) for an existing user deliberately —
+     * "ensure this account can log in as an administrator" should never
+     * strip whatever other roles that account already legitimately had.
+     *
+     * Deliberately does NOT use get_user_by('login', ...) to look up an
+     * existing account — reported live: the password reset "didn't work,
+     * still used the old password." Root cause: get_user_by() reads
+     * WordPress's own user object cache first, which can still hold an
+     * entry populated BEFORE TableSwapper::swap()'s raw RENAME TABLE —
+     * most concretely, the admin performing this very restore is already
+     * logged in, so wp_get_current_user() already cached their own user
+     * object at the very start of this request, long before the swap ran.
+     * A stale cached object here can point at a since-superseded row (or
+     * miss a real post-swap match entirely), silently updating the wrong
+     * account — or none — while the actual live row's password never
+     * changes. Queried directly against the just-swapped table instead,
+     * with an explicit clean_user_cache() before touching it further, so
+     * this is never fooled by anything cached earlier in the request.
+     *
+     * @param array{username:string,email:string,password:string} $admin_account
+     * @return string empty on success, a warning message on failure
+     */
+    private function createOrResetAdminAfterFullRestore(array $admin_account): string
+    {
+        $username = sanitize_user((string) ($admin_account['username'] ?? ''), true);
+        $email    = sanitize_email((string) ($admin_account['email'] ?? ''));
+        $password = (string) ($admin_account['password'] ?? '');
+
+        if ($username === '' || !is_email($email) || strlen($password) < 8) {
+            return __('Could not create/reset the admin account: the username, email, or password did not pass validation.', 'deployguard');
+        }
+
+        global $wpdb;
+
+        try {
+            $existing_id = $wpdb->get_var($wpdb->prepare('SELECT ID FROM %i WHERE user_login = %s', $wpdb->users, $username));
+            if ($existing_id) {
+                $existing_id = (int) $existing_id;
+                // clean_user_cache($id) itself has to look the user back up
+                // BY ID first (internally: new WP_User($id)) to know which
+                // login/email cache keys to purge — on a site running a
+                // PERSISTENT object cache (confirmed live on a real site
+                // this feature ships to: a LiteSpeed object-cache.php
+                // drop-in), that internal by-ID lookup can itself return a
+                // pre-restore-swap cached object, so it may purge the wrong
+                // (or miss the right) 'userlogins' entry. $username here is
+                // already confirmed correct — it's what the direct query
+                // just above found in the REAL, live, post-swap table — so
+                // purge that exact cache key explicitly rather than relying
+                // on clean_user_cache()'s own by-ID rediscovery of it.
+                wp_cache_delete($username, 'userlogins');
+                clean_user_cache($existing_id);
+                wp_set_password($password, $existing_id);
+                $existing = get_userdata($existing_id);
+                if ($existing && !in_array('administrator', (array) $existing->roles, true)) {
+                    $existing->add_role('administrator');
+                }
+                return '';
+            }
+
+            $new_id = wp_insert_user([
+                'user_login' => $username,
+                'user_email' => $email,
+                'user_pass'  => $password,
+                'role'       => 'administrator',
+            ]);
+            if (is_wp_error($new_id)) {
+                // translators: %s is the underlying WordPress error message (e.g. "Sorry, that email address is already used!").
+                return sprintf(__('Could not create the admin account: %s', 'deployguard'), $new_id->get_error_message());
+            }
+        } catch (\Throwable $e) {
+            // translators: %s is the underlying PHP exception message.
+            return sprintf(__('Could not create/reset the admin account: %s', 'deployguard'), $e->getMessage());
+        }
+
+        return '';
     }
 
     /**

@@ -61,6 +61,7 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_auto_update', [$this, 'saveAutoUpdate']);
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
         add_action('admin_post_deployguard_save_plugin_integrity', [$this, 'savePluginIntegrity']);
+        add_action('admin_post_deployguard_save_admin_account_reset', [$this, 'saveAdminAccountReset']);
         add_action('admin_post_deployguard_save_uninstall', [$this, 'saveUninstall']);
         add_action('admin_post_deployguard_save_deploy_tracking', [$this, 'saveDeployTracking']);
         add_action('admin_post_deployguard_reset_deploy_baseline', [$this, 'resetDeployBaseline']);
@@ -124,6 +125,7 @@ class SettingsAdmin
             'deployguard_update_notify',
             'deployguard_daily_summary',
             'deployguard_uninstall',
+            'deployguard_admin_account_reset',
         ] as $option) {
             delete_option($option);
         }
@@ -588,6 +590,31 @@ class SettingsAdmin
             'email'            => is_email($email) ? $email : '',
             'last_alert_hash'  => $existing['last_alert_hash'] ?? '',
             'last_alert_time'  => $existing['last_alert_time'] ?? 0,
+        ]);
+
+        wp_safe_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * Master on/off switch for the "create/reset an admin account" Full
+     * Backup restore feature — see templates/settings/index.php's own
+     * comment on $admin_account_reset_enabled for why this only ever
+     * matters to someone who deliberately disables it (the per-restore
+     * checkbox is independently opt-in), and why it only gates the
+     * in-admin Import Wizard path, not the standalone installer.
+     */
+    public function saveAdminAccountReset(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_admin_account_reset_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        update_option('deployguard_admin_account_reset', [
+            'enabled' => !empty($_POST['deployguard_admin_account_reset_enabled']),
         ]);
 
         wp_safe_redirect(add_query_arg(

@@ -242,6 +242,21 @@ class AdminMenu
             // drives the "Clear Divi Static CSS Cache" note/button on the
             // done screen (see DiviCacheAjax::isDiviActive()'s own docblock).
             'divi_active' => \DeployGuard\Admin\Ajax\DiviCacheAjax::isDiviActive(),
+            // Import Wizard's Full Restore step only — whether the "create
+            // or reset an admin account" checkbox should even be offered.
+            // Pro-only (see ImportManager::createOrResetAdminAfterFullRestore()'s
+            // own docblock) AND gated on the master Settings toggle
+            // (deployguard_admin_account_reset, default enabled — see
+            // templates/settings/index.php's own comment on why this toggle
+            // only applies to THIS path, not the standalone installer's
+            // equivalent feature).
+            'admin_account_reset_available' => (function (): bool {
+                if (!Tier::isPro()) {
+                    return false;
+                }
+                $settings = (array) get_option('deployguard_admin_account_reset', []);
+                return !isset($settings['enabled']) ? true : (bool) $settings['enabled'];
+            })(),
         ];
 
         // Export Wizard only: pages any nav_menu_item on the site links to (site-wide,

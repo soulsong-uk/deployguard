@@ -130,6 +130,17 @@ $daily_summary_replace_default_emails = !empty($daily_summary_settings['replace_
 $plugin_integrity_settings = (array) get_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, []);
 $plugin_integrity_enabled  = !empty($plugin_integrity_settings['enabled']);
 $plugin_integrity_email    = $plugin_integrity_settings['email'] ?? '';
+
+// Master on/off switch for the "create/reset an admin account" Full Backup
+// restore feature (see ImportManager::createOrResetAdminAfterFullRestore()) —
+// separate from that feature's own per-restore opt-in checkbox (unchecked by
+// default there). Defaults to enabled/true when never saved, since the
+// per-restore checkbox already means this can only ever matter to someone
+// who deliberately turns it off. Only gates the in-admin Import Wizard's
+// Full Restore path — the standalone installer has no live Settings to
+// check at all (see that feature's own docblock for why).
+$admin_account_reset_settings = (array) get_option('deployguard_admin_account_reset', []);
+$admin_account_reset_enabled  = !isset($admin_account_reset_settings['enabled']) ? true : (bool) $admin_account_reset_settings['enabled'];
 ?>
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Settings', 'deployguard'); ?></h1>
