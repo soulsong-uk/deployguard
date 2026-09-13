@@ -9,7 +9,10 @@ use DeployGuard\Export\ExportJob;
 use DeployGuard\Export\ExportManager;
 use DeployGuard\Export\ExportState;
 use DeployGuard\Export\PluginDirs;
+use DeployGuard\Export\SelectablePostTypes;
+use DeployGuard\Export\SqlExporter;
 use DeployGuard\Licensing\Tier;
+use DeployGuard\Options\OptionsWhitelist;
 
 /**
  * AJAX/admin-post surface for the Export Wizard: directory scan, job init,
@@ -32,6 +35,19 @@ use DeployGuard\Licensing\Tier;
 // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 class ExportAjax
 {
+    // Recent tab size — the 10 most-recently-modified items, unchanged from
+    // what the Pages picker always used before this was generalized to every
+    // post type.
+    private const PICKER_RECENT_LIMIT = 10;
+
+    // All tab page size. The Pages-only picker this replaced fetched every
+    // page in one unbounded get_posts(['posts_per_page' => -1]) query —
+    // harmless for a site's handful of pages, but fatal for a 20,000-row
+    // post type once every selectable type gets the same picker. Paging is
+    // what makes the same UI safe at any post-type size; sized so a typical
+    // site's pages/posts still arrive in a single request either way.
+    private const PICKER_PAGE_SIZE = 200;
+
     public function register(): void
     {
         add_action('wp_ajax_deployguard_export_scan',          [$this, 'ajax_scan']);
@@ -39,6 +55,7 @@ class ExportAjax
         add_action('wp_ajax_deployguard_export_tick',          [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_export_cancel',        [$this, 'ajax_cancel']);
         add_action('wp_ajax_deployguard_list_wp_dirs',         [$this, 'ajax_list_wp_dirs']);
+        add_action('wp_ajax_deployguard_list_post_type_items', [$this, 'ajax_list_post_type_items']);
         add_action('wp_ajax_deployguard_undo_deploy_tracking', [$this, 'ajax_undo_deploy_tracking']);
         add_action('wp_ajax_deployguard_reset_deploy_baseline', [$this, 'ajax_reset_deploy_baseline']);
         add_action('wp_ajax_deployguard_reset_deploy_baseline_selected', [$this, 'ajax_reset_deploy_baseline_selected']);
@@ -60,7 +77,16 @@ class ExportAjax
         $this->verifyNonce();
         $job     = $this->jobFromPost();
         $manager = new ExportManager();
-        $job_id  = $manager->init($job);
+        try {
+            $job_id = $manager->init($job);
+        } catch (\Throwable $e) {
+            // \Throwable, not \Exception: a ZipArchive misuse (e.g. calling
+            // close() on an unopened archive) throws \ValueError, which extends
+            // \Error, not \Exception — uncaught here it would previously break
+            // out as an HTML fatal instead of the JSON error response the
+            // wizard's poll() expects.
+            wp_send_json_error(['message' => $e->getMessage()]);
+        }
 
         // Dedup: when a Safe Update manual backup is being initiated for a
         // plugin, theme, or core, set a slug-keyed transient so that the
@@ -70,20 +96,32 @@ class ExportAjax
         // TTL 900 s covers the backup + the update's download-and-unpack time.
         // Key is lowercased so it matches AutoBackupHooks, which derives the slug
         // from the real (possibly mixed-case) plugin/theme directory name.
-        if ($job->plugin_backup) {
-            foreach ($job->plugin_backup_slugs as $slug) {
-                if ($slug !== '') {
-                    set_transient('deployguard_su_dedup_plugin_' . strtolower($slug), 1, 900);
+        //
+        // Gated on the explicit su_dedup flag (set only by safe-update.js's own
+        // startBackup() init payloads), not just job shape — plugin_backup/
+        // theme_backup/core_backup are also true for an ORDINARY Export Wizard
+        // Plugin/Theme/Core Backup, which has nothing to do with Safe Update.
+        // Without this, running a plain wizard backup of a plugin, then having
+        // that same plugin update through any unrelated path (background auto-
+        // update, WP-CLI, another admin) within the 900s window, silently
+        // skipped that update's real automatic pre-update backup — with no
+        // failure shown anywhere.
+        if (!empty($_POST['su_dedup'])) {
+            if ($job->plugin_backup) {
+                foreach ($job->plugin_backup_slugs as $slug) {
+                    if ($slug !== '') {
+                        set_transient('deployguard_su_dedup_plugin_' . strtolower($slug), 1, 900);
+                    }
                 }
-            }
-        } elseif ($job->theme_backup) {
-            foreach ($job->theme_backup_slugs as $slug) {
-                if ($slug !== '') {
-                    set_transient('deployguard_su_dedup_theme_' . strtolower($slug), 1, 900);
+            } elseif ($job->theme_backup) {
+                foreach ($job->theme_backup_slugs as $slug) {
+                    if ($slug !== '') {
+                        set_transient('deployguard_su_dedup_theme_' . strtolower($slug), 1, 900);
+                    }
                 }
+            } elseif ($job->core_backup) {
+                set_transient('deployguard_su_dedup_core', 1, 900);
             }
-        } elseif ($job->core_backup) {
-            set_transient('deployguard_su_dedup_core', 1, 900);
         }
 
         wp_send_json_success(['job_id' => $job_id]);
@@ -124,7 +162,12 @@ class ExportAjax
     {
         $this->verifyNonce();
         $job = $this->jobFromPost();
-        (new DeployTracker())->updateAfterExport($job);
+        // $job->media_ids here IS "the media the user checked on screen" —
+        // the Tracking panel's per-item media checkboxes populate it the same
+        // way narrow_post_ids/options_keys are populated for content/settings
+        // (see jobFromPost()), so this baselines exactly what was ticked,
+        // nothing more.
+        (new DeployTracker())->updateAfterExport($job, $job->media_ids);
         wp_send_json_success(['changes' => (new DeployTracker())->computeChanges()]);
     }
 
@@ -135,6 +178,14 @@ class ExportAjax
 
         if (empty($job_id)) {
             wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        // job_id ends up in a filesystem path inside ExportManager (see
+        // cleanupJob()'s own docblock) — validated here too, not just in
+        // ajax_cancel(), so no unvalidated id ever reaches that class at all,
+        // including via tick()'s own catch-block cleanup call on a fatal.
+        if (!ExportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
         }
 
         $manager = new ExportManager();
@@ -161,6 +212,13 @@ class ExportAjax
         $job_id = sanitize_text_field($_POST['job_id'] ?? '');
         if (empty($job_id)) {
             wp_send_json_error(['message' => 'Missing job_id']);
+        }
+        // cleanupJob() turns this straight into a filesystem path and hands it
+        // to a RECURSIVE delete — sanitize_text_field() does not strip '../',
+        // so nothing but this shape check stands between a crafted job_id and
+        // an arbitrary directory being removed. See ExportState::isValidId().
+        if (!ExportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
         }
         (new ExportManager())->cleanupJob($job_id);
         wp_send_json_success();
@@ -223,6 +281,113 @@ class ExportAjax
         }
 
         wp_send_json_success(['dirs' => $dirs]);
+    }
+
+    /**
+     * Per-post-type item picker's list data — the generalized replacement
+     * for what used to be two Pages-only get_posts() calls PHP-rendered
+     * directly into templates/export/wizard.php at page load (one of them
+     * an unbounded posts_per_page => -1). Made lazy/AJAX specifically
+     * because generalizing that inline approach to EVERY selectable post
+     * type would mean one unbounded query per type on every wizard load —
+     * fine for a site's handful of pages, not for a post type with
+     * thousands of rows. Nothing is queried until the user actually opens a
+     * type's picker.
+     *
+     * Pro-only, matching how the narrowing this feeds
+     * (ExportJob::$narrow_post_ids) is already Pro-only everywhere else —
+     * Free/wporg get an empty result rather than real data, since the
+     * picker UI itself never renders a real list for them either (see
+     * templates/export/partial-item-picker.php).
+     *
+     * POST params:
+     *   post_type string  Validated against SelectablePostTypes::isSelectable()
+     *                     — a crafted request must not be able to enumerate a
+     *                     show_ui => false internal type the wizard never
+     *                     offered a checkbox for.
+     *   tab       string  'recent' (10 most recently modified) or 'all'
+     *                     (alphabetical, paged) — the two views the Pages
+     *                     picker has always had.
+     *   offset    int     'all' tab only; ignored for 'recent'.
+     *   s         string  'all' tab only — server-side title/content search,
+     *                     replacing the old client-side #deployguard-page-filter
+     *                     (which could only ever filter rows already in the
+     *                     DOM, meaningless once the list is paged).
+     *   ids_only  bool    When set, returns every matching ID (no titles, no
+     *                     paging) instead of one page of {id,title} rows —
+     *                     used the first time a not-yet-narrowed picker's
+     *                     selection is touched, to seed "every item except
+     *                     the one just unchecked" without needing every row
+     *                     already loaded into the DOM.
+     *
+     * Response: { items: [{id,title,status,modified}], total, has_more }
+     *   or, when ids_only: { ids: [id, ...], total }.
+     *   'total' is the unfiltered total for the type when s === '', and the
+     *   search-result total otherwise — the picker's "N of M selected" line
+     *   reads it, so it must describe the same population the list shows.
+     */
+    public function ajax_list_post_type_items(): void
+    {
+        $this->verifyNonce();
+
+        if (!Tier::isPro()) {
+            wp_send_json_success(['items' => [], 'ids' => [], 'total' => 0, 'has_more' => false]);
+        }
+
+        $type = sanitize_key((string) ($_POST['post_type'] ?? ''));
+        if (!SelectablePostTypes::isSelectable($type)) {
+            wp_send_json_error(['message' => 'Unknown post type.'], 400);
+        }
+
+        $tab    = sanitize_key((string) ($_POST['tab'] ?? 'recent')) === 'all' ? 'all' : 'recent';
+        $search = sanitize_text_field((string) ($_POST['s'] ?? ''));
+        $offset = max(0, (int) ($_POST['offset'] ?? 0));
+        $ids_only = !empty($_POST['ids_only']);
+
+        $args = [
+            'post_type'              => $type,
+            'post_status'            => SelectablePostTypes::STATUSES,
+            'orderby'                => ($tab === 'all') ? 'title'  : 'modified',
+            'order'                  => ($tab === 'all') ? 'ASC'    : 'DESC',
+            'ignore_sticky_posts'    => true,
+            'no_found_rows'          => false, // 'total' needs found_posts
+            'update_post_meta_cache' => false,
+            'update_post_term_cache' => false,
+        ];
+        if ($tab === 'all' && $search !== '') {
+            $args['s'] = $search;
+        }
+
+        if ($ids_only) {
+            // Every matching ID at once, no titles — deliberately unpaged.
+            // Only ever fired by an explicit user narrowing action (not on
+            // every picker open), and a flat array of ints stays cheap even
+            // at tens of thousands of rows, unlike the title-bearing list
+            // query below.
+            $args['fields']         = 'ids';
+            $args['posts_per_page'] = -1;
+            $q = new \WP_Query($args);
+            wp_send_json_success(['ids' => array_map('intval', $q->posts), 'total' => (int) $q->found_posts]);
+        }
+
+        $limit = ($tab === 'recent') ? self::PICKER_RECENT_LIMIT : self::PICKER_PAGE_SIZE;
+        $args['posts_per_page'] = $limit;
+        $args['offset']         = ($tab === 'all') ? $offset : 0;
+
+        $q = new \WP_Query($args);
+
+        $items = array_map(static fn(\WP_Post $p): array => [
+            'id'       => (int) $p->ID,
+            'title'    => $p->post_title !== '' ? $p->post_title : '',
+            'status'   => $p->post_status,
+            'modified' => mysql2date(get_option('date_format'), $p->post_modified),
+        ], $q->posts);
+
+        wp_send_json_success([
+            'items'    => $items,
+            'total'    => (int) $q->found_posts,
+            'has_more' => ($tab === 'all') && (($offset + count($items)) < (int) $q->found_posts),
+        ]);
     }
 
     public function download_package(): void
@@ -289,25 +454,36 @@ class ExportAjax
     }
 
     /**
-     * Serves dg-installer.php — a small, package-agnostic self-extracting
-     * loader, built on the fly (buildInstallerLoaderSource()) rather than read
-     * from a static file. This used to ship as
-     * resources/dg-installer-loader.php.dist, but WordPress.org Plugin Check's
-     * application_detected heuristic flagged that file even though it contains
-     * no DB connection, AJAX handling, or wizard UI of its own — apparently
-     * enough on its own that a standalone, WordPress-independent PHP script
-     * bundled in the plugin's own distributed package trips it regardless of
-     * size or sophistication. Generating the source as a PHP string at
-     * download time means no file resembling "an application" exists anywhere
-     * in the distributed package for Plugin Check to find. The real installer
-     * (dg-installer/) is bundled inside every restorable package's own ZIP at
-     * export time (ExportManager::bundleInstaller()), so this loader needs no
-     * per-package data and is identical on every download. ?filename= is used
-     * only to give a clear upfront error if the requested package doesn't
-     * actually carry a bundled installer (selective packages never do;
-     * packages exported before this feature was added won't either) — the
-     * loader itself doesn't need to know which package it'll end up paired
-     * with.
+     * Serves dg-installer.php — a small self-extracting loader, built on the
+     * fly (buildInstallerLoaderSource()) rather than read from a static file.
+     * This used to ship as resources/dg-installer-loader.php.dist, but
+     * WordPress.org Plugin Check's application_detected heuristic flagged
+     * that file even though it contains no DB connection, AJAX handling, or
+     * wizard UI of its own — apparently enough on its own that a standalone,
+     * WordPress-independent PHP script bundled in the plugin's own
+     * distributed package trips it regardless of size or sophistication.
+     * Generating the source as a PHP string at download time means no file
+     * resembling "an application" exists anywhere in the distributed package
+     * for Plugin Check to find. The real installer (dg-installer/) is
+     * bundled inside every restorable package's own ZIP at export time
+     * (ExportManager::bundleInstaller()).
+     *
+     * $filename (when given — Full Restore packages downloaded from the
+     * Export Wizard or Packages screen always pass one; only a bare, no-
+     * ?filename request stays truly package-agnostic) is used two ways: (1)
+     * the existing upfront "does this package actually carry a bundled
+     * installer" check below (selective packages never do; packages exported
+     * before this feature was added won't either), and (2) — see
+     * buildInstallerLoaderSource()'s own docblock — embedded into the
+     * generated loader so it deterministically extracts THIS SPECIFIC
+     * package's dg-installer/, not whichever *.dg.zip happens to be newest
+     * in the same folder. Confirmed live (Opus-orchestrated investigation on
+     * the "mem" NAS test site) that without this, a user with more than one
+     * package sitting in the same restore directory could get a loader that
+     * silently extracts a DIFFERENT package's identity than the one it was
+     * actually downloaded for, failing PreflightAction's "Package valid"
+     * check with no indication why — see verifyPackageIdentity()'s own
+     * docblock (resources/installer/src/Manifest.php).
      */
     public function download_installer(): void
     {
@@ -345,19 +521,24 @@ class ExportAjax
             }
         }
 
-        $content = $this->buildInstallerLoaderSource();
+        $content = $this->buildInstallerLoaderSource($filename);
 
-        // Two naming conventions: right after building a package in the
-        // Export Wizard, the user only has (or is looking at) that one
-        // package, so a plain dg-installer.php matches the classic
-        // upload-one-file expectation. From the Packages page, where several
-        // packages/installers can coexist, the download is named after the
-        // package it's paired with (…-dg-installer.php) so it's clear at a
-        // glance which installer belongs to which package. $filename is still
-        // used for the "does this package have a bundled installer" check
-        // either way — ?plain=1 just controls the download's own name.
+        // Named after the package it's paired with (…-dg-installer.php)
+        // whenever one was given, both from the Export Wizard (right after
+        // building a package) and from the Packages page — so it's always
+        // clear at a glance which installer belongs to which export, even
+        // once both files have been moved, copied elsewhere, or sit
+        // alongside several other packages' own installers. Previously the
+        // Export Wizard's own download passed ?plain=1 and always got the
+        // generic dg-installer.php name instead, even though that installer
+        // only ever makes sense paired with the export just built — fixed in
+        // export-wizard.js. ?plain=1 is kept as a still-supported override
+        // (no current caller sends it) for the generic bare name, e.g. a
+        // future "download a blank installer, no specific package" flow.
+        // $filename is used for the "does this package have a bundled
+        // installer" check above either way, independent of ?plain.
         $download_name = ($filename !== '' && empty($_GET['plain']))
-            ? preg_replace('/\.deployguard\.zip$/', '', $filename) . '-dg-installer.php'
+            ? preg_replace('/\.(dg|deployguard)\.zip$/', '', $filename) . '-dg-installer.php'
             : 'dg-installer.php';
 
         while (ob_get_level()) { ob_end_clean(); }
@@ -376,12 +557,46 @@ class ExportAjax
     /**
      * Builds dg-installer.php's source as a plain string — see download_installer()'s
      * docblock for why this is generated here instead of shipped as a static
-     * file. Behavior: find a *.deployguard.zip next to wherever this file was
-     * uploaded, extract dg-installer/ from it (bundled at export time by
-     * ExportManager::bundleInstaller()) if not already present, then redirect
-     * to dg-installer/bootstrap.php.
+     * file. Behavior: find the *.dg.zip this loader was downloaded FOR (see
+     * $paired_filename below) next to wherever this file was uploaded,
+     * extract dg-installer/ from it (bundled at export time by
+     * ExportManager::bundleInstaller()), then redirect to
+     * dg-installer/bootstrap.php.
+     *
+     * @param string $paired_filename The exact package filename this specific
+     *                                  download is for (download_installer()'s
+     *                                  already-basename()'d $filename — empty
+     *                                  only for a bare, no-?filename request).
+     *                                  Embedded into the generated loader as
+     *                                  DEPLOYGUARD_INSTALLER_PACKAGE_FILE so it
+     *                                  extracts THAT SPECIFIC zip's dg-installer/
+     *                                  deterministically, rather than guessing
+     *                                  from whichever *.dg.zip happens to be
+     *                                  newest by mtime in the same folder.
+     *
+     *                                  Confirmed live (Opus-orchestrated
+     *                                  investigation, "mem" NAS test site,
+     *                                  2026-09-11) that the newest-mtime guess
+     *                                  is exactly what broke: with more than
+     *                                  one package sitting in the same restore
+     *                                  directory (very easy to end up with once
+     *                                  1.8.59 started naming installer
+     *                                  downloads after their paired package —
+     *                                  see "installer/export filename
+     *                                  pairing" in this plugin's changelog —
+     *                                  since a generic dg-installer.php no
+     *                                  longer nudges a user toward one-
+     *                                  package-per-folder), the loader could
+     *                                  silently extract a DIFFERENT package's
+     *                                  identity than the one this specific
+     *                                  download was actually paired with,
+     *                                  failing PreflightAction's "Package
+     *                                  valid" check with no indication why.
+     *                                  Falls back to the previous newest-mtime
+     *                                  behavior only when the paired file is
+     *                                  missing (e.g. the user renamed it).
      */
-    private function buildInstallerLoaderSource(): string
+    private function buildInstallerLoaderSource(string $paired_filename = ''): string
     {
         // The opening tag is built via concatenation rather than written
         // literally in this heredoc — an embedded, contiguous "<?php" inside
@@ -391,7 +606,16 @@ class ExportAjax
         // fly in the first place.
         $open = '<' . '?php';
 
-        return $open . "\n" . <<<'PHP'
+        // Built OUTSIDE the nowdoc below (a nowdoc's content is 100% literal —
+        // no variable interpolation is possible inside it) and prepended
+        // ahead of it instead. var_export() is the same injection-safe
+        // literal-embedding pattern InstallerBundle::configContents() already
+        // uses for this installer's own config.php.
+        $define = $paired_filename !== ''
+            ? "\ndefine('DEPLOYGUARD_INSTALLER_PACKAGE_FILE', " . var_export($paired_filename, true) . ");\n"
+            : '';
+
+        return $open . "\n" . $define . <<<'PHP'
 /**
  * DeployGuard — Installer Loader
  *
@@ -402,13 +626,13 @@ class ExportAjax
  * time) onto disk, then hand off to dg-installer/bootstrap.php, which does
  * everything else.
  *
- * Always (re-)extracts from whatever *.deployguard.zip is currently present,
- * even if dg-installer/ already exists on disk — a package's config.php
- * (installer secret + identity, see ExportManager::bundleInstaller()) must
- * always match the package actually sitting next to it. Re-using this same
- * directory for an earlier, different, or already-cleaned-up package would
- * otherwise leave a stale dg-installer/ behind that silently keeps running
- * against the wrong package instead of the one just uploaded.
+ * Always (re-)extracts from its matching package's ZIP, even if dg-installer/
+ * already exists on disk — a package's config.php (installer secret +
+ * identity, see ExportManager::bundleInstaller()) must always match the
+ * package actually sitting next to it. Re-using this same directory for an
+ * earlier, different, or already-cleaned-up package would otherwise leave a
+ * stale dg-installer/ behind that silently keeps running against the wrong
+ * package instead of the one just uploaded.
  */
 
 $dir  = __DIR__;
@@ -421,19 +645,41 @@ if (empty($zips)) {
     exit('No *.dg.zip (or older *.deployguard.zip) package found next to dg-installer.php. Upload your package to this same directory first.');
 }
 
-// If more than one package sits here (e.g. leftovers from earlier testing),
-// prefer the most recently uploaded one rather than whichever glob() happens
-// to return first.
-usort($zips, static function ($a, $b) {
-    return filemtime($b) <=> filemtime($a);
-});
+// Prefer the exact package this loader was downloaded for, if it's still
+// present under that name — deterministic, unlike guessing by mtime, and
+// correct even when several packages sit in the same restore directory (see
+// this method's own PHP-side docblock for why that guess used to be wrong).
+// Falls back to "most recently uploaded" only when there's no embedded
+// pairing (a bare, no-?filename download) or the paired file was renamed/
+// removed since.
+$paired_path = defined('DEPLOYGUARD_INSTALLER_PACKAGE_FILE') ? $dir . '/' . DEPLOYGUARD_INSTALLER_PACKAGE_FILE : '';
+if ($paired_path !== '' && in_array($paired_path, $zips, true)) {
+    $zips = [$paired_path];
+} else {
+    usort($zips, static function ($a, $b) {
+        return filemtime($b) <=> filemtime($a);
+    });
+}
 
 if (!class_exists('ZipArchive')) {
     http_response_code(500);
     exit('The ZipArchive PHP extension is required to extract the installer.');
 }
 
+// A stale dg-installer/config.php left over from a PREVIOUS package (this
+// loader re-extracts into the same directory every visit) must never survive
+// this run even if ZipArchive::extractTo() can't overwrite it in place for
+// some reason (e.g. it was created by a different process/user and this one
+// lacks permission to overwrite the file, only to remove+recreate it) —
+// silently keeping the old identity is exactly the "Package valid: false
+// with no indication why" failure this whole fix exists to prevent.
+$config_target = $dir . '/dg-installer/config.php';
+if (file_exists($config_target)) {
+    @unlink($config_target);
+}
+
 $extracted = false;
+$extract_failures = [];
 foreach ($zips as $zip_path) {
     $zip = new ZipArchive();
     if ($zip->open($zip_path) !== true) {
@@ -446,7 +692,14 @@ foreach ($zips as $zip_path) {
     for ($i = 0; $i < $zip->numFiles; $i++) {
         $name = $zip->statIndex($i)['name'];
         if (strncmp($name, 'dg-installer/', 13) === 0 && substr($name, -1) !== '/') {
-            $zip->extractTo($dir, $name);
+            // @-suppressed: a failure here is collected and reported below
+            // with a clear message, not left to surface as a raw PHP warning
+            // ahead of the header('Location: ...') call further down (which
+            // would otherwise break the redirect with a "headers already
+            // sent" error).
+            if (!@$zip->extractTo($dir, $name)) {
+                $extract_failures[] = $name;
+            }
         }
     }
     $zip->close();
@@ -459,10 +712,15 @@ if (!$extracted) {
     exit('None of the package(s) next to dg-installer.php contain a bundled installer. Re-download the package from DeployGuard\'s Packages screen.');
 }
 
-$target = $dir . '/dg-installer/bootstrap.php';
-if (!file_exists($target)) {
+if (in_array('dg-installer/config.php', $extract_failures, true) || !file_exists($config_target)) {
     http_response_code(500);
-    exit('Installer extraction failed — dg-installer/bootstrap.php was not found after extracting.');
+    exit('Could not write dg-installer/config.php — check that this directory is writable by the web server. (A previous, different package\'s installer files may still be sitting here from an earlier attempt; try removing the dg-installer/ folder entirely and reloading this page.)');
+}
+
+$target = $dir . '/dg-installer/bootstrap.php';
+if (!file_exists($target) || !empty($extract_failures)) {
+    http_response_code(500);
+    exit('Installer extraction failed — dg-installer/bootstrap.php was not found after extracting, or one or more of its files could not be written. Check that this directory is writable by the web server and try again.');
 }
 
 $query = isset($_SERVER['QUERY_STRING']) && $_SERVER['QUERY_STRING'] !== '' ? '?' . $_SERVER['QUERY_STRING'] : '';
@@ -496,29 +754,114 @@ PHP;
         $raw['database_only']       = !empty($_POST['database_only']);
         $raw['chunked_build']       = !empty($_POST['chunked_build']);
         $raw['post_types']      = array_map('sanitize_text_field', (array) ($_POST['post_types'] ?? []));
-        // Pro only: specific page IDs (empty = no filter, every page of the checked
-        // type(s) — today's behavior, and always the case on Free/wporg, see below).
+        // Legacy field — the wizard no longer sends this (Pages now travel
+        // through narrow_post_ids['page'] like every other post type, via
+        // the generalized per-item picker), but parsing/merging it is kept
+        // (see ExportManager::resolveNarrowedPostIds()/DeployTracker::
+        // updateAfterExport()) so an ExportState job serialized by an older
+        // version of this plugin still narrows correctly across an upgrade.
         $raw['page_ids']        = array_values(array_filter(array_map('absint', (array) ($_POST['page_ids'] ?? []))));
-        // Pro only: same idea as page_ids but for any post type, sent as a single
-        // JSON-encoded {post_type: [id, ...]} map (the simple FormData helper the
-        // wizard's ajax() uses has no nested-array support) — populated only by
-        // the Export Wizard's "Select these" changed-tracking auto-fill, never by
-        // manual selection. Zeroed for Free/wporg below, same as page_ids.
-        $raw['narrow_post_ids'] = $this->parseNarrowPostIds((string) ($_POST['narrow_post_ids_json'] ?? ''));
+        // Pro only: specific IDs per post type (any type, including Pages),
+        // sent as a single JSON-encoded {post_type: [id, ...]} map (the
+        // simple FormData helper the wizard's ajax() uses has no
+        // nested-array support) — populated by the per-post-type item
+        // picker (manual selection) and by the Export Wizard's "Select
+        // these" changed-tracking auto-fill. Zeroed for Free/wporg below.
+        //
+        // wp_unslash() is required here, not optional: WordPress runs
+        // addslashes() on every $_POST value (wp_magic_quotes(), every
+        // request), which corrupts this field's embedded double-quotes —
+        // json_decode() then always fails and parseNarrowPostIds() silently
+        // returns [], meaning narrowing silently never worked for ANY post
+        // type on a real HTTP request. This is the only JSON-encoded POST
+        // field on this whole surface (every other field here is a plain
+        // array of scalars, immune to addslashes()), which is why it alone
+        // needed this and nothing else did — confirmed live on mytest: a
+        // real "Select these" export shipped every row of every checked
+        // post type despite narrow_post_ids_json being correctly built and
+        // sent client-side. Same precedent as ImportAjax.php's own
+        // wp_unslash($_POST['manifest']) for its one JSON-encoded field.
+        $raw['narrow_post_ids'] = $this->parseNarrowPostIds((string) wp_unslash($_POST['narrow_post_ids_json'] ?? ''));
         $raw['include_menus']   = !empty($_POST['include_menus']);
         $raw['include_media']   = !empty($_POST['include_media']);
-        $raw['media_mode']      = sanitize_key($_POST['media_mode'] ?? 'all');
+        // Constrained to the two values ExportManager actually branches on
+        // (media_mode !== 'related' is treated as 'all' everywhere it's
+        // checked) — a crafted request could otherwise send an arbitrary
+        // string through untouched. Admin-only, defence-in-depth: no known
+        // exploit today, just narrowing what a future code path could
+        // possibly do with an unexpected value here.
+        $raw_media_mode    = sanitize_key($_POST['media_mode'] ?? 'all');
+        $raw['media_mode'] = in_array($raw_media_mode, ['all', 'related'], true) ? $raw_media_mode : 'all';
+        // Pro only: specific attachment IDs to force-include regardless of
+        // whether buildRelatedMediaList() finds a reference to them from the
+        // exported posts — populated only by the Tracking Deploy panel's
+        // "new media" auto-fill (see DeployTracker's media_items), never by
+        // manual entry. Intersected against real attachment IDs rather than
+        // trusted outright — same defence-in-depth reasoning as options_keys
+        // above, since tickMediaScan() otherwise queries/exports whatever
+        // post IDs it's given with no type check of its own.
+        $requested_media_ids = array_values(array_unique(array_filter(
+            array_map('absint', (array) ($_POST['media_ids'] ?? []))
+        )));
+        if (empty($requested_media_ids)) {
+            $raw['media_ids'] = [];
+        } else {
+            global $wpdb;
+            $ph = implode(',', array_fill(0, count($requested_media_ids), '%d'));
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $raw['media_ids'] = array_map('intval', $wpdb->get_col($wpdb->prepare(
+                "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = 'attachment' AND ID IN ({$ph})",
+                ...$requested_media_ids
+            )));
+        }
         $raw['include_plugins'] = !empty($_POST['include_plugins']);
         $raw['include_themes']  = !empty($_POST['include_themes']);
         $raw['plugin_slugs']    = array_map('sanitize_text_field', (array) ($_POST['plugin_slugs'] ?? []));
         $raw['theme_slugs']     = array_map('sanitize_text_field', (array) ($_POST['theme_slugs'] ?? []));
-        $raw['options_keys']    = array_map('sanitize_text_field', (array) ($_POST['options_keys'] ?? []));
         $raw['option_groups']   = array_map('sanitize_key', (array) ($_POST['option_groups'] ?? []));
+        // Intersected against the real safe-names list rather than trusted
+        // outright — options_keys is only ever populated by the Tracking
+        // Deploy panel's own "Select these" changed-tracking auto-fill (a
+        // curated SUBSET of an already-whitelisted group's names), never
+        // free-form manual entry, so a legitimate request's values are
+        // always already a subset of this. A crafted request could
+        // otherwise name any option verbatim — including one
+        // OptionsWhitelist's own blacklist exists specifically to exclude,
+        // e.g. wpforms_crypto_secret_key — and have it exported outright,
+        // since exportOptions() queries whatever names it's given with no
+        // whitelist check of its own. Intersected against every group's safe
+        // names (not just this request's own option_groups selection) —
+        // tickSqlOptions() already treats a non-empty options_keys as
+        // independent of/overriding option_groups, so scoping the whitelist
+        // to option_groups too would double-constrain past what the real
+        // consumer actually does. Theme scope is resolved against the SAME
+        // theme_slugs this request itself specified, matching
+        // ExportManager::resolveOptionThemeSlugs()'s own real logic, so a
+        // legitimate Theme Files + Tracking Deploy combination is never
+        // narrowed to only the active theme's names by mistake.
+        $requested_options_keys = array_map('sanitize_text_field', (array) ($_POST['options_keys'] ?? []));
+        if (empty($requested_options_keys)) {
+            $raw['options_keys'] = [];
+        } else {
+            $safe_theme_slugs = ($raw['include_themes'] && !empty($raw['theme_slugs'])) ? $raw['theme_slugs'] : [];
+            $safe_option_names = (new SqlExporter())->getSafeOptionNames(
+                array_keys(OptionsWhitelist::getGroups()),
+                $safe_theme_slugs
+            );
+            $raw['options_keys'] = array_values(array_intersect($requested_options_keys, $safe_option_names));
+        }
         $raw['package_name']    = sanitize_text_field($_POST['package_name'] ?? '');
         $raw['tracking']        = !empty($_POST['tracking']);
 
-        // Extension exclusions: sanitize each entry, strip leading dots/wildcards
-        $raw_exts = (array) ($_POST['exclude_extensions'] ?? ['zip', 'tar.gz']);
+        // Extension exclusions: sanitize each entry, strip leading dots/wildcards.
+        // Pre-filtered to actual strings before mapping — a crafted request can
+        // send a nested array for one entry (e.g. exclude_extensions[0][]=x),
+        // and the closure below is intentionally typed `string $e` for
+        // self-documentation; passing it an array throws an uncaught TypeError
+        // (array-to-string is never a valid scalar-type coercion in PHP,
+        // regardless of strict_types), which previously surfaced as an HTTP 500
+        // with an HTML body instead of the JSON error response the wizard expects.
+        $raw_exts = array_filter((array) ($_POST['exclude_extensions'] ?? ['zip', 'tar.gz']), 'is_string');
         $raw['exclude_extensions'] = array_values(array_filter(array_map(function (string $e): string {
             return ltrim(sanitize_text_field($e), '.*');
         }, $raw_exts)));
@@ -529,7 +872,9 @@ PHP;
         // WordPress root is always a scan target for Full Backup, regardless of
         // Include Core — see ExportManager::resolveBackupDirs()/resolveScanFileExporter().
         // Strip any traversal attempts — only allow simple relative paths.
-        $raw_folders = (array) ($_POST['exclude_folders'] ?? []);
+        // Pre-filtered to actual strings before mapping — same crafted-nested-array
+        // TypeError risk as exclude_extensions above.
+        $raw_folders = array_filter((array) ($_POST['exclude_folders'] ?? []), 'is_string');
         $raw['exclude_folders'] = array_values(array_filter(array_map(function (string $f): string {
             $f = sanitize_text_field($f);
             $f = str_replace(['..', '\\'], ['', '/'], $f);
@@ -581,14 +926,20 @@ PHP;
             // of the checked post type(s) goes in together, same as today.
             $raw['page_ids'] = [];
 
-            // The "only export what's changed" narrowing (DeployTracker's
-            // "Select these" auto-fill, populating narrow_post_ids/options_keys)
-            // is Pro-only too, same reasoning as page_ids above — Free always
-            // exports every row of a checked post type / every option in a
-            // checked settings group, even when the wizard's changed-tracking
-            // banner is what led to it being ticked.
+            // Narrowing to specific items — whether via the per-post-type
+            // item picker's manual selection or DeployTracker's "Select
+            // these" changed-tracking auto-fill (populating narrow_post_ids/
+            // options_keys) — is Pro-only. Free always exports every row of
+            // a checked post type / every option in a checked settings
+            // group, even when the wizard's changed-tracking banner is what
+            // led to it being ticked.
             $raw['narrow_post_ids'] = [];
             $raw['options_keys']    = [];
+            // Same reasoning: forcing an explicit new-media selection through
+            // is Pro-only (DeployTracker::isEnabled() already returns false
+            // without Pro, so media_items is never populated for Free either —
+            // this is belt-and-braces against a crafted request).
+            $raw['media_ids']       = [];
 
             // Selective Deploy's Step 5 "Options & Settings" groups (WordPress
             // Settings/Widgets/Divi/etc.) are Pro-only entirely — Theme/Plugin

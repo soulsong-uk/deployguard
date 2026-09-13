@@ -21,7 +21,7 @@ defined('ABSPATH') || exit;
  */
 class ManifestBuilder
 {
-    public function build(ExportJob $job, ExportState $state): array
+    public function build(ExportJob $job, ExportState $state, string $tmp_dir = ''): array
     {
         $data = $state->get() ?? [];
 
@@ -92,7 +92,25 @@ class ManifestBuilder
 
             $manifest['full_backup'] = [
                 'tables'             => $data['all_tables']        ?? [],
-                'include_files'      => true,
+                // Was hardcoded `true` regardless of $job->database_only — a
+                // genuine "Database Only" Full Backup (ExportManager's own
+                // tickFullSqlTable()/etc. already correctly skip the whole
+                // file-export phase for one, see ExportJob::$database_only's
+                // own docblock) still claimed to include files in its own
+                // manifest. Nothing else in this codebase reads this field
+                // for a functional decision (confirmed via a repo-wide
+                // search) so this was purely a reporting/display bug, not a
+                // restore-correctness one — but it's exactly what
+                // PackageSummary::mediaCategory()'s full_backup branch relied
+                // on (incorrectly assuming it, see that method's own
+                // updated comment) to decide whether "All media files" ever
+                // applies, which is how a DB-only package's Packages-page
+                // "View Contents" popup ended up listing media (and,
+                // separately, plugins — see plugin_names below) that were
+                // never actually bundled. Reported live: "when I click on
+                // full backup in packages, it lists plugins, files and
+                // media that aren't there" after a database-only export.
+                'include_files'      => !$job->database_only,
                 'include_core'       => $job->include_core,
                 ...$this->pluginRepoManifestFields($job),
                 // "Include Image Sizes" unchecked: tells both restore paths a
@@ -128,11 +146,19 @@ class ManifestBuilder
                 // configured Selective Deploy job.
                 ...$this->pluginRepoManifestFields($job),
                 'include_themes'       => $job->include_themes,
-                'post_ids'        => $data['post_ids']       ?? [],
+                // Exported post IDs live in a newline-delimited file (see
+                // ExportManager::tickSqlPosts()'s own docblock), not in
+                // ExportState — an unbounded, ever-growing array there was
+                // exactly the problem that file replaced. Read only here, at
+                // the very end of the job, once every ID has been written.
+                'post_ids'        => $tmp_dir !== '' ? array_map('intval', (new FileList($tmp_dir . '/post_ids.txt'))->slice(0, PHP_INT_MAX)) : [],
                 'term_ids'        => $data['term_ids_to_export'] ?? [],
                 'menu_locations'  => $data['menu_locations'] ?? [],
                 'menu_auto_add'   => $data['menu_auto_add']  ?? [],
-                'attachment_ids'  => $data['attachment_ids'] ?? [],
+                // ExportManager's own tick state stores this under 'att_ids'
+                // (see tickMediaScan()/tickMediaBatch()) — 'attachment_ids' is
+                // this manifest's own output key name, not the state's.
+                'attachment_ids'  => $data['att_ids'] ?? [],
                 // Resolved by ExportManager::tickPluginThemeFilesScan() from the actual
                 // zip prefixes, not $job->plugin_slugs/theme_slugs directly — both fields
                 // fall back (Free/wporg, or nothing explicitly checked) to broader

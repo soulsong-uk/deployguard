@@ -82,6 +82,32 @@ abstract class AbstractJobState
         return new static($id);
     }
 
+    /**
+     * True only for an ID this class itself could have minted — exactly what
+     * uniqid(static::ID_PREFIX, true) produces: the prefix, then time+usec as
+     * hex, then a single '.' and the fractional entropy digits (e.g.
+     * deployguard_exp_6a996791f41085.33004057).
+     *
+     * Load-bearing for security, not cosmetics. A job ID is concatenated
+     * straight into a filesystem path by ExportManager::tmpDirForJob()/
+     * tempZipPath() and ImportManager::tmpDir(), and the result is handed to a
+     * RECURSIVE Fs::delete(). sanitize_text_field() does not strip '../', so
+     * without this check a crafted job_id reaches that delete as a path
+     * escaping the intended deployguard-tmp/ folder. The character classes
+     * here admit no '/', '\', ':', whitespace, null byte, or second '.', so a
+     * validated ID can only ever name a direct child of the directory it is
+     * appended to. Deliberately not a fixed length: uniqid()'s hex timestamp
+     * grows a digit in 2106, and its entropy field can round to two digits
+     * before the dot.
+     */
+    public static function isValidId(string $id): bool
+    {
+        return (bool) preg_match(
+            '/^' . preg_quote(static::ID_PREFIX, '/') . '[0-9a-f]+\.[0-9]+$/',
+            $id
+        );
+    }
+
     public static function cleanup(): void
     {
         global $wpdb;

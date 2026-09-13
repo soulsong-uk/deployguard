@@ -17,8 +17,18 @@ defined('ABSPATH') || exit;
  * settings (notify_core/notify_plugins_themes/scope) — see
  * DailySummaryLog::append()'s call site in UpdateNotificationHooks::maybeNotify(),
  * which logs every completed update regardless of those settings. This class
- * only reads deployguard_daily_summary (its own enabled/hour/last_sent_date)
- * and the accumulated log.
+ * only reads deployguard_daily_summary (its own enabled/hour/last_sent_date/
+ * replace_default_emails) and the accumulated log.
+ *
+ * deployguard_daily_summary['replace_default_emails'] optionally suppresses
+ * WordPress's own native per-update auto_*_update_send_email — mirroring
+ * UpdateNotificationHooks' identical suppression of the same three filters
+ * for its instant-email settings, but gated on DailySummaryLog::wasAppended()
+ * instead of "our own email was sent this request" (this class doesn't send
+ * per-event at all — it only ever sends once a day). Both classes' filter
+ * callbacks can coexist safely on the same hooks: each one only turns a
+ * truthy $send into false, and passes an already-false $send straight
+ * through, so it doesn't matter which one runs first.
  */
 class DailySummaryHooks
 {
@@ -27,6 +37,45 @@ class DailySummaryHooks
     public function register(): void
     {
         add_action(self::CRON_HOOK, [$this, 'maybeSend']);
+
+        add_filter('auto_core_update_send_email', [$this, 'maybeSuppressCoreEmail']);
+        add_filter('auto_plugin_update_send_email', [$this, 'maybeSuppressPluginsThemesEmail']);
+        add_filter('auto_theme_update_send_email', [$this, 'maybeSuppressPluginsThemesEmail']);
+    }
+
+    /**
+     * @param mixed $send
+     * @return mixed
+     */
+    public function maybeSuppressCoreEmail($send)
+    {
+        if (!$send || !$this->replaceDefaultEmailsEnabled()) {
+            return $send;
+        }
+        return DailySummaryLog::wasAppended('core') ? false : $send;
+    }
+
+    /**
+     * @param mixed $send
+     * @return mixed
+     */
+    public function maybeSuppressPluginsThemesEmail($send)
+    {
+        if (!$send || !$this->replaceDefaultEmailsEnabled()) {
+            return $send;
+        }
+        // auto_plugin_update_send_email and auto_theme_update_send_email are
+        // two separate filters/hooks, each fired only for its own type — so
+        // this checks BOTH log types rather than picking one, and each
+        // filter callback only ever suppresses its own corresponding native
+        // email regardless of which type actually matched.
+        return (DailySummaryLog::wasAppended('plugin') || DailySummaryLog::wasAppended('theme')) ? false : $send;
+    }
+
+    private function replaceDefaultEmailsEnabled(): bool
+    {
+        $settings = (array) get_option('deployguard_daily_summary', []);
+        return !empty($settings['enabled']) && !empty($settings['replace_default_emails']);
     }
 
     public function maybeSend(): void
@@ -50,7 +99,18 @@ class DailySummaryHooks
 
         $entries = (array) get_option(DailySummaryLog::OPTION, []);
         if (!empty($entries)) {
-            $this->sendDigest($entries);
+            if (!$this->sendDigest($entries)) {
+                // Deliberately do NOT stamp last_sent_date below — an empty
+                // resolved recipient or a failed wp_mail() previously still
+                // deleted the log unconditionally, silently losing the day's
+                // whole digest. Leaving last_sent_date untouched means the
+                // next hourly cron tick (still same day, since we're already
+                // past the configured hour) retries automatically instead of
+                // waiting until tomorrow — an admin who fixes a broken mail
+                // setup mid-day gets today's digest on the very next check
+                // rather than losing it entirely.
+                return;
+            }
             delete_option(DailySummaryLog::OPTION);
         }
         // A quiet day (no entries) deliberately sends nothing — but still
@@ -62,13 +122,17 @@ class DailySummaryHooks
     }
 
     /**
-     * @param array $entries DailySummaryLog entries: {time, type, line, backups}
+     * @param  array $entries DailySummaryLog entries: {time, type, line, backups}
+     * @return bool  Whether the digest was actually sent — false on an empty
+     *               resolved recipient or a failed wp_mail() call. The caller
+     *               (maybeSend()) uses this to decide whether it's safe to
+     *               clear the log/stamp last_sent_date.
      */
-    private function sendDigest(array $entries): void
+    private function sendDigest(array $entries): bool
     {
         $to = UpdateNotificationHooks::resolveNotifyEmail();
         if ($to === '') {
-            return;
+            return false;
         }
 
         $groups = [
@@ -89,7 +153,7 @@ class DailySummaryHooks
             }
             $html = '<ul>';
             foreach ($items as $item) {
-                $html .= '<li>' . esc_html($item['line'] ?? '');
+                $html .= '<li><strong>' . esc_html($item['line'] ?? '') . '</strong>';
                 if (!empty($item['backups'])) {
                     $html .= '<ul><li>' . implode('</li><li>', array_map('esc_html', $item['backups'])) . '</li></ul>';
                 }
@@ -109,8 +173,10 @@ class DailySummaryHooks
                  . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
 
         add_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
-        wp_mail($to, $subject, $body);
+        $sent = wp_mail($to, $subject, $body);
         remove_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
+
+        return $sent;
     }
 
     public function htmlMailContentType(): string

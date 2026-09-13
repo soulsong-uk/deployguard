@@ -130,6 +130,49 @@ body.dark-mode .deployguard-card .description {
     color: #c3c4c7;
 }
 
+/* Import/Export Wizard summary tables (plugin/theme restore lists, scan
+ * results, post-type counts, etc.) render as plain WP core `.widefat`
+ * tables. WP core hardcodes that table's background/text color (white /
+ * #3c434a) with no dark-mode awareness of its own — sitting inside our
+ * now-dark .deployguard-step above, that hardcoded dark text became
+ * near-illegible dark-on-dark instead of flipping with everything else. */
+body.dark-mode .deployguard-wrap .widefat {
+    background: #32373c;
+    color: #eceff1;
+}
+body.dark-mode .deployguard-wrap .widefat th,
+body.dark-mode .deployguard-wrap .widefat td {
+    color: #eceff1;
+    border-color: #3c434a;
+}
+/* WP core also hardcodes `.widefat ul { color: #2c3338 }` (confirmed live —
+ * this is a SEPARATE rule from the th/td one above, not something that
+ * cascades from it) for light-mode list content inside a widefat table —
+ * e.g. the Import Wizard's Plugins/Post Types lists in renderAnalysis().
+ * #2c3338 is dark grey-on-near-black in dark mode, not just low-contrast
+ * but functionally invisible (confirmed via computed-style inspection on a
+ * live page: the <td> itself correctly showed #eceff1, only the <ul>/<li>
+ * inside it stayed dark). `li` inherits `color` from its parent `ul` once
+ * this is fixed, so overriding `ul` alone is sufficient. */
+body.dark-mode .deployguard-wrap .widefat ul {
+    color: #eceff1;
+}
+/* WordPress core's own <code> styling (a light grey background, e.g.
+ * f0f0f1, with no explicit text color of its own) is not dark-mode aware
+ * either — same root cause as the .description fix above. Harmless while
+ * .deployguard-list/.deployguard-step/etc. still had their light-mode
+ * white/near-black text, but once dark mode swaps the surrounding text to
+ * near-white (#eceff1, inherited by the <code> tag), that near-white text
+ * sits on WP core's still-light <code> background — closer to invisible
+ * than merely low-contrast. Scoped to .deployguard-wrap generally (not just
+ * .widefat) since <code> tags for plugin/theme slugs, backup IDs, etc.
+ * appear throughout both the flex-based .deployguard-list rows (picker
+ * lists, restore lists) and the popups, not only inside actual tables. */
+body.dark-mode .deployguard-wrap code {
+    background: #23282d;
+    color: #eceff1;
+}
+
 .deployguard-wrap h2 {
     margin-top: 0;
     font-size: 18px;
@@ -151,6 +194,56 @@ body.dark-mode .deployguard-card .description {
     margin: 4px 0 0;
     font-size: 13px;
     color: #555;
+}
+
+/* Tick-driven activity spinner for the Import Wizard's progress bar — the
+ * same design already built for the standalone installer's own wizard
+ * (resources/installer/src/Wizard.php's .spinner / makeTicker() in
+ * resources/installer/assets/wizard.js), reused here so the in-wp-admin
+ * import experience matches it: keeps spinning only while server ticks keep
+ * arriving, pauses mid-rotation and turns amber if a tick goes overdue (see
+ * DEPLOYGUARD_STALL_MS in import-wizard.js) so a genuinely stalled import
+ * looks stalled instead of spinning forever regardless, and turns red on a
+ * hard failure. A deliberately separate class from the existing
+ * .deployguard-spinner (Export Wizard's "scan in progress" indicator, always
+ * spinning while visible with no pause/error states of its own) rather than
+ * overloading it — that one has no tick loop to pause against and shouldn't
+ * gain modifier states it never needs. */
+.deployguard-tick-spinner {
+    display: inline-block;
+    width: 13px;
+    height: 13px;
+    margin-right: 6px;
+    vertical-align: -2px;
+    border: 2px solid #dcdcde;
+    border-top-color: #2271b1;
+    border-radius: 50%;
+}
+.deployguard-tick-spinner.deployguard-spin {
+    animation: deployguard-spin 0.8s linear infinite;
+}
+.deployguard-tick-spinner.deployguard-stalled {
+    border-top-color: #dba617;
+}
+.deployguard-tick-spinner.deployguard-errored {
+    border-top-color: #d63638;
+}
+@media (prefers-reduced-motion: reduce) {
+    .deployguard-tick-spinner.deployguard-spin {
+        animation: deployguard-pulse 1.2s ease-in-out infinite;
+    }
+}
+@keyframes deployguard-pulse {
+    0%, 100% { opacity: 1; }
+    50%      { opacity: .25; }
+}
+.deployguard-stall-note {
+    color: #dba617;
+    font-size: 12px;
+    margin: 6px 0 0;
+}
+body.dark-mode .deployguard-wrap .deployguard-progress-wrap #deployguard-progress-label {
+    color: #c3c4c7;
 }
 
 .deployguard-log {
@@ -375,6 +468,44 @@ body.dark-mode .deployguard-card .description {
         justify-content: flex-start;
         gap: 4px;
     }
+
+    /* Plugin/Theme picker lists (Export Wizard's Plugin Backup / Theme Backup
+     * checklists, and Selective Deploy's theme/plugin-file pickers) opt out
+     * of the one-field-per-line stack above — their columns are already
+     * proportional (checkbox flex:0 0 32px, name flex:2, version flex:1),
+     * not fixed-width like the Packages/Imports screens' columns, so they
+     * fit a narrow row just fine without stacking; they only need the
+     * checkbox+name+version kept side by side with the data-label prefixes
+     * (still applied by the rule above, since it isn't scoped to direction)
+     * top-aligned instead of vertically centered, so a wrapped two-line
+     * plugin/theme name doesn't push "Version: ..." down into its middle. */
+    .deployguard-list-picker .deployguard-list-row {
+        flex-direction: row;
+        align-items: flex-start;
+    }
+    .deployguard-list-picker .deployguard-list-row .deployguard-col {
+        width: auto;
+    }
+
+    /* Import Wizard's Conflict Strategy/Author Mapping options table
+     * ("Conflict Strategy", "What Conflict Strategy does", "Author Mapping").
+     * WP core's own mobile CSS stacks th/td as full-width blocks and
+     * deliberately zeroes the th's own border/bottom-padding (forms.css:
+     * ".form-table th { padding: 10px 0 0; border-bottom: 0; }") — it
+     * doesn't expect a border there at all on mobile. The "Dark Mode for WP
+     * Dashboard" plugin (confirmed on mytest) re-adds one anyway via a much
+     * more specific, un-scoped rule that hits every table cell in wp-admin
+     * ("body.wp-admin.dark-mode table tr th, ... td { border-bottom: 1px
+     * solid ... }"), which wins over core's removal. With zero bottom
+     * padding on the th, that reinstated border sits jammed directly under
+     * the title text with no breathing room — the actual defect reported.
+     * The fix is padding-bottom on the th itself (space BEFORE its own
+     * border), not margin-bottom (which would only add space AFTER the
+     * border, between it and the td below — the wrong side of the line).
+     * Scoped to this table only via the wizard's own wrapper id. */
+    #deployguard-import-options-wrap .form-table th {
+        padding-bottom: 10px;
+    }
 }
 
 /* ── Wizard step styles ─────────────────────────────────────────── */
@@ -499,6 +630,13 @@ body.dark-mode .deployguard-card .description {
 .deployguard-dot:hover   { transform: scale(1.2); }
 .deployguard-dot-done    { background: #00a32a; }
 .deployguard-dot-active  { background: #2271b1; transform: scale(1.3); }
+/* A 10px dot's default browser focus ring is easy to miss — same
+ * outline-offset treatment as .deployguard-tooltip-icon above, just wider
+ * since this control is smaller and circular. */
+.deployguard-dot:focus-visible {
+    outline: 2px solid #2271b1;
+    outline-offset: 3px;
+}
 
 /* Option group layout */
 .deployguard-option-section {
@@ -512,15 +650,16 @@ body.dark-mode .deployguard-card .description {
     padding-bottom: 4px;
 }
 
-/* Page picker's Recent/All Pages tabs — .nav-tab-wrapper/.nav-tab are WP admin's
+/* Item picker's Recent/All tabs (one per selectable post type, generalized
+   from what used to be Pages-only) — .nav-tab-wrapper/.nav-tab are WP admin's
    own native tab styling, sized for a whole screen's top-level tabs; scaled down
    here since this is a small sub-picker nested inside one wizard step, not a
    page-level tab bar. */
-.deployguard-page-tabs.nav-tab-wrapper {
+.deployguard-picker-tabs.nav-tab-wrapper {
     margin-bottom: 8px;
     padding-bottom: 0;
 }
-.deployguard-page-tabs .nav-tab {
+.deployguard-picker-tabs .nav-tab {
     font-size: 12px;
     padding: 4px 10px;
     line-height: 1.6;
@@ -558,4 +697,24 @@ body.dark-mode .deployguard-card .description {
  * reactivates" cards. */
 .deployguard-icon-rollback::before    { content: "\f321"; }
 .deployguard-icon-reactivate::before  { content: "\f198"; }
+
+/* Pause/Resume/Cancel buttons (Cleanup tab, settings.js) rely on the plain
+ * `hidden` attribute — toggled via el.hidden in JS — to show only the
+ * button(s) relevant to the current state (the main "Regenerate Missing
+ * Image Sizes" button instead stays in place and gets .disabled while a
+ * pass is running/paused, so the others never shift position — see
+ * setUiState()'s own comment). The bare [hidden] attribute normally hides
+ * an element on its own (the browser's own UA stylesheet sets display:none
+ * for it), but confirmed live on a real site: with enough other active
+ * plugins/theme CSS also targeting `button`/`.button` broadly, something in
+ * that stack can end up with equal-or-higher specificity than the UA rule
+ * and win the cascade, leaving a "hidden" button still visible. Pinned
+ * explicitly here so these three buttons' hidden state can never be
+ * silently overridden by whatever else happens to be loaded on the page.
+ */
+#deployguard-regen-thumbs-pause-btn[hidden],
+#deployguard-regen-thumbs-resume-btn[hidden],
+#deployguard-regen-thumbs-cancel-btn[hidden] {
+    display: none !important;
+}
 

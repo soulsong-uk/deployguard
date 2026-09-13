@@ -59,9 +59,13 @@ class PackageSummary
     {
         $items = [];
 
-        if (isset($manifest['plugin_backup'])) {
-            $repo_map = $manifest['plugin_backup']['plugins_from_repo'] ?? [];
-            foreach ($manifest['plugin_backup']['plugins'] ?? [] as $p) {
+        if (isset($manifest['plugin_backup']) && is_array($manifest['plugin_backup'])) {
+            $section  = $manifest['plugin_backup'];
+            $repo_map = (array) ($section['plugins_from_repo'] ?? []);
+            foreach ((array) ($section['plugins'] ?? []) as $p) {
+                if (!is_array($p)) {
+                    continue;
+                }
                 $slug    = (string) ($p['slug'] ?? '');
                 $items[] = [
                     'slug'    => $slug,
@@ -70,11 +74,26 @@ class PackageSummary
                     'source'  => array_key_exists($slug, $repo_map) ? 'download' : 'bundled',
                 ];
             }
-        } elseif (isset($manifest['full_backup']) && array_key_exists('plugin_names', $manifest['full_backup'])) {
+        } elseif (
+            isset($manifest['full_backup']) && is_array($manifest['full_backup'])
+            && array_key_exists('plugin_names', $manifest['full_backup'])
+            // plugin_names records every plugin installed on the SOURCE at
+            // export time (for the standalone installer's own "disable
+            // after restore" checklist, which cares about what the
+            // DATABASE's active_plugins will say after a restore —
+            // meaningful regardless of whether files came along) — it is
+            // NOT a record of what this package's ZIP actually contains.
+            // A Database Only Full Backup (include_files false) bundles no
+            // plugin files at all, so showing this list here under
+            // "Plugins" would misrepresent the package's real contents.
+            // Confirmed live: this is exactly what a user reported seeing.
+            && !empty($manifest['full_backup']['include_files'])
+        ) {
             // full_backup.plugin_names is slug => display Name only — no
             // version field exists at this level, don't invent one.
-            $repo_map = $manifest['full_backup']['plugins_from_repo'] ?? [];
-            foreach ($manifest['full_backup']['plugin_names'] as $slug => $name) {
+            $section  = $manifest['full_backup'];
+            $repo_map = (array) ($section['plugins_from_repo'] ?? []);
+            foreach ((array) $section['plugin_names'] as $slug => $name) {
                 $items[] = [
                     'slug'    => (string) $slug,
                     'name'    => $name,
@@ -82,18 +101,34 @@ class PackageSummary
                     'source'  => array_key_exists((string) $slug, $repo_map) ? 'download' : 'bundled',
                 ];
             }
-        } elseif (isset($manifest['content']) && array_key_exists('plugin_slugs', $manifest['content'])) {
+        } elseif (isset($manifest['content']) && is_array($manifest['content']) && array_key_exists('plugin_slugs', $manifest['content'])) {
             // Selective mode: content.plugin_slugs is a bare slug array
-            // (resolved from actual zip prefixes, not the job's own
-            // plugin_slugs field — see ManifestBuilder.php's own comment) —
-            // no name/version anywhere, the slug itself is the only label.
-            $repo_map = $manifest['content']['plugins_from_repo'] ?? [];
-            foreach ($manifest['content']['plugin_slugs'] as $slug) {
-                $slug    = (string) $slug;
+            // resolved from actual zip prefixes (see ManifestBuilder.php's
+            // own comment) — it ONLY ever lists plugins whose FILES were
+            // bundled. A plugin confirmed available on WordPress.org is
+            // deliberately left OUT of the zip and re-downloaded during
+            // install instead (see Strings::plugin_backup_include_files_desc)
+            // — that plugin exists ONLY in content.plugins_from_repo, with
+            // no plugin_slugs entry at all, so iterating plugin_slugs alone
+            // made it entirely invisible here. Confirmed live: a real
+            // package with Duplicator fetched from wordpress.org
+            // (plugins_from_repo had it, plugin_slugs was empty) showed NO
+            // plugin at all in "View Contents". Union both sources instead
+            // — and, since plugins_from_repo entries DO carry a real
+            // name/version (unlike a bare bundled slug, which has neither),
+            // use those when available rather than falling back to the slug
+            // for every item unconditionally as before.
+            $repo_map = (array) ($manifest['content']['plugins_from_repo'] ?? []);
+            $slugs = array_unique(array_merge(
+                array_map('strval', (array) $manifest['content']['plugin_slugs']),
+                array_map('strval', array_keys($repo_map))
+            ));
+            foreach ($slugs as $slug) {
+                $repo_entry = is_array($repo_map[$slug] ?? null) ? $repo_map[$slug] : [];
                 $items[] = [
                     'slug'    => $slug,
-                    'name'    => $slug,
-                    'version' => null,
+                    'name'    => $repo_entry['name'] ?? $slug,
+                    'version' => $repo_entry['version'] ?? null,
                     'source'  => array_key_exists($slug, $repo_map) ? 'download' : 'bundled',
                 ];
             }
@@ -125,8 +160,11 @@ class PackageSummary
     {
         $items = [];
 
-        if (isset($manifest['theme_backup'])) {
-            foreach ($manifest['theme_backup']['themes'] ?? [] as $t) {
+        if (isset($manifest['theme_backup']) && is_array($manifest['theme_backup'])) {
+            foreach ((array) ($manifest['theme_backup']['themes'] ?? []) as $t) {
+                if (!is_array($t)) {
+                    continue;
+                }
                 $slug    = (string) ($t['slug'] ?? '');
                 $items[] = [
                     'slug'    => $slug,
@@ -135,8 +173,8 @@ class PackageSummary
                     'source'  => 'bundled',
                 ];
             }
-        } elseif (isset($manifest['content']) && array_key_exists('theme_slugs', $manifest['content'])) {
-            foreach ($manifest['content']['theme_slugs'] as $slug) {
+        } elseif (isset($manifest['content']) && is_array($manifest['content']) && array_key_exists('theme_slugs', $manifest['content'])) {
+            foreach ((array) $manifest['content']['theme_slugs'] as $slug) {
                 $slug    = (string) $slug;
                 $items[] = ['slug' => $slug, 'name' => $slug, 'version' => null, 'source' => 'bundled'];
             }
@@ -158,21 +196,47 @@ class PackageSummary
      */
     private static function postsCategory(array $manifest): ?array
     {
-        if (!isset($manifest['content'])) {
+        if (!isset($manifest['content']) || !is_array($manifest['content'])) {
             return null;
         }
         $content = $manifest['content'];
 
+        // Each leaf list is cast to array before count()/array_values() —
+        // a hand-edited or future-format manifest with a scalar where an
+        // array is expected (e.g. "post_ids": 42) would otherwise throw a
+        // PHP TypeError here (count()/array_values() require an array in
+        // PHP 8+), turning "View Contents" into an HTML fatal error page
+        // instead of a clean popup. Matches the same (array)-cast pattern
+        // settingsCategory()/databaseCategory() already use.
+        $post_ids       = array_values((array) ($content['post_ids'] ?? []));
+        $post_types     = array_values((array) ($content['post_types'] ?? []));
+        $term_ids       = array_values((array) ($content['term_ids'] ?? []));
+        $attachment_ids = array_values((array) ($content['attachment_ids'] ?? []));
+
         return [
-            'post_count'       => count($content['post_ids'] ?? []),
-            'post_types'       => array_values($content['post_types'] ?? []),
-            'post_ids'         => array_values($content['post_ids'] ?? []),
-            'term_count'       => count($content['term_ids'] ?? []),
-            'term_ids'         => array_values($content['term_ids'] ?? []),
-            'attachment_count' => count($content['attachment_ids'] ?? []),
-            'attachment_ids'   => array_values($content['attachment_ids'] ?? []),
+            'post_count'       => count($post_ids),
+            'post_types'       => $post_types,
+            'post_ids'         => $post_ids,
+            'term_count'       => count($term_ids),
+            'term_ids'         => $term_ids,
+            'attachment_count' => count($attachment_ids),
+            'attachment_ids'   => $attachment_ids,
         ];
     }
+
+    /**
+     * dg-installer/ (the bundled standalone-restore installer,
+     * ExportManager::bundleInstaller()) and manifest.json itself are present
+     * in every restorable package regardless of mode — package plumbing, not
+     * site content a user selected to export. Without excluding them, a
+     * package with genuinely nothing else in its ZIP (a Database Only Full
+     * Backup — see ManifestBuilder::build()'s own comment on
+     * include_files) still showed a non-empty "Files" category (dg-installer/'s
+     * own ~19 files, plus manifest.json lumped into a generic "other" bucket)
+     * — confirmed live as part of the same report as the plugins/media
+     * over-reporting fixed alongside this.
+     */
+    private const NON_CONTENT_ZIP_PREFIXES = ['dg-installer/'];
 
     /**
      * Independent of the manifest's own descriptive fields (ManifestBuilder's
@@ -212,11 +276,17 @@ class PackageSummary
             // never decompresses — cheap even for a package with thousands
             // of entries.
             $name = $zip->getNameIndex($i);
+            if ($name === 'manifest.json') {
+                continue;
+            }
             if ($name === false || substr($name, -1) === '/') {
                 continue; // directory entry, not a real file
             }
             $prefix = strstr($name, '/', true);
             $key    = ($prefix === false ? 'other' : $prefix) . '/';
+            if (in_array($key, self::NON_CONTENT_ZIP_PREFIXES, true)) {
+                continue; // package plumbing (see this class's own docblock on the constant), not site content
+            }
             $groups[$key] = ($groups[$key] ?? 0) + 1;
         }
         $zip->close();
@@ -244,7 +314,12 @@ class PackageSummary
     /** full_backup only — full_backup.tables is already the real table-name list. */
     private static function databaseCategory(array $manifest): ?array
     {
-        if (!isset($manifest['full_backup']) || !array_key_exists('tables', $manifest['full_backup'])) {
+        // is_array($manifest['full_backup']) is load-bearing, not just belt-
+        // and-suspenders: array_key_exists()'s second argument must itself be
+        // an array — a scalar full_backup value (a hand-edited or
+        // future-format manifest) would otherwise throw a PHP TypeError here
+        // before ever reaching the already-defensive (array) cast below.
+        if (!isset($manifest['full_backup']) || !is_array($manifest['full_backup']) || !array_key_exists('tables', $manifest['full_backup'])) {
             return null;
         }
         $tables = array_values((array) $manifest['full_backup']['tables']);
@@ -261,17 +336,25 @@ class PackageSummary
      */
     private static function mediaCategory(array $manifest): ?array
     {
-        if (isset($manifest['media_backup'])) {
+        if (isset($manifest['media_backup']) && is_array($manifest['media_backup'])) {
             return [
                 'itemizable'          => false,
                 'uploads_dir'         => $manifest['media_backup']['uploads_dir'] ?? 'uploads/',
                 'include_image_sizes' => !empty($manifest['media_backup']['include_image_sizes']),
             ];
         }
-        if (isset($manifest['full_backup'])) {
-            // full_backup.include_files is always true (ManifestBuilder
-            // hardcodes it) whenever this key exists at all, so its presence
-            // alone is sufficient here.
+        if (
+            isset($manifest['full_backup']) && is_array($manifest['full_backup'])
+            // include_files USED to be hardcoded true by ManifestBuilder
+            // whenever this key existed at all, so its presence alone used
+            // to be sufficient here — no longer true now that a Database
+            // Only Full Backup correctly records include_files as false
+            // (see ManifestBuilder::build()'s own comment). Without this
+            // check, a database-only package — no media files bundled at
+            // all — still claimed "All media files" here, confirmed live as
+            // part of the same report as the plugins-category bug above.
+            && !empty($manifest['full_backup']['include_files'])
+        ) {
             return [
                 'itemizable'          => false,
                 'uploads_dir'         => 'uploads/',

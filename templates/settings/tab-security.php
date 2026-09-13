@@ -1,0 +1,75 @@
+<?php
+/**
+ * Settings screen — "Security" tab content (hidden-plugin detection).
+ * Required from templates/settings/index.php, which computes every local
+ * variable used below ($deployguard_is_pro, $deployguard_pro_badge,
+ * $plugin_integrity_enabled, $plugin_integrity_email) before the tab switch.
+ *
+ * The offenders/quarantine lists themselves are populated client-side via
+ * AJAX (assets/js/settings.js) rather than PHP-rendered here — a scan is a
+ * real filesystem operation (see PluginIntegrityScanner), not something to
+ * run unconditionally on every Settings page load regardless of which tab
+ * is active.
+ */
+defined('ABSPATH') || exit;
+?>
+<div class="deployguard-card">
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Hidden Plugin Detection', 'deployguard'); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
+        <p class="description">
+            <?php esc_html_e('WordPress only recognizes a plugin if it contains a valid plugin header — anything else placed directly in your plugins folder is invisible to both the Plugins screen and DeployGuard\'s own backup pickers, even though it still physically exists there. This is a known technique malware uses to hide. This scan looks for exactly that mismatch and lets you quarantine anything it finds.', 'deployguard'); ?>
+        </p>
+
+        <?php if (!$deployguard_is_pro) : ?>
+        <p>
+            <?php esc_html_e('Hidden plugin detection is a DeployGuard Pro feature.', 'deployguard'); ?>
+            <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard-settings&tab=upgrade')); ?>"><?php esc_html_e('Upgrade to Pro', 'deployguard'); ?></a>
+        </p>
+        <?php endif; ?>
+
+        <?php if ($deployguard_is_pro) : ?>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <?php wp_nonce_field('deployguard_plugin_integrity_nonce'); ?>
+            <input type="hidden" name="action" value="deployguard_save_plugin_integrity" />
+            <input type="hidden" name="tab" value="security" />
+
+            <p class="deployguard-option-section"><?php esc_html_e('Automatic Scanning', 'deployguard'); ?></p>
+            <label>
+                <input type="checkbox" name="deployguard_plugin_integrity_enabled" value="1" <?php checked($plugin_integrity_enabled); ?> />
+                <?php esc_html_e('Scan hourly and email an alert when something is found', 'deployguard'); ?>
+            </label>
+            <p class="description">
+                <?php esc_html_e('Re-alerts once if the list of offending items changes, and otherwise at most once every 24 hours for the same unresolved item(s) — not every single hour.', 'deployguard'); ?>
+            </p>
+
+            <p class="deployguard-option-section" id="deployguard-security-email-th"><?php esc_html_e('Alert Email', 'deployguard'); ?></p>
+            <input type="email" name="deployguard_plugin_integrity_email" aria-labelledby="deployguard-security-email-th" class="regular-text" value="<?php echo esc_attr($plugin_integrity_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
+            <p class="description">
+                <?php esc_html_e('A dedicated address for these alerts, independent of DeployGuard\'s other notification emails. Leave blank to use the site\'s admin email.', 'deployguard'); ?>
+            </p>
+
+            <p style="margin-top:16px"><?php submit_button(__('Save Security Settings', 'deployguard'), 'primary', 'submit', false); ?></p>
+        </form>
+        <?php endif; ?>
+    </div>
+
+    <?php if ($deployguard_is_pro) : ?>
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Scan Now', 'deployguard'); ?></p>
+        <p class="description"><?php esc_html_e('Runs the same check immediately, without waiting for the next hourly scan.', 'deployguard'); ?></p>
+        <p>
+            <button type="button" class="button button-primary" id="deployguard-security-scan-btn"><?php esc_html_e('Scan Now', 'deployguard'); ?></button>
+            <span id="deployguard-security-scan-status" class="description" style="margin-left:8px" aria-live="polite"></span>
+        </p>
+        <div id="deployguard-security-offenders" style="margin-top:12px"></div>
+    </div>
+
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Quarantined Items', 'deployguard'); ?></p>
+        <p class="description">
+            <?php esc_html_e('Items moved here are held in a protected, non-executable location — nothing here can run. Restore a false positive back to your plugins folder, or permanently delete it once you\'re sure it\'s malicious.', 'deployguard'); ?>
+        </p>
+        <div id="deployguard-security-quarantine-list" style="margin-top:12px"></div>
+    </div>
+    <?php endif; ?>
+</div>

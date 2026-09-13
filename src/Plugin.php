@@ -10,6 +10,7 @@ use DeployGuard\Admin\CompatibilityNotice;
 use DeployGuard\Admin\SettingsAdmin;
 use DeployGuard\Admin\SafeUpdateAdmin;
 use DeployGuard\Admin\UpgradeMenu;
+use DeployGuard\Admin\Ajax\DiviCacheAjax;
 use DeployGuard\Admin\Ajax\ExportAjax;
 use DeployGuard\Admin\Ajax\ImportAjax;
 use DeployGuard\Admin\Ajax\ImportHistoryAjax;
@@ -17,6 +18,7 @@ use DeployGuard\Admin\Ajax\PackageAjax;
 use DeployGuard\Admin\Ajax\ReinstallAjax;
 use DeployGuard\Admin\Ajax\SafeUpdateAjax;
 use DeployGuard\Admin\Ajax\ThumbnailRegenAjax;
+use DeployGuard\Admin\Ajax\PluginIntegrityAjax;
 use DeployGuard\Export\DeployTracker;
 use DeployGuard\AutoBackup\AutoBackupHooks;
 use DeployGuard\AutoUpdate\AutoUpdateHooks;
@@ -25,6 +27,8 @@ use DeployGuard\Import\MaintenanceMode;
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Notifications\UpdateNotificationHooks;
 use DeployGuard\Notifications\DailySummaryHooks;
+use DeployGuard\Notifications\PluginIntegrityHooks;
+use DeployGuard\Security\PluginQuarantine;
 
 /**
  * Central bootstrap: registers every hook-owning class the plugin needs, and
@@ -62,12 +66,25 @@ class Plugin
         // phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound
         load_plugin_textdomain('deployguard', false, dirname(plugin_basename(DEPLOYGUARD_PLUGIN_FILE)) . '/languages');
 
+        // Self-heals an in-place update that added a new cron event —
+        // register_activation_hook() (activate()) never re-fires for those,
+        // only for a genuinely fresh activation. 'init' (not admin_init) so
+        // this also runs on a real wp-cron.php execution request, not just a
+        // wp-admin page load — see maybeScheduleCrons()'s own docblock.
+        add_action('init', [self::class, 'maybeScheduleCrons']);
+
         // Runs in all contexts (admin, cron, REST) — upgrader hooks fire in cron for auto-updates.
         (new AutoBackupHooks())->register();
         (new AutoUpdateHooks())->register();
         (new UpdateNotificationHooks())->register();
         (new DailySummaryHooks())->register();
         (new ImportCleanupHooks())->register();
+        // Pro-only feature — must still register outside is_admin() since its
+        // cron hook needs to fire in a real wp-cron.php execution, not just a
+        // wp-admin page load (same reasoning as the classes above).
+        if (Tier::isPro()) {
+            (new PluginIntegrityHooks())->register();
+        }
         // Also runs everywhere, deliberately NOT inside the is_admin() block
         // below — its admin_bar_menu hook needs to fire on front-end page
         // loads too (the whole point: a logged-in admin sees the "still
@@ -93,6 +110,7 @@ class Plugin
             (new ImportAjax())->register();
             (new ImportHistoryAjax())->register();
             (new PackageAjax())->register();
+            (new DiviCacheAjax())->register();
 
             // These 3 classes are physically absent from the free build's zip
             // (see build/free-exclude-files.txt) — Tier::isPro() is baked false
@@ -115,6 +133,13 @@ class Plugin
                 if ($reinstall_on) {
                     (new ReinstallAjax())->register();
                 }
+                // Always registered on Pro regardless of the "enable automatic
+                // scanning" checkbox (deployguard_plugin_integrity['enabled'])
+                // — that only gates the hourly cron's own behavior
+                // (PluginIntegrityHooks::maybeScan()); a manual "Scan Now" and
+                // the quarantine/restore/delete actions should work
+                // independently of whether automatic scanning is on.
+                (new PluginIntegrityAjax())->register();
             } else {
                 // Free-only upsell entry — physically absent from the Pro
                 // build too (see build/pro-exclude-files.txt); this check is
@@ -157,13 +182,16 @@ class Plugin
             }
         }
 
-        if (!wp_next_scheduled(ImportCleanupHooks::CRON_HOOK)) {
-            wp_schedule_event(time(), 'hourly', ImportCleanupHooks::CRON_HOOK);
-        }
+        // Own directory (not one of the loop above's) since it needs
+        // different contents (no index.php-only, holds quarantined plugin
+        // files) — see PluginQuarantine::ensureDir() for the actual
+        // .htaccess/index.php hardening, identical in spirit to the loop
+        // above. Created regardless of tier so an in-place Free-to-Pro
+        // upgrade doesn't need a fresh activation to get it (matches
+        // maybeScheduleCrons()'s own self-heal reasoning below).
+        PluginQuarantine::ensureDir();
 
-        if (!wp_next_scheduled(DailySummaryHooks::CRON_HOOK)) {
-            wp_schedule_event(time(), 'hourly', DailySummaryHooks::CRON_HOOK);
-        }
+        self::maybeScheduleCrons();
 
         // Seed the deploy change-tracker on a genuinely first-ever activation
         // only — the existence check (not just "is this activate() running")
@@ -180,5 +208,34 @@ class Plugin
     {
         wp_clear_scheduled_hook(ImportCleanupHooks::CRON_HOOK);
         wp_clear_scheduled_hook(DailySummaryHooks::CRON_HOOK);
+        wp_clear_scheduled_hook(PluginIntegrityHooks::CRON_HOOK);
+    }
+
+    /**
+     * (Re-)schedules this plugin's recurring cron events if either is
+     * missing. Called from activate() for a genuinely fresh install, and
+     * also hooked on 'init' (see boot()) so an EXISTING install that
+     * upgrades in place picks up a newly-added cron event too —
+     * register_activation_hook() only fires on a real activation, never on
+     * an in-place version bump, so DailySummaryHooks::CRON_HOOK (added in
+     * 1.8.34) was never scheduled for any site already running an older
+     * version at the time, and the same would silently happen again for any
+     * future cron event added the same way. wp_next_scheduled()'s own guard
+     * already makes every call after the first a cheap no-op, so running
+     * this on every request has no real cost.
+     */
+    public static function maybeScheduleCrons(): void
+    {
+        if (!wp_next_scheduled(ImportCleanupHooks::CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', ImportCleanupHooks::CRON_HOOK);
+        }
+
+        if (!wp_next_scheduled(DailySummaryHooks::CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', DailySummaryHooks::CRON_HOOK);
+        }
+
+        if (!wp_next_scheduled(PluginIntegrityHooks::CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', PluginIntegrityHooks::CRON_HOOK);
+        }
     }
 }

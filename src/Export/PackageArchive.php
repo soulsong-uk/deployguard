@@ -14,6 +14,7 @@ class PackageArchive
 {
     private string $zip_path;
     private ?\ZipArchive $zip = null;
+    private string $last_error = '';
 
     public function __construct(string $zip_path)
     {
@@ -22,11 +23,24 @@ class PackageArchive
 
     public function open(): bool
     {
+        $this->last_error = '';
         $this->zip = new \ZipArchive();
         // Use CREATE for new archives, 0 (modify) for existing ones.
         // OVERWRITE would truncate an existing archive — wrong for multi-tick builds.
         $flag = file_exists($this->zip_path) ? 0 : \ZipArchive::CREATE;
-        return $this->zip->open($this->zip_path, $flag) === true;
+        $code = $this->zip->open($this->zip_path, $flag);
+        if ($code !== true) {
+            $this->last_error = 'ZipArchive::open() returned code ' . $code;
+            // Must be nulled, not left as a half-open handle: addFile() returns
+            // false harmlessly on an uninitialized ZipArchive, but close() throws
+            // ValueError('Invalid or uninitialized Zip object') — which is how an
+            // open() failure previously surfaced, as a generic "export failed
+            // unexpectedly" (or, from init(), an uncaught fatal breaking the
+            // wizard's JSON response) instead of a real diagnosable error.
+            $this->zip = null;
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -88,11 +102,32 @@ class PackageArchive
     public function close(): bool
     {
         if (!$this->zip) {
+            $this->last_error = 'Archive is not open.';
             return false;
         }
-        $result    = $this->zip->close();
+        // close() — NOT addFile() — is where libzip actually reads every queued
+        // source file and rewrites the archive, so disk-full, permission, and
+        // vanished-source failures all surface HERE. Verified against real libzip
+        // (PHP 8.2): a failed close() discards the ENTIRE tick's queued additions
+        // and leaves the archive byte-identical to its pre-tick state — while
+        // still structurally valid, so verify()'s validity check alone can never
+        // detect it. Never discard this return value at a call site.
+        $result = $this->zip->close();
+        if (!$result) {
+            // Read before the handle is dropped.
+            $this->last_error = (string) $this->zip->getStatusString();
+        }
         $this->zip = null;
         return $result;
+    }
+
+    /**
+     * libzip's own reason for the most recent failed open()/close(), for use in
+     * a user-facing error message. Empty string when nothing has failed.
+     */
+    public function lastError(): string
+    {
+        return $this->last_error;
     }
 
     public function path(): string

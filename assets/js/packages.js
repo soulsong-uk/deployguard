@@ -17,11 +17,17 @@
     var escHtml     = window.DeployGuardUtil.escHtml;
     var formatBytes = window.DeployGuardUtil.formatBytes;
 
+    // el.focus() (both here and showNotice() below) brings the message into
+    // view and moves screen-reader focus onto it directly — more reliable
+    // than depending on role="alert"/aria-live alone to be announced from a
+    // display:none -> visible change. See util.js's showError() for the
+    // identical reasoning on the wizard screens' shared error banner.
     function showError(msg) {
         var el = document.getElementById('deployguard-pkg-error');
         document.getElementById('deployguard-pkg-error-msg').textContent = msg;
         el.style.display = '';
         document.getElementById('deployguard-pkg-notice').style.display = 'none';
+        el.focus();
     }
 
     function showNotice(msg) {
@@ -29,6 +35,7 @@
         document.getElementById('deployguard-pkg-notice-msg').textContent = msg;
         el.style.display = '';
         document.getElementById('deployguard-pkg-error').style.display = 'none';
+        el.focus();
     }
 
     // "View Contents" popup — same shell/open/close/Escape pattern as
@@ -40,11 +47,28 @@
     // (multiple independently-expandable categories), so the body is filled
     // via renderSummaryBody() below, not a bare .textContent assignment.
     var popupOverlay = document.getElementById('deployguard-pkg-popup-overlay');
+    var popupDialog  = popupOverlay.querySelector('.deployguard-pkg-popup-dialog');
     var popupTitle   = document.getElementById('deployguard-pkg-popup-title');
     var popupBody    = document.getElementById('deployguard-pkg-popup-body');
+    var popupCloseBtn = document.getElementById('deployguard-pkg-popup-close');
+
+    // The element that had focus right before the popup opened (always the
+    // "View Contents" badge that triggered it) — restored on close so a
+    // keyboard/screen-reader user lands back where they were, not at the
+    // top of the document. role="dialog"/aria-modal="true" alone don't trap
+    // Tab or move focus in most browsers — that's still this file's job.
+    var lastFocusedBeforePopup = null;
+
+    function focusableElements() {
+        return Array.prototype.filter.call(
+            popupDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+            function (el) { return el.offsetParent !== null; }
+        );
+    }
 
     function closePopup() {
         popupOverlay.classList.remove('deployguard-pkg-popup-open');
+        if (lastFocusedBeforePopup) { lastFocusedBeforePopup.focus(); }
     }
 
     document.getElementById('deployguard-pkg-popup-close').addEventListener('click', closePopup);
@@ -52,7 +76,24 @@
         if (e.target === popupOverlay) { closePopup(); }
     });
     document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && popupOverlay.classList.contains('deployguard-pkg-popup-open')) { closePopup(); }
+        if (!popupOverlay.classList.contains('deployguard-pkg-popup-open')) { return; }
+        if (e.key === 'Escape') { closePopup(); return; }
+        // Tab trap — keep keyboard focus cycling within the dialog while
+        // it's open, instead of leaking into the (still-present, just
+        // visually covered) page behind the overlay.
+        if (e.key === 'Tab') {
+            var focusable = focusableElements();
+            if (!focusable.length) { return; }
+            var first = focusable[0];
+            var last  = focusable[focusable.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        }
     });
 
     // One toggle button + detail block per category present in the summary
@@ -140,9 +181,14 @@
     }
 
     function viewPackageContents(filename) {
+        lastFocusedBeforePopup = document.activeElement;
         popupTitle.textContent = filename;
         popupBody.innerHTML    = escHtml(S.loadingContents);
         popupOverlay.classList.add('deployguard-pkg-popup-open');
+        // Close button, not the dialog/title — always present and stable
+        // regardless of the async content swap below, so focus doesn't need
+        // to be re-set once the real summary finishes loading.
+        popupCloseBtn.focus();
         ajax('deployguard_package_summary', { filename: filename }, function (data) {
             renderSummaryBody(data.summary || {});
         }, function (err) {
@@ -189,7 +235,7 @@
     }
 
     function displayName(filename) {
-        return filename.replace(/\.deployguard\.zip$/, '');
+        return filename.replace(/\.(dg|deployguard)\.zip$/, '');
     }
 
     function installerFilename(filename) {
@@ -199,6 +245,7 @@
     function appendPackageRow(tbody, pkg, index) {
         var row = document.createElement('div');
         row.className = 'deployguard-list-row' + (index % 2 === 1 ? ' deployguard-row-alt' : '');
+        row.setAttribute('role', 'row');
         row.dataset.filename = pkg.filename;
 
         var installerBtn = '';
@@ -222,15 +269,15 @@
             + copyBtn
             + '</div>';
 
-        row.innerHTML = '<div class="deployguard-col deployguard-col-cb">'
-            + '<input type="checkbox" class="deployguard-pkg-cb" value="' + escHtml(pkg.filename) + '" />'
+        row.innerHTML = '<div class="deployguard-col deployguard-col-cb" role="cell">'
+            + '<input type="checkbox" class="deployguard-pkg-cb" value="' + escHtml(pkg.filename) + '" aria-label="' + escHtml(S.selectPackageLabel(displayName(pkg.filename))) + '" />'
             + '</div>'
-            + '<div class="deployguard-col deployguard-col-name"><strong>' + escHtml(displayName(pkg.filename)) + '</strong></div>'
-            + '<div class="deployguard-col deployguard-col-type" data-label="' + escHtml(S.columnType) + '">' + formatTypeBadge(pkg) + '</div>'
-            + '<div class="deployguard-col deployguard-col-size" data-label="' + escHtml(S.columnSize) + '">' + formatBytes(pkg.size) + '</div>'
-            + '<div class="deployguard-col deployguard-col-created" data-label="' + escHtml(S.columnCreated) + '">' + escHtml(formatDate(pkg.created)) + '</div>'
-            + '<div class="deployguard-col deployguard-col-downloads" data-label="' + escHtml(S.columnDownloads) + '">' + downloadsHtml + '</div>'
-            + '<div class="deployguard-col deployguard-col-actions" data-label="' + escHtml(S.columnActions) + '">' + actionsHtml + '</div>';
+            + '<div class="deployguard-col deployguard-col-name" role="cell"><strong>' + escHtml(displayName(pkg.filename)) + '</strong></div>'
+            + '<div class="deployguard-col deployguard-col-type" role="cell" data-label="' + escHtml(S.columnType) + '">' + formatTypeBadge(pkg) + '</div>'
+            + '<div class="deployguard-col deployguard-col-size" role="cell" data-label="' + escHtml(S.columnSize) + '">' + formatBytes(pkg.size) + '</div>'
+            + '<div class="deployguard-col deployguard-col-created" role="cell" data-label="' + escHtml(S.columnCreated) + '">' + escHtml(formatDate(pkg.created)) + '</div>'
+            + '<div class="deployguard-col deployguard-col-downloads" role="cell" data-label="' + escHtml(S.columnDownloads) + '">' + downloadsHtml + '</div>'
+            + '<div class="deployguard-col deployguard-col-actions" role="cell" data-label="' + escHtml(S.columnActions) + '">' + actionsHtml + '</div>';
         tbody.appendChild(row);
     }
 
@@ -332,7 +379,7 @@
         ajax('deployguard_delete_packages', { filenames: filenames }, function (data) {
             if (data.deleted && data.deleted.length) {
                 removeRows(data.deleted);
-                showNotice(S.deletedNotice(data.deleted.join(', ')));
+                showNotice(S.deletedNotice(data.deleted.length));
             }
             if (data.errors && data.errors.length) {
                 showError(S.deleteErrorsNotice(data.errors.join('; ')));

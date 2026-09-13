@@ -4,7 +4,8 @@
  * templates/settings/index.php, which computes every local variable used
  * below ($notify_plugtheme, $notify_core, $notify_any_enabled,
  * $notify_heading_text, $notify_scope, $daily_summary_enabled,
- * $daily_summary_hour, $notify_email) before the tab switch.
+ * $daily_summary_hour, $daily_summary_replace_default_emails, $notify_email)
+ * before the tab switch.
  */
 defined('ABSPATH') || exit;
 ?>
@@ -43,9 +44,9 @@ defined('ABSPATH') || exit;
             </td>
         </tr>
         <tr id="deployguard-notify-heading-row" style="<?php echo $notify_any_enabled ? '' : 'display:none'; ?>">
-            <th scope="row"><?php esc_html_e('Custom Heading Text', 'deployguard'); ?></th>
+            <th scope="row" id="deployguard-notify-heading-th"><?php esc_html_e('Custom Heading Text', 'deployguard'); ?></th>
             <td>
-                <textarea name="deployguard_notify_heading_text" class="large-text" rows="4" placeholder="<?php esc_attr_e('The following were updated:', 'deployguard'); ?>"><?php echo esc_textarea($notify_heading_text); ?></textarea>
+                <textarea name="deployguard_notify_heading_text" aria-labelledby="deployguard-notify-heading-th" class="large-text" rows="4" placeholder="<?php esc_attr_e('The following were updated:', 'deployguard'); ?>"><?php echo esc_textarea($notify_heading_text); ?></textarea>
                 <p class="description">
                     <?php esc_html_e('Replaces the default "The following were updated:" line in the email above (whichever update types are enabled). Leave blank to keep the default. HTML is allowed.', 'deployguard'); ?>
                 </p>
@@ -90,13 +91,22 @@ defined('ABSPATH') || exit;
                         </select>
                         <span class="description"><?php esc_html_e('Site time. Checked hourly, so the actual send may land up to an hour after this.', 'deployguard'); ?></span>
                     </p>
+                    <div id="deployguard-daily-summary-replace-row" style="margin-top:8px<?php echo $daily_summary_enabled ? '' : ';display:none'; ?>">
+                        <label>
+                            <input type="checkbox" name="deployguard_daily_summary_replace_default_emails" value="1" <?php checked($daily_summary_replace_default_emails); ?> />
+                            <?php esc_html_e('Replace WordPress\'s default update emails with this digest', 'deployguard'); ?>
+                        </label>
+                        <p class="description">
+                            <?php esc_html_e('Suppresses WordPress\'s own native per-update email (the one it sends automatically after a background auto-update) for any plugin, theme, or core update that made it into today\'s digest — so you get one summary a day instead of a summary plus a separate native email for the same updates. Like "Email on Update" above, WordPress\'s native email calls out per-item failures that this digest doesn\'t distinguish, and this only ever affects WordPress\'s own silent background updater — it has no native email to suppress for updates you (or Safe Update / Reinstall) trigger yourself.', 'deployguard'); ?>
+                        </p>
+                    </div>
                 </fieldset>
             </td>
         </tr>
         <tr>
-            <th scope="row"><?php esc_html_e('Notify Email', 'deployguard'); ?></th>
+            <th scope="row" id="deployguard-notify-email-th"><?php esc_html_e('Notify Email', 'deployguard'); ?></th>
             <td>
-                <input type="email" name="deployguard_notify_email" class="regular-text" value="<?php echo esc_attr($notify_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
+                <input type="email" name="deployguard_notify_email" aria-labelledby="deployguard-notify-email-th" class="regular-text" value="<?php echo esc_attr($notify_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
                 <p class="description">
                     <?php esc_html_e('Leave blank to use the site\'s admin email.', 'deployguard'); ?>
                 </p>
@@ -120,6 +130,13 @@ defined('ABSPATH') || exit;
     }
     if (core) { core.addEventListener('change', refresh); }
     if (plugtheme) { plugtheme.addEventListener('change', refresh); }
+
+    var summaryEnabled = document.getElementById('deployguard-daily-summary-enabled');
+    var summaryReplaceRow = document.getElementById('deployguard-daily-summary-replace-row');
+    function refreshSummary() {
+        if (summaryReplaceRow) { summaryReplaceRow.style.display = (summaryEnabled && summaryEnabled.checked) ? '' : 'none'; }
+    }
+    if (summaryEnabled) { summaryEnabled.addEventListener('change', refreshSummary); }
 })();
 </script>
 </div>

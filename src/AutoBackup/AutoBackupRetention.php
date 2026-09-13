@@ -21,8 +21,17 @@ class AutoBackupRetention
 {
     public static function sweep(): void
     {
+        // Independent of the retention_days setting below (orphan cleanup,
+        // not age-based expiry) — runs every hourly tick regardless.
+        self::sweepOrphanedMeta();
+
+        // Defaults to 30 when never saved — must match templates/settings/
+        // index.php's own default (and AdminMenu's localized
+        // autoBackupRetentionDays) or a fresh install (never visited
+        // Settings) would show "30 days" in the UI while this enforcement
+        // silently still kept every auto-backup forever.
         $settings = (array) get_option('deployguard_auto_backup', []);
-        $days     = (int) ($settings['retention_days'] ?? 0);
+        $days     = isset($settings['retention_days']) ? (int) $settings['retention_days'] : 30;
 
         if ($days <= 0) {
             return;
@@ -42,7 +51,13 @@ class AutoBackupRetention
                 continue;
             }
 
-            $key = ($meta['mode'] ?? '') . '|' . implode(',', $meta['subjects'] ?? []);
+            // (array) cast is load-bearing, not defensive fluff — a
+            // corrupted .meta with a non-array 'subjects' value would
+            // otherwise throw a TypeError straight out of implode() here,
+            // fatal-ing this whole hourly sweep for every OTHER package too
+            // (this runs inside the shared per-file loop), not just skipping
+            // the one bad entry.
+            $key = ($meta['mode'] ?? '') . '|' . implode(',', (array) ($meta['subjects'] ?? []));
             $groups[$key][] = $file;
         }
 
@@ -57,9 +72,37 @@ class AutoBackupRetention
                     continue;
                 }
 
-                if (Fs::delete($file)) {
-                    Fs::delete($file . '.meta');
-                }
+                // .meta cleanup is unconditional — it should never survive
+                // its own zip being gone, whether Fs::delete() just removed
+                // it or it fails for any reason (see sweepOrphanedMeta()'s
+                // own docblock, and PackageAjax::delete_packages()'s
+                // identical fix, for why a gated delete here left real
+                // orphaned .meta sidecars behind in practice).
+                Fs::delete($file);
+                Fs::delete($file . '.meta');
+            }
+        }
+    }
+
+    /**
+     * Deletes any .meta sidecar whose corresponding package .zip no longer
+     * exists at all — independent of the retention_days setting sweep()
+     * otherwise gates on, since this is orphan cleanup, not age-based
+     * expiry. A .zip can go missing without its .meta (a delete that
+     * removed the zip but failed/was interrupted before removing the
+     * sidecar, or any removal outside the plugin's own delete path) —
+     * confirmed a real orphaned .meta existed on a live test site before
+     * this fix.
+     */
+    private static function sweepOrphanedMeta(): void
+    {
+        $package_dir = WP_CONTENT_DIR . '/deployguard-packages';
+        $meta_files  = glob($package_dir . '/*.meta') ?: [];
+
+        foreach ($meta_files as $meta_file) {
+            $zip_file = substr($meta_file, 0, -strlen('.meta'));
+            if (!file_exists($zip_file)) {
+                Fs::delete($meta_file);
             }
         }
     }

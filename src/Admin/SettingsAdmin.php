@@ -60,6 +60,7 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_export_settings', [$this, 'saveExportSettings']);
         add_action('admin_post_deployguard_save_auto_update', [$this, 'saveAutoUpdate']);
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
+        add_action('admin_post_deployguard_save_plugin_integrity', [$this, 'savePluginIntegrity']);
         add_action('admin_post_deployguard_save_uninstall', [$this, 'saveUninstall']);
         add_action('admin_post_deployguard_save_deploy_tracking', [$this, 'saveDeployTracking']);
         add_action('admin_post_deployguard_reset_deploy_baseline', [$this, 'resetDeployBaseline']);
@@ -121,6 +122,7 @@ class SettingsAdmin
             'deployguard_deploy_tracking',
             'deployguard_auto_update',
             'deployguard_update_notify',
+            'deployguard_daily_summary',
             'deployguard_uninstall',
         ] as $option) {
             delete_option($option);
@@ -145,13 +147,67 @@ class SettingsAdmin
      *
      * @return array<int,array{type:string,name:string,path:string,size:int}>
      */
+    /**
+     * Well-known WordPress core root-level PHP files — skipped outright by
+     * looksLikeInstallerLoader()'s content-sniff pass below rather than ever
+     * reading wp-config.php (or any other core file) just to confirm it's
+     * not a renamed installer loader. None of these names would ever
+     * legitimately BE a renamed loader either.
+     */
+    private const CORE_ROOT_PHP_FILES = [
+        'index.php', 'wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
+        'wp-config.php', 'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php',
+        'wp-load.php', 'wp-login.php', 'wp-mail.php', 'wp-settings.php',
+        'wp-signup.php', 'wp-trackback.php', 'xmlrpc.php',
+    ];
+
     public static function detectLeftoverInstallerFiles(): array
     {
         $found = [];
+        $seen  = [];
 
         $installer_php = ABSPATH . 'dg-installer.php';
         if (is_file($installer_php)) {
             $found[] = ['type' => 'file', 'name' => 'dg-installer.php', 'path' => $installer_php, 'size' => (int) filesize($installer_php)];
+            $seen[$installer_php] = true;
+        }
+
+        // Also catches the Packages screen's per-package download naming
+        // convention (<package>.dg.zip-dg-installer.php /
+        // <package>.deployguard.zip-dg-installer.php — see ExportAjax::
+        // download_installer()'s $download_name), which the bare exact-path
+        // check above can never match. Deduped against it so the plain
+        // dg-installer.php isn't listed twice.
+        foreach (glob(ABSPATH . '*dg-installer.php') ?: [] as $file) {
+            if (isset($seen[$file])) {
+                continue;
+            }
+            $found[] = ['type' => 'file', 'name' => basename($file), 'path' => $file, 'size' => (int) filesize($file)];
+            $seen[$file] = true;
+        }
+
+        // An admin can freely rename the downloaded loader after saving it
+        // (e.g. to tell several client sites' installers apart at a glance
+        // when they all end up in the same downloads folder) — confirmed
+        // live: a real site had one saved as "dg-installer-mem.php", which
+        // matches neither naming convention above (both only ever match a
+        // filename ENDING in "dg-installer.php"; a prefix-style rename like
+        // that is invisible to them), so it never showed up here at all.
+        // Content-sniffed instead: ExportAjax::buildInstallerLoaderSource()'s
+        // generated source is small and byte-identical on every download
+        // regardless of what it's later renamed to, so a couple of stable,
+        // distinctive strings from it reliably identify the file under any
+        // name. Only the first few KB of each candidate are read (the
+        // signature sits in the docblock at the very top) — see
+        // looksLikeInstallerLoader()'s own docblock.
+        foreach (glob(ABSPATH . '*.php') ?: [] as $file) {
+            if (isset($seen[$file]) || in_array(basename($file), self::CORE_ROOT_PHP_FILES, true)) {
+                continue;
+            }
+            if (self::looksLikeInstallerLoader($file)) {
+                $found[] = ['type' => 'file', 'name' => basename($file), 'path' => $file, 'size' => (int) filesize($file)];
+                $seen[$file] = true;
+            }
         }
 
         $installer_dir = ABSPATH . 'dg-installer';
@@ -164,6 +220,25 @@ class SettingsAdmin
         }
 
         return $found;
+    }
+
+    /**
+     * True if $path's contents look like ExportAjax::buildInstallerLoaderSource()'s
+     * generated output — i.e. a (possibly renamed) DeployGuard installer
+     * loader, not some unrelated PHP file that happens to still be sitting
+     * in the webroot. Checks two distinctive literal strings copied
+     * verbatim from that generated source (its docblock title, and the
+     * bootstrap path it redirects to) rather than just one, to keep the
+     * false-positive risk on an admin's own files effectively zero.
+     */
+    private static function looksLikeInstallerLoader(string $path): bool
+    {
+        $head = @file_get_contents($path, false, null, 0, 8192);
+        if ($head === false) {
+            return false;
+        }
+        return strpos($head, 'DeployGuard — Installer Loader') !== false
+            && strpos($head, 'dg-installer/bootstrap.php') !== false;
     }
 
     private static function dirSize(string $dir): int
@@ -373,12 +448,18 @@ class SettingsAdmin
     }
 
     /**
-     * "Remove all data on uninstall" toggle — read by the standalone
-     * uninstall.php (which can't depend on this class; it runs before the
-     * plugin's own autoloader is available) via a plain get_option() call.
-     * Off by default: deployguard-packages/-imports/-tmp under WP_CONTENT_DIR
-     * can hold real backup packages a user may still want even after removing
-     * the plugin, so deleting them on uninstall is never automatic.
+     * "On Uninstall" toggles — read by the standalone uninstall.php (which
+     * can't depend on this class; it runs before the plugin's own autoloader
+     * is available) via plain get_option() calls. Two independent settings,
+     * split because their risk profiles differ:
+     *   - remove_database_data: on by default. Deletes the plugin's own
+     *     settings options (the same list SettingsAdmin::resetSettings()
+     *     resets) — nothing here is content a user would ever want to keep
+     *     around after actually removing the plugin.
+     *   - remove_packages: off by default. deployguard-packages/-imports/-tmp
+     *     under WP_CONTENT_DIR can hold real backup ZIP packages a user may
+     *     still want even after removing the plugin, so deleting those is
+     *     never automatic.
      */
     public function saveUninstall(): void
     {
@@ -387,7 +468,8 @@ class SettingsAdmin
         }
 
         update_option('deployguard_uninstall', [
-            'remove_all_data' => !empty($_POST['deployguard_uninstall_remove_all_data']),
+            'remove_database_data' => !empty($_POST['deployguard_uninstall_remove_database_data']),
+            'remove_packages'      => !empty($_POST['deployguard_uninstall_remove_packages']),
         ]);
 
         wp_safe_redirect(add_query_arg(
@@ -474,9 +556,38 @@ class SettingsAdmin
         // bookkeeping and must survive an admin just flipping the checkbox.
         $existing_summary = (array) get_option('deployguard_daily_summary', []);
         update_option('deployguard_daily_summary', [
-            'enabled'        => !empty($_POST['deployguard_daily_summary_enabled']),
-            'hour'           => max(0, min(23, (int) ($_POST['deployguard_daily_summary_hour'] ?? 6))),
-            'last_sent_date' => $existing_summary['last_sent_date'] ?? '',
+            'enabled'                => !empty($_POST['deployguard_daily_summary_enabled']),
+            'hour'                   => max(0, min(23, (int) ($_POST['deployguard_daily_summary_hour'] ?? 6))),
+            'replace_default_emails' => !empty($_POST['deployguard_daily_summary_replace_default_emails']),
+            'last_sent_date'         => $existing_summary['last_sent_date'] ?? '',
+        ]);
+
+        wp_safe_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    public function savePluginIntegrity(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_plugin_integrity_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        $email = sanitize_email($_POST['deployguard_plugin_integrity_email'] ?? '');
+
+        // Preserve last_alert_hash/last_alert_time across saves — those are
+        // PluginIntegrityHooks::maybeAlert()'s own bookkeeping, not something
+        // this form has any field for; overwriting them here would let a
+        // routine settings save silently re-trigger (or silently suppress) a
+        // real alert.
+        $existing = (array) get_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, []);
+        update_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, [
+            'enabled'          => !empty($_POST['deployguard_plugin_integrity_enabled']),
+            'email'            => is_email($email) ? $email : '',
+            'last_alert_hash'  => $existing['last_alert_hash'] ?? '',
+            'last_alert_time'  => $existing['last_alert_time'] ?? 0,
         ]);
 
         wp_safe_redirect(add_query_arg(

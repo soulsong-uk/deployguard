@@ -54,6 +54,7 @@ button.deployguard-type-badge:focus-visible{outline:2px solid #2271b1;outline-of
 .deployguard-pkg-summary-cat{border-bottom:1px solid #f0f0f1;padding:6px 0}
 .deployguard-pkg-summary-cat:last-child{border-bottom:none}
 .deployguard-pkg-cat-toggle{background:none;border:none;padding:0;cursor:pointer;color:#2271b1;text-align:left;font-size:inherit;width:100%}
+.deployguard-pkg-cat-toggle:focus-visible{outline:2px solid #2271b1;outline-offset:2px}
 .deployguard-pkg-cat-toggle .dashicons{font-size:16px;width:16px;height:16px;vertical-align:text-bottom}
 .deployguard-pkg-cat-detail{margin:8px 0 4px 4px;font-size:.95em}
 .deployguard-pkg-cat-detail table{width:100%;border-collapse:collapse}
@@ -79,7 +80,7 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Packages', 'deployguard'); ?></h1>
 
-    <div id="deployguard-pkg-loading">
+    <div id="deployguard-pkg-loading" role="status" aria-live="polite">
         <p><?php esc_html_e('Loading packages…', 'deployguard'); ?></p>
     </div>
 
@@ -115,17 +116,17 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
         <div class="deployguard-card" id="deployguard-packages-manual-card" style="display:none">
             <div class="deployguard-section">
                 <p class="deployguard-option-section"><?php esc_html_e('Manual Exports & Backups', 'deployguard'); ?></p>
-                <div class="deployguard-list" id="deployguard-packages-table-manual">
-                    <div class="deployguard-list-header">
-                        <div class="deployguard-col deployguard-col-cb">
-                            <input type="checkbox" id="deployguard-cb-all-manual" />
+                <div class="deployguard-list" id="deployguard-packages-table-manual" role="table" aria-label="<?php esc_attr_e('Manual Exports & Backups', 'deployguard'); ?>">
+                    <div class="deployguard-list-header" role="row">
+                        <div class="deployguard-col deployguard-col-cb" role="columnheader">
+                            <input type="checkbox" id="deployguard-cb-all-manual" aria-label="<?php esc_attr_e('Select all manual exports & backups', 'deployguard'); ?>" />
                         </div>
-                        <div class="deployguard-col deployguard-col-name"><?php esc_html_e('Name', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-size"><?php esc_html_e('Size', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-downloads"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-actions"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'deployguard'); ?></div>
                     </div>
                     <div id="deployguard-packages-tbody-manual"></div>
                 </div>
@@ -138,17 +139,17 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
                     <?php esc_html_e('Automatic Backups', 'deployguard'); ?>
                     <span id="deployguard-auto-retention-note" class="deployguard-pkg-group-note"></span>
                 </p>
-                <div class="deployguard-list" id="deployguard-packages-table-auto">
-                    <div class="deployguard-list-header">
-                        <div class="deployguard-col deployguard-col-cb">
-                            <input type="checkbox" id="deployguard-cb-all-auto" />
+                <div class="deployguard-list" id="deployguard-packages-table-auto" role="table" aria-label="<?php esc_attr_e('Automatic Backups', 'deployguard'); ?>">
+                    <div class="deployguard-list-header" role="row">
+                        <div class="deployguard-col deployguard-col-cb" role="columnheader">
+                            <input type="checkbox" id="deployguard-cb-all-auto" aria-label="<?php esc_attr_e('Select all automatic backups', 'deployguard'); ?>" />
                         </div>
-                        <div class="deployguard-col deployguard-col-name"><?php esc_html_e('Name', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-size"><?php esc_html_e('Size', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-downloads"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-actions"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'deployguard'); ?></div>
                     </div>
                     <div id="deployguard-packages-tbody-auto"></div>
                 </div>
@@ -173,16 +174,16 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
         <?php esc_html_e('No packages found. Create one via the Export page.', 'deployguard'); ?>
     </p>
 
-    <div id="deployguard-pkg-error" class="notice notice-error" style="display:none">
+    <div id="deployguard-pkg-error" class="notice notice-error" role="alert" aria-live="assertive" tabindex="-1" style="display:none">
         <p id="deployguard-pkg-error-msg"></p>
     </div>
 
-    <div id="deployguard-pkg-notice" class="notice notice-success" style="display:none">
+    <div id="deployguard-pkg-notice" class="notice notice-success" role="status" aria-live="polite" tabindex="-1" style="display:none">
         <p id="deployguard-pkg-notice-msg"></p>
     </div>
 
     <div id="deployguard-pkg-popup-overlay" class="deployguard-pkg-popup-overlay">
-        <div class="deployguard-pkg-popup-dialog">
+        <div class="deployguard-pkg-popup-dialog" role="dialog" aria-modal="true" aria-labelledby="deployguard-pkg-popup-title">
             <h2 id="deployguard-pkg-popup-title"></h2>
             <div id="deployguard-pkg-popup-body" class="deployguard-pkg-popup-body"></div>
             <div class="deployguard-pkg-popup-footer">

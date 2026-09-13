@@ -126,16 +126,33 @@ class FileExporter
 
     /**
      * Scan a directory recursively and save the file list to a JSON temp file.
-     * Returns the number of files found.
+     * Returns the number of files found, or null if the list could not be
+     * written — previously returned count($files) unconditionally even when
+     * file_put_contents() failed outright (disk full, permissions, a vanished
+     * tmp dir), so a write failure silently produced an EMPTY/missing list
+     * file paired with a non-zero "files found" count. Every downstream
+     * consumer (addBatch(), the chunked scan's own file_exists() checks)
+     * treats a missing/empty list file as "nothing left to do", so the whole
+     * tick chain reported a normal "Package complete!" with zero files
+     * actually in the package. Checked against strlen($json), not just
+     * truthy — file_put_contents() returns the byte count written, and a
+     * partial write (some bytes land, then the disk fills) returns a smaller
+     * int than the full JSON string's length, which a bare falsy/truthy check
+     * would miss entirely.
      */
-    public function scan(string $abs_dir, string $list_file): int
+    public function scan(string $abs_dir, string $list_file): ?int
     {
         $files = [];
         $this->walkDir($abs_dir, $abs_dir, function (string $abs_path) use (&$files) {
             $files[] = $abs_path;
         });
 
-        file_put_contents($list_file, json_encode($files));
+        $json    = json_encode($files);
+        $written = file_put_contents($list_file, $json);
+
+        if ($written === false || $written !== strlen($json)) {
+            return null;
+        }
 
         return count($files);
     }

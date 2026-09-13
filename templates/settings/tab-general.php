@@ -2,8 +2,9 @@
 /**
  * Settings screen — "General" tab content. Required unconditionally (this
  * is the default tab) from templates/settings/index.php, which computes
- * every local variable used below ($domain_root_display, etc.) before the
- * tab switch — see that file for the full variable setup this tab relies on.
+ * every local variable used below ($domain_root_override, $domain_root_display,
+ * etc.) before the tab switch — see that file for the full variable setup
+ * this tab relies on.
  */
 defined('ABSPATH') || exit;
 ?>
@@ -19,11 +20,11 @@ defined('ABSPATH') || exit;
 
             <table class="form-table" role="presentation">
                 <tr>
-                    <th scope="row"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
+                    <th scope="row" id="deployguard-domain-root-th"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
                     <td>
-                        <input type="text" name="deployguard_domain_root" class="regular-text" value="<?php echo esc_attr($domain_root_display); ?>" />
+                        <input type="text" name="deployguard_domain_root" aria-labelledby="deployguard-domain-root-th" class="regular-text" value="<?php echo esc_attr($domain_root_override); ?>" placeholder="<?php echo esc_attr($domain_root_display); ?>" />
                         <p class="description">
-                            <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-...deployguard.zip"). This shows the value currently in use — edit it to override, or clear the field to go back to auto-detecting it from your site URL.', 'deployguard'); ?>
+                            <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-....dg.zip"). Leave blank to auto-detect it from your site URL (shown greyed out above when blank) — type a value here only to override it.', 'deployguard'); ?>
                         </p>
                     </td>
                 </tr>

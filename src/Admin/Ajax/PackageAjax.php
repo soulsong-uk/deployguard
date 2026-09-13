@@ -76,24 +76,46 @@ class PackageAjax
         $errors  = [];
 
         foreach ($filenames as $raw) {
+            // A crafted filenames[] entry can itself be an array (e.g.
+            // filenames[0][]=x) — (string) $raw on that would emit an "Array
+            // to string conversion" warning and silently coerce to the
+            // literal string "Array", producing a nonsensical "Array: not
+            // found" error below instead of just skipping the malformed entry.
+            if (!is_string($raw)) {
+                continue;
+            }
             // basename() strips all directory components — sufficient traversal protection.
             // Do NOT use sanitize_file_name(): it rewrites multi-dot filenames based on
             // MIME-type lookups and can corrupt the name (e.g. .deployguard.zip → .deployguard_.zip).
-            $filename = basename((string) $raw);
+            $filename = basename($raw);
 
             if ($filename === '' || $filename[0] === '.') {
                 continue;
             }
 
             $file_path = $package_dir . DIRECTORY_SEPARATOR . $filename;
+            $meta_path = $file_path . '.meta';
 
             if (!file_exists($file_path)) {
+                // The zip itself may already be gone (a prior partial
+                // delete, or removal outside this handler) while its .meta
+                // sidecar was left behind — clean it up anyway rather than
+                // leaving an orphan just because there's no zip to report
+                // success against.
+                Fs::delete($meta_path);
                 $errors[] = $filename . ': not found';
                 continue;
             }
 
-            if (Fs::delete($file_path)) {
-                Fs::delete($file_path . '.meta');
+            $zip_deleted = Fs::delete($file_path);
+            // Unconditional — a .meta sidecar should never survive its own
+            // zip being gone, whether this call just deleted it or the zip
+            // delete itself failed. Previously gated inside the success
+            // branch below, which left a real orphaned .meta on a live site
+            // whenever a delete didn't go perfectly.
+            Fs::delete($meta_path);
+
+            if ($zip_deleted) {
                 $deleted[] = $filename;
             } else {
                 $errors[] = $filename . ': could not delete';

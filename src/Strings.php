@@ -45,8 +45,6 @@ class Strings
         'select_all' => 'Select all',
         'select_none' => 'Select none',
         'upgrade_to_pro' => 'Upgrade to Pro',
-        'no_pages_found' => 'No pages found.',
-        'th_page' => 'Page',
         'th_modified' => 'Modified',
         'th_theme' => 'Theme',
         'th_plugin' => 'Plugin',
@@ -61,12 +59,17 @@ class Strings
         'step1_desc' => 'Select the types of content you want to move to your target site. Only published, draft, private and scheduled items are included — user accounts, orders and transients are never exported.',
         'post_types_heading' => 'Post Types',
         'post_types_desc' => 'Choose which content types to export.',
-        'select_specific_pages' => 'Select specific pages…',
-        'pages_pro_notice' => 'Selecting individual pages instead of exporting all of them is a DeployGuard Pro feature.',
-        'no_title' => '(no title)',
-        'page_list_view_aria' => 'Page list view',
+        // Generalized from the Pages-only picker this replaced (see
+        // partial-item-picker.php) — same wording, no longer pages-specific.
+        // The item ROWS themselves (titles, "No items found", etc.) are now
+        // rendered client-side (assets/js/strings.js) since the list loads
+        // lazily via AJAX rather than being PHP-rendered — only this shell's
+        // own static labels stay here.
+        'select_specific_items' => 'Select specific items…',
+        'items_pro_notice' => 'Selecting individual items instead of exporting all of them is a DeployGuard Pro feature.',
+        'item_list_view_aria' => 'Item list view',
         'tab_recent' => 'Recent',
-        'tab_all_pages' => 'All Pages',
+        'tab_all_items' => 'All',
         'filter_by_title_placeholder' => 'Filter by title…',
         'builder_types_heading' => 'Page builder &amp; system content (not publicly visible on the front end):',
         'selective_notice' => 'Users, orders, memberships, and transients are never exported in selective mode.',

@@ -21,9 +21,9 @@ defined('ABSPATH') || exit;
 
     <table class="form-table" role="presentation">
         <tr>
-            <th scope="row"><?php esc_html_e('WordPress Core', 'deployguard'); ?></th>
+            <th scope="row" id="deployguard-au-core-th"><?php esc_html_e('WordPress Core', 'deployguard'); ?></th>
             <td>
-                <select name="deployguard_au_core" <?php disabled(!$core_native_enabled); ?>>
+                <select name="deployguard_au_core" aria-labelledby="deployguard-au-core-th" <?php disabled(!$core_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['core'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['core'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
                     <option value="minor" <?php selected($auto_update_settings['core'], 'minor'); ?>><?php esc_html_e('Minor only', 'deployguard'); ?></option>
@@ -48,9 +48,9 @@ defined('ABSPATH') || exit;
             </td>
         </tr>
         <tr>
-            <th scope="row"><?php esc_html_e('Plugins', 'deployguard'); ?></th>
+            <th scope="row" id="deployguard-au-plugins-th"><?php esc_html_e('Plugins', 'deployguard'); ?></th>
             <td>
-                <select name="deployguard_au_plugins" <?php disabled(!$plugins_native_enabled); ?>>
+                <select name="deployguard_au_plugins" aria-labelledby="deployguard-au-plugins-th" <?php disabled(!$plugins_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['plugins'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['plugins'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
                     <option value="minor" <?php selected($auto_update_settings['plugins'], 'minor'); ?>><?php esc_html_e('Minor only', 'deployguard'); ?></option>
@@ -75,9 +75,9 @@ defined('ABSPATH') || exit;
             </td>
         </tr>
         <tr>
-            <th scope="row"><?php esc_html_e('Themes', 'deployguard'); ?></th>
+            <th scope="row" id="deployguard-au-themes-th"><?php esc_html_e('Themes', 'deployguard'); ?></th>
             <td>
-                <select name="deployguard_au_themes" <?php disabled(!$theme_native_enabled); ?>>
+                <select name="deployguard_au_themes" aria-labelledby="deployguard-au-themes-th" <?php disabled(!$theme_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['themes'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['themes'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
                     <option value="minor" <?php selected($auto_update_settings['themes'], 'minor'); ?>><?php esc_html_e('Minor only', 'deployguard'); ?></option>

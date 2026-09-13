@@ -2,14 +2,18 @@
 
 /**
  * Uninstall cleanup — runs once when the plugin is deleted from wp-admin
- * (never on plain deactivation). Always removes DeployGuard's own options,
- * any leftover backup/staging DB tables, and the maintenance-bypass
+ * (never on plain deactivation). Always removes DeployGuard's transient/state
+ * options, any leftover backup/staging DB tables, and the maintenance-bypass
  * mu-plugin — none of that is ever meaningful content a user would want to
- * keep. Optionally (opt-in via the Misc settings tab's "On Uninstall"
- * checkbox, SettingsAdmin::saveUninstall(), the deployguard_uninstall
- * option) also deletes the deployguard-packages/-imports/-tmp directories —
- * real backup ZIP files a user may still want, so that part is never
- * unconditional. Off by default.
+ * keep. Two further, independent toggles (Misc settings tab's "On Uninstall"
+ * section, SettingsAdmin::saveUninstall(), the deployguard_uninstall option —
+ * see its docblock for the full risk-profile reasoning):
+ *   - remove_database_data (on by default): also deletes the plugin's own
+ *     SETTINGS options — real user configuration, but not content, so
+ *     defaulting to a clean removal makes sense.
+ *   - remove_packages (off by default): also deletes the
+ *     deployguard-packages/-imports/-tmp directories — real backup ZIP
+ *     files a user may still want, so this stays opt-in.
  */
 defined('WP_UNINSTALL_PLUGIN') || exit;
 
@@ -20,7 +24,16 @@ defined('WP_UNINSTALL_PLUGIN') || exit;
 // with a plugin-specific variable prefix.
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-// Remove plugin options
+// Read both "On Uninstall" toggles up front — before anything below deletes
+// deployguard_uninstall itself (it's one of the settings options removed by
+// remove_database_data), so the read always sees the real saved state.
+$deployguard_uninstall_settings = get_option('deployguard_uninstall', []);
+$deployguard_remove_database_data = !isset($deployguard_uninstall_settings['remove_database_data'])
+    ? true
+    : (bool) $deployguard_uninstall_settings['remove_database_data'];
+$deployguard_remove_packages = !empty($deployguard_uninstall_settings['remove_packages']);
+
+// Always-removed: transient/state options — never meaningful content.
 $deployguard_option_prefixes = [
     'deployguard_export_state_',
     'deployguard_import_state_',
@@ -51,6 +64,30 @@ foreach ($deployguard_option_prefixes as $deployguard_prefix) {
             $wpdb->esc_like($deployguard_prefix) . '%'
         )
     );
+}
+
+// remove_database_data (default on) — the plugin's own SETTINGS options, as
+// opposed to the transient/state ones above. Mirrors
+// SettingsAdmin::resetSettings()'s own list exactly (this file can't depend
+// on that class — see the symlink-safe rrmdir() docblock below for the same
+// reasoning — so the list is duplicated here; keep both in sync), minus
+// deployguard_deploy_tracking, which is already covered by the
+// always-removed prefix list above (its LIKE '...deploy_tracking%' pattern
+// matches that exact option name too).
+if ($deployguard_remove_database_data) {
+    foreach ([
+        'deployguard_general',
+        'deployguard_auto_backup',
+        'deployguard_features',
+        'deployguard_reinstall',
+        'deployguard_export',
+        'deployguard_auto_update',
+        'deployguard_update_notify',
+        'deployguard_daily_summary',
+        'deployguard_uninstall',
+    ] as $deployguard_settings_option) {
+        delete_option($deployguard_settings_option);
+    }
 }
 
 // Drop any leftover backup/staging tables. In the normal case there are none —
@@ -102,14 +139,13 @@ function deployguard_uninstall_rrmdir(string $dir): void
     rmdir($dir);
 }
 
-// Opt-in only (Misc settings tab's "On Uninstall" checkbox, deployguard_uninstall
-// option, default off) — these directories can hold real backup ZIP packages a
-// user may still want even after removing the plugin, so deleting them is never
-// automatic. Plugin::activate() creates all three directly under WP_CONTENT_DIR
-// (not wp_upload_dir() — kept out of the media library on purpose, see
-// CLAUDE.md), which is what this uses.
-$deployguard_uninstall_settings = get_option('deployguard_uninstall', []);
-if (!empty($deployguard_uninstall_settings['remove_all_data'])) {
+// remove_packages (default off, read at the top of this file before
+// deployguard_uninstall itself could have been deleted above) — deleting
+// these directories removes real backup ZIP packages a user may still want,
+// so this stays opt-in. Plugin::activate() creates all three directly under
+// WP_CONTENT_DIR (not wp_upload_dir() — kept out of the media library on
+// purpose, see CLAUDE.md), which is what this uses.
+if ($deployguard_remove_packages) {
     foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp'] as $deployguard_dir) {
         deployguard_uninstall_rrmdir(WP_CONTENT_DIR . '/' . $deployguard_dir);
     }

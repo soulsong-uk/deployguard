@@ -316,33 +316,15 @@
             var typeNames = typeEls.map(function (el) {
                 var lbl  = el.closest('label');
                 var name = lbl ? lbl.textContent.trim() : el.value;
-                // Pages narrowed via the Pro page picker: show which ones, same
-                // approach the Theme Files summary uses (DOM presence, not the
-                // is_pro flag, since Free also has the picker — pre-checked and
-                // disabled — and wporg has none at all, see wizard.php's DG_UPSELL).
-                if (el.value === 'page') {
-                    var pagePicker = document.getElementById('deployguard-page-picker');
-                    if (pagePicker) {
-                        // De-duplicated by value — a page can appear as two separate DOM
-                        // elements (once in the Recent tab, once in All Pages), which would
-                        // otherwise double-count both the total and the selected names.
-                        var seenAllPages = {};
-                        var totalPageCount = 0;
-                        document.querySelectorAll('.deployguard-page-id').forEach(function (p) {
-                            if (!seenAllPages[p.value]) { seenAllPages[p.value] = true; totalPageCount++; }
-                        });
-                        var seenCheckedPages = {};
-                        var pageNames = [];
-                        document.querySelectorAll('.deployguard-page-id:checked').forEach(function (p) {
-                            if (seenCheckedPages[p.value]) { return; }
-                            seenCheckedPages[p.value] = true;
-                            var tr     = p.closest('tr');
-                            var strong = tr ? tr.querySelector('.deployguard-page-title') : null;
-                            pageNames.push(strong ? strong.textContent.trim() : p.value);
-                        });
-                        if (pageNames.length && pageNames.length < totalPageCount) {
-                            name = S.pagesWithNames(pageNames.join(', '));
-                        }
+                // A type narrowed via its per-item picker: show which ones —
+                // reads deployguardPickerState directly (the picker's own
+                // authoritative selection), not DOM checkbox state, since the
+                // picker's rows may not even be loaded yet.
+                if (deployguardIsPickerNarrowed(el.value)) {
+                    var names = deployguardPickerSelectedTitles(el.value);
+                    var total = deployguardPickerStateFor(el.value).total;
+                    if (names.length && (total === null || names.length < total)) {
+                        name = S.typeWithNames(name, names.join(', '));
                     }
                 }
                 return name;
@@ -542,105 +524,399 @@
         if (repoWrap) { repoWrap.style.display = this.checked ? '' : 'none'; }
     });
 
-    // ── Page picker show/hide ─────────────────────────────────────────
+    // ── Per-post-type item pickers ──────────────────────────────────────
     //
-    // The picker itself stays collapsed by default even once Pages is ticked —
-    // it only opens via the "Select specific pages…" toggle button next to the
-    // checkbox, rather than unconditionally dropping a big table into the step
-    // the moment Pages is checked. The toggle button itself is only shown while
-    // Pages is checked (picking specific pages makes no sense otherwise), and
-    // unchecking Pages collapses the picker back down.
+    // Generalized from what used to be a Pages-only picker (Recent/All tabs,
+    // checkbox list, select-all/none) to every selectable post type. Rows
+    // load LAZILY via the deployguard_list_post_type_items AJAX endpoint the
+    // first time a type's picker is opened, rather than being rendered for
+    // every type at page load — fine for a site's handful of pages, fatal
+    // for a post type with thousands of rows (see that endpoint's own
+    // docblock, ExportAjax.php).
+    //
+    // Selection lives in deployguardPickerState[type], NOT the DOM — with
+    // rows loading lazily and paged, the DOM only ever holds a window onto
+    // the list, so "which checkboxes are checked" can't answer "what did
+    // the user select" on its own. The `narrowed` flag distinguishes "user
+    // deselected everything" from "picker never opened" — both look like an
+    // empty selection but must produce opposite exports (nothing vs.
+    // everything). Only an explicit user action (a row click, Select all,
+    // Select none) or a programmatic deployguardSetPickerSelection() call
+    // sets it.
+    //
+    // The picker itself always stays collapsed by default — it only opens
+    // via a direct click on its own "Select specific items…" toggle (or the
+    // "Include these pages" menu-coverage button below, which deliberately
+    // reveals what it just changed). Nothing here force-opens a picker as a
+    // side effect of ticking a post type or of the changes banner's "Select
+    // these" (see applyChangesSelection()) — a picker only ever opens
+    // because the user clicked its own toggle.
 
-    var deployguardPageTypeCheckbox = document.querySelector('.deployguard-post-type[value="page"]');
-    var deployguardTogglePagePicker = document.getElementById('deployguard-toggle-page-picker');
+    var deployguardPickerState = {};
 
-    function deployguardSetPagePickerOpen(open) {
-        // Null-checked: neither element exists at all in the wporg build (their
-        // whole DG_UPSELL blocks are stripped), so this must stay a no-op there
-        // rather than throw on a missing element.
-        var picker = document.getElementById('deployguard-page-picker');
-        if (picker) { picker.style.display = open ? '' : 'none'; }
-        if (deployguardTogglePagePicker) {
-            deployguardTogglePagePicker.textContent = open ? S.hideSpecificPages : S.selectSpecificPages;
+    function deployguardPickerStateFor(type) {
+        if (!deployguardPickerState[type]) {
+            deployguardPickerState[type] = {
+                narrowed: false, seeding: false, ids: {}, total: null,
+                loaded: { recent: false, all: false }, allOffset: 0, search: ''
+            };
+        }
+        return deployguardPickerState[type];
+    }
+
+    function deployguardIsPickerNarrowed(type) {
+        return deployguardPickerStateFor(type).narrowed;
+    }
+
+    function deployguardPickerSelectedIds(type) {
+        return Object.keys(deployguardPickerStateFor(type).ids).map(function (id) { return parseInt(id, 10); });
+    }
+
+    function deployguardPickerSelectedTitles(type) {
+        var ids = deployguardPickerStateFor(type).ids;
+        return Object.keys(ids).map(function (id) { return ids[id]; });
+    }
+
+    function deployguardPickerEl(type)     { return document.getElementById('deployguard-item-picker-' + type); }
+    function deployguardPickerToggle(type) { return document.querySelector('.deployguard-toggle-item-picker[data-type="' + type + '"]'); }
+    function deployguardIsPickerOpen(type) {
+        var el = deployguardPickerEl(type);
+        return !!el && el.style.display !== 'none';
+    }
+    function deployguardActiveTabFor(type) {
+        var btn = document.querySelector('.deployguard-picker-tab-btn[data-type="' + type + '"].nav-tab-active');
+        return btn ? btn.getAttribute('data-tab') : 'recent';
+    }
+
+    function deployguardApplyPickerCheckedState(type) {
+        var st = deployguardPickerStateFor(type);
+        document.querySelectorAll('.deployguard-picker-item[data-type="' + type + '"]').forEach(function (cb) {
+            cb.checked = !st.narrowed || Object.prototype.hasOwnProperty.call(st.ids, cb.value);
+        });
+    }
+
+    function deployguardUpdatePickerStatus(type) {
+        var statusEl = document.querySelector('.deployguard-picker-status[data-type="' + type + '"]');
+        if (!statusEl) { return; }
+        var st = deployguardPickerStateFor(type);
+        statusEl.textContent = st.narrowed
+            ? S.pickerStatus(deployguardPickerSelectedIds(type).length, st.total)
+            : (st.total !== null ? S.pickerAllSelected(st.total) : '');
+    }
+
+    function deployguardRenderPickerRow(type, item) {
+        var st = deployguardPickerStateFor(type);
+        var checked = !st.narrowed || Object.prototype.hasOwnProperty.call(st.ids, String(item.id));
+        var title = item.title || S.noTitle;
+        var statusSuffix = (item.status && item.status !== 'publish')
+            ? ' <span class="description">(' + escHtml(item.status) + ')</span>' : '';
+        return '<div class="deployguard-list-row" role="row">'
+            + '<div class="deployguard-col" role="cell" style="flex:0 0 32px;text-align:center;align-self:flex-start">'
+            + '<input type="checkbox" class="deployguard-picker-item" data-type="' + escHtml(type) + '" value="' + escHtml(String(item.id)) + '" aria-label="' + escHtml(title) + '"' + (checked ? ' checked' : '') + ' />'
+            + '</div>'
+            + '<div class="deployguard-col" role="cell" style="flex:2" data-label="' + escHtml((deployguardPickerEl(type) || {}).getAttribute ? deployguardPickerEl(type).getAttribute('data-label') : type) + '">'
+            + '<strong class="deployguard-picker-item-title">' + escHtml(title) + '</strong>' + statusSuffix
+            + '</div>'
+            + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.thModified) + '">' + escHtml(item.modified || '') + '</div>'
+            + '</div>';
+    }
+
+    function deployguardRenderPickerList(type, tab, items, append) {
+        var target = document.querySelector('.deployguard-picker-list-target[data-type="' + type + '"][data-tab="' + tab + '"]');
+        if (!target) { return; }
+        var pickerEl  = deployguardPickerEl(type);
+        var colLabel  = (pickerEl && pickerEl.getAttribute('data-label')) || type;
+        var rowsHtml  = items.map(function (item) { return deployguardRenderPickerRow(type, item); }).join('');
+        if (append && target.dataset.hasList === '1') {
+            var list = target.querySelector('.deployguard-list');
+            if (list) { list.insertAdjacentHTML('beforeend', rowsHtml); }
+        } else {
+            target.innerHTML = '<div class="deployguard-list deployguard-list-picker" role="table" aria-label="' + escHtml(colLabel) + '" style="max-width:480px">'
+                + '<div class="deployguard-list-header" role="row">'
+                + '<div class="deployguard-col" role="columnheader" style="flex:0 0 32px"></div>'
+                + '<div class="deployguard-col" role="columnheader" style="flex:2">' + escHtml(colLabel) + '</div>'
+                + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.thModified) + '</div>'
+                + '</div>'
+                + rowsHtml
+                + '</div>';
+            target.dataset.hasList = '1';
         }
     }
 
-    if (deployguardPageTypeCheckbox) {
-        deployguardPageTypeCheckbox.addEventListener('change', function () {
-            if (deployguardTogglePagePicker) { deployguardTogglePagePicker.style.display = this.checked ? '' : 'none'; }
-            if (!this.checked) { deployguardSetPagePickerOpen(false); }
+    function deployguardLoadPickerItems(type, tab, append) {
+        var st      = deployguardPickerStateFor(type);
+        var target  = document.querySelector('.deployguard-picker-list-target[data-type="' + type + '"][data-tab="' + tab + '"]');
+        var moreBtn = (tab === 'all') ? document.querySelector('.deployguard-picker-more[data-type="' + type + '"]') : null;
+
+        var payload = { post_type: type, tab: tab };
+        if (tab === 'all') {
+            payload.offset = append ? st.allOffset : 0;
+            payload.s      = st.search;
+        }
+
+        ajax('deployguard_list_post_type_items', payload, function (data) {
+            st.loaded[tab] = true;
+            st.total = data.total;
+            if (tab === 'all') { st.allOffset = (append ? st.allOffset : 0) + data.items.length; }
+
+            if (target) {
+                if (!data.items.length && !append) {
+                    target.innerHTML = '<p class="description">' + escHtml(S.noItemsFound) + '</p>';
+                    delete target.dataset.hasList;
+                } else {
+                    deployguardRenderPickerList(type, tab, data.items, append);
+                }
+            }
+            if (moreBtn) {
+                moreBtn.innerHTML = data.has_more
+                    ? '<button type="button" class="button button-small deployguard-picker-load-more" data-type="' + escHtml(type) + '">' + escHtml(S.pickerLoadMore) + '</button>'
+                    : '';
+            }
+            deployguardUpdatePickerStatus(type);
+        }, function () {
+            if (target && !append) { target.innerHTML = '<p class="description">' + escHtml(S.pickerLoadFailed) + '</p>'; }
         });
     }
 
-    if (deployguardTogglePagePicker) {
-        deployguardTogglePagePicker.addEventListener('click', function () {
-            var picker = document.getElementById('deployguard-page-picker');
-            var isOpen = !!picker && picker.style.display !== 'none';
-            deployguardSetPagePickerOpen(!isOpen);
+    function deployguardEnsurePickerTabRendered(type, tab) {
+        var st = deployguardPickerStateFor(type);
+        if (st.loaded[tab]) {
+            deployguardApplyPickerCheckedState(type);
+            deployguardUpdatePickerStatus(type);
+        } else {
+            deployguardLoadPickerItems(type, tab, false);
+        }
+    }
+
+    // Re-renders whichever tab is currently visible against the latest
+    // state — used after a programmatic selection change (Select all/none,
+    // applyChangesSelection()) so an already-open picker reflects it
+    // immediately. A no-op when the picker isn't open (nothing to refresh;
+    // the state is still correctly applied whenever it's next opened).
+    function deployguardRefreshOpenPicker(type) {
+        if (!deployguardIsPickerOpen(type)) { return; }
+        deployguardEnsurePickerTabRendered(type, deployguardActiveTabFor(type));
+    }
+
+    function deployguardSetPickerOpen(type, open) {
+        var el = deployguardPickerEl(type);
+        var wasOpen = deployguardIsPickerOpen(type);
+        if (el) { el.style.display = open ? '' : 'none'; }
+        var toggle = deployguardPickerToggle(type);
+        if (toggle) {
+            var span = toggle.querySelector('.deployguard-toggle-item-picker-text');
+            if (span) { span.textContent = open ? S.hideItemSelection : S.selectSpecificItems; }
+        }
+        if (open && !wasOpen) { deployguardEnsurePickerTabRendered(type, deployguardActiveTabFor(type)); }
+    }
+
+    // Sets this type's selection outright (not a merge) — every caller means
+    // "select exactly these", matching the old Pages picker's
+    // uncheck-all-then-check-these behaviour. Deliberately does NOT open the
+    // picker: deployguardPickerState is authoritative, so a selection
+    // applied while closed is already fully effective, and is correctly
+    // reflected the moment the user does open it (or immediately, if it
+    // happens to be open already — see deployguardRefreshOpenPicker()).
+    function deployguardSetPickerSelection(type, items) {
+        var st = deployguardPickerStateFor(type);
+        st.narrowed = true;
+        st.ids = {};
+        (items || []).forEach(function (item) { st.ids[item.id] = item.title || S.noTitle; });
+        deployguardRefreshOpenPicker(type);
+    }
+
+    function deployguardClearPickerSelection(type) {
+        var st = deployguardPickerStateFor(type);
+        st.narrowed = false;
+        st.ids = {};
+        deployguardRefreshOpenPicker(type);
+    }
+
+    // Every checked post type's explicit narrowing, as the {type: [id, ...]}
+    // map narrow_post_ids_json carries. A checked-but-not-narrowed type is
+    // correctly absent — server-side that means "every row of this type"
+    // (SelectiveQueryBuilder::postsWhereParams()), exactly matching what an
+    // unopened/un-narrowed picker means here.
+    function deployguardGatherNarrowPostIds() {
+        var map = {};
+        Object.keys(deployguardPickerState).forEach(function (type) {
+            if (deployguardIsPickerNarrowed(type)) { map[type] = deployguardPickerSelectedIds(type); }
+        });
+        return map;
+    }
+
+    // Which of the given post types are narrowed to zero selected items —
+    // shared by doScan() and runBuild()'s validation so a Build triggered
+    // without ever running Scan first still catches an all-unchecked picker
+    // before it silently falls through to "export every row of this type".
+    function deployguardEmptyNarrowedTypes(postTypes) {
+        return postTypes.filter(function (t) {
+            return deployguardIsPickerNarrowed(t) && !deployguardPickerSelectedIds(t).length;
         });
     }
 
-
-    // ── Page picker: Recent / All Pages tabs (real ARIA tablist) ───────
-
-    function activatePageTab(tab) {
-        document.querySelectorAll('.deployguard-page-tab-btn').forEach(function (b) {
+    function deployguardActivatePickerTab(type, tab) {
+        document.querySelectorAll('.deployguard-picker-tab-btn[data-type="' + type + '"]').forEach(function (b) {
             var selected = b.getAttribute('data-tab') === tab;
             b.classList.toggle('nav-tab-active', selected);
             b.setAttribute('aria-selected', selected ? 'true' : 'false');
             b.setAttribute('tabindex', selected ? '0' : '-1');
         });
-        var recent = document.getElementById('deployguard-page-tab-recent');
-        var all    = document.getElementById('deployguard-page-tab-all');
+        var recent = document.getElementById('deployguard-picker-tab-recent-' + type);
+        var all    = document.getElementById('deployguard-picker-tab-all-' + type);
         if (recent) { recent.style.display = (tab === 'recent') ? '' : 'none'; }
         if (all)    { all.style.display    = (tab === 'all')    ? '' : 'none'; }
+        deployguardEnsurePickerTabRendered(type, tab);
     }
 
-    document.querySelectorAll('.deployguard-page-tab-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () { activatePageTab(this.getAttribute('data-tab')); });
+    // Post type checked/unchecked: show/hide that type's toggle, and clear +
+    // collapse its picker on uncheck (narrowing a type you've just excluded
+    // from the export entirely is meaningless, and stale state here would
+    // otherwise silently resurface if the type gets re-checked later).
+    document.querySelectorAll('.deployguard-post-type').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+            var type = this.value;
+            var toggle = deployguardPickerToggle(type);
+            if (toggle) { toggle.style.display = this.checked ? '' : 'none'; }
+            if (!this.checked) {
+                deployguardSetPickerOpen(type, false);
+                deployguardClearPickerSelection(type);
+            }
+        });
+    });
+
+    // Delegated (not per-row) since rows load lazily/dynamically — binding
+    // once here covers every row ever rendered, for every type, with no
+    // re-binding needed after each AJAX load.
+    document.addEventListener('click', function (e) {
+        var toggle = e.target.closest('.deployguard-toggle-item-picker');
+        if (toggle) {
+            var toggleType = toggle.getAttribute('data-type');
+            deployguardSetPickerOpen(toggleType, !deployguardIsPickerOpen(toggleType));
+            return;
+        }
+
+        var tabBtn = e.target.closest('.deployguard-picker-tab-btn');
+        if (tabBtn) {
+            deployguardActivatePickerTab(tabBtn.getAttribute('data-type'), tabBtn.getAttribute('data-tab'));
+            return;
+        }
+
+        var selectAllBtn = e.target.closest('.deployguard-picker-select-all');
+        if (selectAllBtn) {
+            var allType = selectAllBtn.getAttribute('data-type');
+            deployguardClearPickerSelection(allType);
+            if (allType === 'page') { checkMenuPageCoverage(); }
+            return;
+        }
+
+        var selectNoneBtn = e.target.closest('.deployguard-picker-select-none');
+        if (selectNoneBtn) {
+            var noneType = selectNoneBtn.getAttribute('data-type');
+            var noneSt = deployguardPickerStateFor(noneType);
+            noneSt.narrowed = true;
+            noneSt.ids = {};
+            deployguardRefreshOpenPicker(noneType);
+            if (noneType === 'page') { checkMenuPageCoverage(); }
+            return;
+        }
+
+        var moreBtn = e.target.closest('.deployguard-picker-load-more');
+        if (moreBtn) {
+            deployguardLoadPickerItems(moreBtn.getAttribute('data-type'), 'all', true);
+        }
     });
 
     // WAI-ARIA tabs pattern: arrow/Home/End keys move focus AND activate
-    // immediately ("automatic activation") — only 2 tabs today, so Left/Right/
-    // Home/End all just toggle between them, but this stays correct if a third
-    // view is ever added.
-    var deployguardPageTablist = document.querySelector('.deployguard-page-tabs[role="tablist"]');
-    if (deployguardPageTablist) {
-        deployguardPageTablist.addEventListener('keydown', function (e) {
-            var tabs = Array.from(deployguardPageTablist.querySelectorAll('.deployguard-page-tab-btn'));
-            var currentIndex = tabs.indexOf(document.activeElement);
-            if (currentIndex === -1) { return; }
-            var nextIndex = null;
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-                nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-            } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-                nextIndex = (currentIndex + 1) % tabs.length;
-            } else if (e.key === 'Home') {
-                nextIndex = 0;
-            } else if (e.key === 'End') {
-                nextIndex = tabs.length - 1;
-            } else {
-                return;
-            }
-            e.preventDefault();
-            tabs[nextIndex].focus();
-            activatePageTab(tabs[nextIndex].getAttribute('data-tab'));
-        });
-    }
+    // immediately ("automatic activation") — only 2 views per type today, so
+    // Left/Right/Home/End all just toggle between them, but this stays
+    // correct if a third is ever added. Delegated per-tablist (one per type).
+    document.addEventListener('keydown', function (e) {
+        var tablist = e.target.closest('.deployguard-picker-tabs[role="tablist"]');
+        if (!tablist) { return; }
+        var type = e.target.getAttribute('data-type');
+        var tabs = Array.from(tablist.querySelectorAll('.deployguard-picker-tab-btn'));
+        var currentIndex = tabs.indexOf(document.activeElement);
+        if (currentIndex === -1) { return; }
+        var nextIndex = null;
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+            nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+            nextIndex = (currentIndex + 1) % tabs.length;
+        } else if (e.key === 'Home') {
+            nextIndex = 0;
+        } else if (e.key === 'End') {
+            nextIndex = tabs.length - 1;
+        } else {
+            return;
+        }
+        e.preventDefault();
+        tabs[nextIndex].focus();
+        deployguardActivatePickerTab(type, tabs[nextIndex].getAttribute('data-tab'));
+    });
 
-    // The same page can appear as two separate checkbox elements (once in Recent,
-    // once in All Pages, whenever it's among the 10 most recently modified) — keep
-    // them in sync so switching tabs never shows contradictory state for the same
-    // page. Select all/none above already touch every matching element directly,
-    // so only individual row clicks need this.
-    document.querySelectorAll('.deployguard-page-id').forEach(function (cb) {
-        cb.addEventListener('change', function () {
-            var checked = this.checked;
-            document.querySelectorAll('.deployguard-page-id[value="' + this.value + '"]').forEach(function (other) {
-                other.checked = checked;
+    // Row checkbox toggled (delegated). The first narrowing interaction on a
+    // not-yet-narrowed picker needs every matching ID, not just the loaded
+    // window — an inclusion-list payload can't express "everything except
+    // the one just unchecked" without first knowing every other ID, so this
+    // seeds the full set (ids_only) once before applying the actual toggle.
+    document.addEventListener('change', function (e) {
+        var cb = e.target.closest('.deployguard-picker-item');
+        if (!cb) { return; }
+        var type = cb.getAttribute('data-type');
+        var st   = deployguardPickerStateFor(type);
+        var id   = cb.value;
+        var titleEl = cb.closest('.deployguard-list-row').querySelector('.deployguard-picker-item-title');
+        var title   = titleEl ? titleEl.textContent.trim() : id;
+
+        if (st.narrowed) {
+            if (cb.checked) { st.ids[id] = title; } else { delete st.ids[id]; }
+            deployguardUpdatePickerStatus(type);
+            if (type === 'page') { checkMenuPageCoverage(); }
+            return;
+        }
+
+        if (st.seeding) { return; }
+        st.seeding = true;
+        cb.disabled = true;
+        ajax('deployguard_list_post_type_items', { post_type: type, ids_only: '1' }, function (data) {
+            st.seeding  = false;
+            cb.disabled = false;
+            st.narrowed = true;
+            st.ids = {};
+            (data.ids || []).forEach(function (fid) {
+                var row = document.querySelector('.deployguard-picker-item[data-type="' + type + '"][value="' + fid + '"]');
+                var rt  = row ? row.closest('.deployguard-list-row').querySelector('.deployguard-picker-item-title') : null;
+                st.ids[fid] = rt ? rt.textContent.trim() : String(fid);
             });
-            checkMenuPageCoverage();
+            if (cb.checked) { st.ids[id] = title; } else { delete st.ids[id]; }
+            deployguardUpdatePickerStatus(type);
+            if (type === 'page') { checkMenuPageCoverage(); }
+        }, function () {
+            st.seeding  = false;
+            cb.disabled = false;
+            cb.checked  = !cb.checked; // couldn't actually apply a narrowing — revert
+            window.alert(S.pickerLoadFailed);
         });
+    });
+
+    // Server-side title/content search for the All tab (debounced), scoped
+    // per type — replaces the old client-side #deployguard-page-filter,
+    // which could only ever filter rows already in the DOM and would be
+    // meaningless once the list is paged.
+    var deployguardPickerSearchTimers = {};
+    document.addEventListener('input', function (e) {
+        var input = e.target.closest('.deployguard-picker-search');
+        if (!input) { return; }
+        var type = input.getAttribute('data-type');
+        var st = deployguardPickerStateFor(type);
+        clearTimeout(deployguardPickerSearchTimers[type]);
+        deployguardPickerSearchTimers[type] = setTimeout(function () {
+            st.search    = input.value.trim();
+            st.allOffset = 0;
+            st.loaded.all = false;
+            deployguardLoadPickerItems(type, 'all', false);
+        }, 300);
     });
 
     // ── Proactive "pages used in menus" prompt ─────────────────────────
@@ -661,22 +937,18 @@
         if (!includeMenus || !referenced.length) { target.innerHTML = ''; return; }
 
         var pageTypeChecked = !!document.querySelector('.deployguard-post-type[value="page"]:checked');
-        var picker = document.getElementById('deployguard-page-picker');
 
         var missing;
         if (!pageTypeChecked) {
             // Pages not selected at all — every referenced page is missing.
             missing = referenced;
-        } else if (picker) {
-            // Pro, with the individual page picker rendered — check exactly which
-            // referenced pages aren't ticked (one checked element is enough even
-            // though a page can appear in both the Recent and All Pages tabs).
-            missing = referenced.filter(function (p) {
-                return !document.querySelector('.deployguard-page-id[value="' + p.id + '"]:checked');
-            });
+        } else if (deployguardIsPickerNarrowed('page')) {
+            var selected = {};
+            deployguardPickerSelectedIds('page').forEach(function (id) { selected[id] = true; });
+            missing = referenced.filter(function (p) { return !selected[p.id]; });
         } else {
-            // Free/wporg (or Pro with no pages at all) — ticking Pages already
-            // includes every page, so there's nothing granular to be missing.
+            // Not narrowed — ticking Pages already includes every page, so
+            // there's nothing granular to be missing.
             missing = [];
         }
 
@@ -695,27 +967,27 @@
 
         document.getElementById('deployguard-include-menu-pages').addEventListener('click', function () {
             var pageType = document.querySelector('.deployguard-post-type[value="page"]');
-            var wasUnchecked = pageType && !pageType.checked;
-            if (pageType && wasUnchecked) {
+            if (pageType && !pageType.checked) {
                 pageType.checked = true;
                 pageType.dispatchEvent(new Event('change'));
-                // The page picker's checkboxes default to all-checked (users normally
-                // narrow DOWN from "all" — see its own select-all/none convention), but
-                // Pages wasn't selected at all until this click, so revealing that
-                // all-checked default here would silently export every page on the site
-                // instead of just what the menu(s) actually need. Start from nothing and
-                // add only the referenced pages below.
-                document.querySelectorAll('.deployguard-page-id').forEach(function (cb) { cb.checked = false; });
             }
-            // Force the picker open (it stays collapsed by default even once Pages is
-            // checked) so the user can actually see which pages this button just ticked,
-            // rather than the change happening invisibly behind a collapsed toggle.
-            deployguardSetPagePickerOpen(true);
-            missing.forEach(function (p) {
-                document.querySelectorAll('.deployguard-page-id[value="' + p.id + '"]').forEach(function (cb) {
-                    cb.checked = true;
-                });
-            });
+            // Merge with whatever's already selected rather than replacing it
+            // outright — this button ADDS the missing pages. When Pages
+            // wasn't selected at all (or had no prior narrowing), "existing"
+            // is empty, so this naturally reduces to "select just the
+            // missing ones", matching the pre-generalization behavior.
+            var existingSt = deployguardPickerStateFor('page');
+            var byId = {};
+            if (existingSt.narrowed) {
+                Object.keys(existingSt.ids).forEach(function (pid) { byId[pid] = existingSt.ids[pid]; });
+            }
+            missing.forEach(function (p) { byId[p.id] = p.title; });
+            var merged = Object.keys(byId).map(function (pid) { return { id: parseInt(pid, 10), title: byId[pid] }; });
+            deployguardSetPickerSelection('page', merged);
+            // Unlike "Select these" (see applyChangesSelection()), this
+            // button's whole point is showing the user exactly what it just
+            // changed — reveal the picker here.
+            deployguardSetPickerOpen('page', true);
             checkMenuPageCoverage();
             autoUpdatePackageName();
         });
@@ -725,26 +997,6 @@
     document.querySelectorAll('.deployguard-post-type').forEach(function (el) {
         el.addEventListener('change', checkMenuPageCoverage);
     });
-    // Re-queried directly (not via the deployguardSelectAllPages/deployguardSelectNonePages
-    // vars declared above) since those are inside a DG_PRO_ONLY block the build script
-    // strips entirely on Free/wporg — referencing them here would throw on those tiers.
-    var deployguardSelectAllPagesBtn  = document.getElementById('deployguard-select-all-pages');
-    var deployguardSelectNonePagesBtn = document.getElementById('deployguard-select-none-pages');
-    if (deployguardSelectAllPagesBtn)  { deployguardSelectAllPagesBtn.addEventListener('click', checkMenuPageCoverage); }
-    if (deployguardSelectNonePagesBtn) { deployguardSelectNonePagesBtn.addEventListener('click', checkMenuPageCoverage); }
-
-    var deployguardPageFilter = document.getElementById('deployguard-page-filter');
-    if (deployguardPageFilter) {
-        deployguardPageFilter.addEventListener('input', function () {
-            var q = this.value.trim().toLowerCase();
-            // Scoped to the All Pages tab only — Recent's 10 rows don't need filtering.
-            document.querySelectorAll('#deployguard-page-tab-all tbody tr').forEach(function (tr) {
-                var title = tr.querySelector('.deployguard-page-title');
-                var text  = title ? title.textContent.toLowerCase() : '';
-                tr.style.display = (!q || text.indexOf(q) !== -1) ? '' : 'none';
-            });
-        });
-    }
 
     // ── Changes banner ("what's changed since last deploy") ────────────
     // See DeployTracker (PHP) for what computes window.deployguard.deploy_changes
@@ -758,11 +1010,23 @@
     // hand in this file, so it can never drift out of sync with what
     // Selective Deploy's PHP-rendered Step 4/5 tooltips show.
 
-    // Populated only by applyChangesSelection() ("Select these"), Pro only —
-    // read by gatherJob() above. Reset on every re-render so a stale selection
-    // from a previous banner state can never linger into a later export.
-    var deployguardNarrowPostIds     = {};
+    // Per-post-type narrowing itself now lives entirely in
+    // deployguardPickerState (see the item-picker module above) — both the
+    // manual picker AND applyChangesSelection()'s "Select these" auto-fill
+    // write through deployguardSetPickerSelection(), and gatherJob() reads
+    // it live via deployguardGatherNarrowPostIds(), so there's no separate
+    // snapshot variable to reset here any more.
     var deployguardNarrowOptionNames = [];
+    // Populated only by applyChangesSelection() ticking the "Include the N
+    // newly added media files" checkbox — the specific attachment IDs
+    // DeployTracker::computeChanges() flagged as new (changes.media_items).
+    // Distinct from #deployguard-changes-include-related-media below: that
+    // one decides whether to scan the SELECTED POSTS for related media at
+    // all; this is "also force these specific new uploads in, whether or
+    // not any selected post references them yet" — the only way a brand-new,
+    // not-yet-placed upload can travel (see ExportJob::$media_ids's own
+    // docblock).
+    var deployguardNarrowMediaIds    = [];
 
     function deployguardWireUndoTracking() {
         var btn = document.getElementById('deployguard-undo-tracking');
@@ -795,8 +1059,8 @@
     }
 
     function applyChangesSelection(changes) {
-        deployguardNarrowPostIds     = {};
         deployguardNarrowOptionNames = [];
+        deployguardNarrowMediaIds    = [];
 
         changes.content.forEach(function (c) {
             var cb = document.querySelector('.deployguard-post-type[value="' + c.type + '"]');
@@ -827,23 +1091,19 @@
                 }
             }
 
-            if (c.type === 'page') {
-                // Pages already have a real picker — same pattern the "Include
-                // these pages" button (checkMenuPageCoverage()) already uses:
-                // open it, start from nothing, check only the changed ones.
-                var picker = document.getElementById('deployguard-page-picker');
-                if (picker && c.items && c.items.length) {
-                    deployguardSetPagePickerOpen(true);
-                    document.querySelectorAll('.deployguard-page-id').forEach(function (pcb) { pcb.checked = false; });
-                    c.items.forEach(function (item) {
-                        document.querySelectorAll('.deployguard-page-id[value="' + item.id + '"]').forEach(function (pcb) { pcb.checked = true; });
-                    });
-                }
-            } else if (deployguardIsPro && c.items && c.items.length) {
-                // No picker UI for this type — narrow invisibly via the hidden
-                // job field (Pro only; ExportAjax zeroes this for Free/wporg
-                // regardless, but skip building it client-side too).
-                deployguardNarrowPostIds[c.type] = c.items.map(function (item) { return item.id; });
+            // Every selectable post type now has a real picker (generalized
+            // from what used to be Pages-only) — record the changed items as
+            // that type's selection via the same state the picker itself
+            // uses, so the picker (if the user later opens it) already shows
+            // exactly this. Deliberately does NOT open the picker: unlike the
+            // "Include these pages" button (checkMenuPageCoverage()), which
+            // exists specifically to show the user what it just changed, a
+            // click on "Select these" should not unconditionally dump a list
+            // into the step for every changed type — see
+            // deployguardSetPickerSelection()'s own docblock for why the
+            // selection is still fully effective either way.
+            if (deployguardIsPro && c.items && c.items.length) {
+                deployguardSetPickerSelection(c.type, c.items);
             }
         });
 
@@ -853,17 +1113,41 @@
         // checkbox (default checked, rendered by renderChangesBanner()) is
         // what actually decides whether to pull in related media, so it still
         // works when only post types changed and media_count is 0.
-        // Only fires when the checkbox actually exists AND is checked — it's
-        // only rendered when changes.content.length (see renderChangesBanner()),
-        // so a plugins/themes/settings-only change (no content changed) must
-        // NOT fall through to "select related media": there's nothing to
-        // relate media to, and an absent checkbox is not an implicit yes.
+        // Only acts when the checkbox actually exists — it's only rendered
+        // when changes.content.length (see renderChangesBanner()), so a
+        // plugins/themes/settings-only change (no content changed) must NOT
+        // fall through to touching media at all: there's nothing to relate
+        // media to either way, and an absent checkbox is not an implicit
+        // yes OR no. When it does exist, it's the explicit signal either
+        // way: checked forces "Files used by post types" on, unchecked
+        // forces it off — previously only the checked direction was
+        // applied, so unchecking this before "Select these" left the media
+        // checkbox stuck on from a stale prior state instead of following
+        // this checkbox's own current value.
         var includeRelatedMediaCb = document.getElementById('deployguard-changes-include-related-media');
-        if (includeRelatedMediaCb && includeRelatedMediaCb.checked) {
-            var mediaCb = document.getElementById('deployguard-include-media');
-            if (mediaCb && !mediaCb.checked) {
+        var mediaCb = document.getElementById('deployguard-include-media');
+        if (includeRelatedMediaCb && mediaCb) {
+            if (includeRelatedMediaCb.checked && !mediaCb.checked) {
                 mediaCb.checked = true;
                 mediaCb.dispatchEvent(new Event('change'));
+            } else if (!includeRelatedMediaCb.checked && mediaCb.checked) {
+                mediaCb.checked = false;
+                mediaCb.dispatchEvent(new Event('change'));
+            }
+        }
+
+        // Newly added media (changes.media_items) — independent of the
+        // related-media checkbox above, since a fresh upload may not be
+        // referenced by any selected post at all. Forces media_ids so
+        // ExportManager::tickMediaScan() includes these specific attachments
+        // regardless of what buildRelatedMediaList() finds.
+        var includeNewMediaCb = document.getElementById('deployguard-changes-include-new-media');
+        if (includeNewMediaCb && includeNewMediaCb.checked && changes.media_items && changes.media_items.length) {
+            deployguardNarrowMediaIds = changes.media_items.map(function (item) { return item.id; });
+            var mediaCb2 = document.getElementById('deployguard-include-media');
+            if (mediaCb2 && !mediaCb2.checked) {
+                mediaCb2.checked = true;
+                mediaCb2.dispatchEvent(new Event('change'));
             }
         }
 
@@ -913,6 +1197,28 @@
                 groupCb.checked = true;
                 groupCb.dispatchEvent(new Event('change'));
             }
+
+            // Plugin Settings' own per-plugin breakdown belongs directly
+            // under its checkbox in the Options & Settings step (not this
+            // banner), and only appears once "Select these" is actually
+            // clicked — render it into that step's own container here.
+            // Unlike every other group above, the actual narrowing this
+            // produces is read LIVE at submit time (see gatherJob()), not
+            // snapshotted into deployguardNarrowOptionNames now — that's
+            // what lets toggling an individual plugin off afterwards still
+            // take effect, and what lets deselecting every plugin exclude
+            // the whole group cleanly instead of relying on options_keys'
+            // "empty = export everything in the group" fallback
+            // (ExportManager::tickSqlOptions()'s Elvis-operator default for
+            // a manually-ticked, non-narrowed export).
+            if (slug === 'plugin_settings') {
+                var ownersWrap = document.getElementById('deployguard-plugin-settings-owners');
+                if (deployguardIsPro && ownersWrap && changes.plugin_settings_owners && changes.plugin_settings_owners.length) {
+                    ownersWrap.innerHTML = renderPluginSettingsOwnersList(changes.plugin_settings_owners, 'deployguard-changes-plugin-owner');
+                }
+                return;
+            }
+
             if (deployguardIsPro) {
                 deployguardNarrowOptionNames = deployguardNarrowOptionNames.concat(changes.settings[slug]);
             }
@@ -945,11 +1251,18 @@
         Object.keys(changes.settings || {}).forEach(function (slug) {
             var groupsInfo = (window.deployguard && deployguard.option_groups_info) || {};
             var label = (groupsInfo[slug] && groupsInfo[slug].label) || slug;
-            parts.push(label + ' changed');
+            // Plugin Settings alone gets an individual-option count appended —
+            // it's the one group with a meaningful "which named settings"
+            // breakdown (see plugin_settings_owners); the others are coarser
+            // curated groups where a raw option-name count isn't as useful.
+            var suffix = (slug === 'plugin_settings' && changes.settings[slug].length)
+                ? ' (' + S.pluginSettingCount(changes.settings[slug].length) + ')'
+                : '';
+            parts.push(label + ' changed' + suffix);
         });
 
         var undoHtml = changes.has_previous
-            ? ' <button type="button" id="deployguard-undo-tracking" class="button-link">' + escHtml(S.undoTrackingUpdate) + '</button>'
+            ? '<div style="margin-top:6px"><button type="button" id="deployguard-undo-tracking" class="button-link">' + escHtml(S.undoTrackingUpdate) + '</button></div>'
             : '';
 
         // Nothing changed — hide the banner entirely rather than showing an
@@ -964,15 +1277,35 @@
         // applyChangesSelection()'s docblock for why those two are
         // deliberately independent signals).
         var relatedMediaCbHtml = changes.content.length
-            ? '<label style="font-weight:normal;margin-left:8px"><input type="checkbox" id="deployguard-changes-include-related-media" checked /> ' + escHtml(S.includeRelatedMediaLabel) + '</label>'
+            ? '<label style="font-weight:normal;display:block;margin-top:6px"><input type="checkbox" id="deployguard-changes-include-related-media" checked /> ' + escHtml(S.includeRelatedMediaLabel) + '</label>'
             : '';
 
+        // Separate signal from the related-media checkbox above — a fresh
+        // upload may not be referenced by any selected post at all, so
+        // there's otherwise no way to actually target it (see
+        // applyChangesSelection()'s matching block for how this is applied).
+        var newMediaCbHtml = changes.media_count > 0
+            ? '<label style="font-weight:normal;display:block;margin-top:6px"><input type="checkbox" id="deployguard-changes-include-new-media" checked /> ' + escHtml(S.includeNewMediaLabel(changes.media_count)) + '</label>'
+            : '';
+
+        // Plugin Settings' own per-plugin breakdown does NOT render here — it
+        // belongs under the actual "Plugin Settings" checkbox in the Options
+        // & Settings step instead, and only appears once "Select these" is
+        // actually clicked (see applyChangesSelection(), which populates
+        // #deployguard-plugin-settings-owners).
+
+        // relatedMediaCbHtml/newMediaCbHtml/undoHtml are each their own
+        // block-level element (one per line, after the "Select these"
+        // button) — closed out of the intro <p> here rather than nested
+        // inside it, since a <p> can't validly contain block children.
         target.innerHTML = '<div class="notice notice-info inline"><p><strong>' + escHtml(S.changesSinceLastDeploy) + '</strong> '
             + escHtml(parts.join(' · ')) + '. '
             + '<button type="button" id="deployguard-select-changes" class="button button-small">' + escHtml(S.selectTheseChanges) + '</button>'
+            + '</p>'
             + relatedMediaCbHtml
+            + newMediaCbHtml
             + undoHtml
-            + '</p></div>';
+            + '</div>';
 
         document.getElementById('deployguard-select-changes').addEventListener('click', function () {
             applyChangesSelection(changes);
@@ -1062,6 +1395,46 @@
             + '</details>';
     }
 
+    // Expandable per-plugin breakdown of Plugin Settings' own changed option
+    // names (DeployTracker::computeChanges()'s plugin_settings_owners) —
+    // shared by the Selective Deploy changes banner and the Tracking Deploy
+    // panel, each with their own checkbox class so gathering one context's
+    // selections never picks up the other's checkboxes. Each owner's full
+    // list of changed option names travels on the checkbox itself
+    // (data-options, JSON-encoded) rather than a separate lookup table, so
+    // reading a checked selection back out never needs anything but the DOM.
+    function renderPluginSettingsOwnersList(owners, checkboxClass) {
+        if (!owners || !owners.length) { return ''; }
+        var rows = owners.map(function (o) {
+            var label = (o.key === 'other') ? S.otherPluginSettingsLabel : o.label;
+            return '<label style="display:block;padding:2px 0;font-weight:normal">'
+                + '<input type="checkbox" class="' + checkboxClass + '" data-owner-key="' + escHtml(o.key) + '" data-options="' + escHtml(JSON.stringify(o.option_names)) + '" checked /> '
+                + escHtml(label) + ' (' + escHtml(S.pluginSettingCount(o.option_names.length)) + ')'
+                + '</label>';
+        }).join('');
+        return '<details style="margin-top:4px">'
+            + '<summary style="cursor:pointer;color:#787c82;font-size:12px">' + escHtml(S.whichPluginSettingsChanged) + '</summary>'
+            + '<div style="margin:6px 0 8px 4px">' + rows + '</div>'
+            + '</details>';
+    }
+
+    // Reads back whichever owner checkboxes (rendered by
+    // renderPluginSettingsOwnersList() under $selector) are currently
+    // checked, concatenating their carried option-name lists. Returns null
+    // (not []) when no such checkboxes exist at all — e.g. Free/wporg, or a
+    // deploy where the scan simply found nothing to attribute — so callers
+    // can tell "no breakdown available, use the whole group's names" apart
+    // from "a breakdown exists and every owner in it was deselected".
+    function deployguardCheckedOwnerNames(selector) {
+        var all = document.querySelectorAll(selector);
+        if (!all.length) { return null; }
+        var names = [];
+        document.querySelectorAll(selector + ':checked').forEach(function (cb) {
+            names = names.concat(JSON.parse(cb.getAttribute('data-options')));
+        });
+        return names;
+    }
+
     function renderTrackingDeployItems(changes) {
         var target = document.getElementById('deployguard-tracking-items');
         if (!target) { return; }
@@ -1093,10 +1466,20 @@
         });
 
         if (changes.media_count > 0) {
-            html += '<label style="display:block;margin-bottom:8px">'
-                + '<input type="checkbox" class="deployguard-tracking-media" checked /> '
-                + escHtml(S.changesMediaLabel(changes.media_count))
-                + '</label>';
+            // Per-item picker (mirrors the Pages picker above), not a single
+            // blanket checkbox — media has no per-post relationship the way
+            // "related" media export normally finds attachments through, so
+            // without an explicit list of IDs here there would be no way for
+            // gatherTrackingJob() to actually target just these new uploads.
+            html += '<p class="deployguard-option-section">' + escHtml(S.trackingMediaHeading(changes.media_count)) + '</p>';
+            html += '<div style="max-height:220px;overflow-y:auto;max-width:480px;margin-bottom:14px;border:1px solid #dcdcde;padding:6px 10px">';
+            (changes.media_items || []).forEach(function (item) {
+                html += '<label style="display:block;padding:2px 0">'
+                    + '<input type="checkbox" class="deployguard-tracking-media-id" value="' + escHtml(String(item.id)) + '" checked /> '
+                    + escHtml(item.title || S.noTitle)
+                    + '</label>';
+            });
+            html += '</div>';
         }
 
         if (changes.menu_changed) {
@@ -1137,11 +1520,23 @@
         var groupsInfoForSettings = (window.deployguard && deployguard.option_groups_info) || {};
         Object.keys(changes.settings || {}).forEach(function (slug) {
             var info = groupsInfoForSettings[slug] || { label: slug, short_description: '', description: '' };
+            // Same plugin_settings-only count suffix as renderChangesBanner()'s
+            // summary line — see that block's comment for why it's not
+            // applied to the other, coarser curated groups.
+            var settingsTitle = S.trackingSettingsChanged(info.label);
+            if (slug === 'plugin_settings' && changes.settings[slug].length) {
+                settingsTitle += ' (' + S.pluginSettingCount(changes.settings[slug].length) + ')';
+            }
             html += '<label style="display:block">'
                 + '<input type="checkbox" class="deployguard-tracking-settings" data-group="' + escHtml(slug) + '" checked /> '
-                + '<strong>' + escHtml(S.trackingSettingsChanged(info.label)) + '</strong>'
+                + '<strong>' + escHtml(settingsTitle) + '</strong>'
                 + '</label>'
                 + '<p class="description" style="margin:2px 0 10px 24px">' + escHtml(info.short_description) + ' ' + trackingTooltip(info.description) + '</p>';
+            if (slug === 'plugin_settings' && changes.plugin_settings_owners && changes.plugin_settings_owners.length) {
+                html += '<div style="margin:-6px 0 10px 24px">'
+                    + renderPluginSettingsOwnersList(changes.plugin_settings_owners, 'deployguard-tracking-plugin-owner')
+                    + '</div>';
+            }
         });
 
         target.innerHTML = html;
@@ -1196,7 +1591,6 @@
     function gatherTrackingJob() {
         var changes = (window.deployguard && deployguard.deploy_changes) || null;
         var post_types        = [];
-        var page_ids          = [];
         var narrow_post_ids   = {};
         var option_groups     = [];
         var options_keys      = [];
@@ -1208,7 +1602,10 @@
                         .map(function (el) { return parseInt(el.value, 10); });
                     if (checkedIds.length) {
                         post_types.push('page');
-                        page_ids = checkedIds;
+                        // Pages travel through narrow_post_ids['page'] like
+                        // every other post type now — see ExportJob::$page_ids's
+                        // @deprecated docblock.
+                        narrow_post_ids['page'] = checkedIds;
                     }
                 } else {
                     var cb = document.querySelector('.deployguard-tracking-type[data-type="' + c.type + '"]');
@@ -1220,7 +1617,9 @@
             });
         }
 
-        var mediaChecked   = !!document.querySelector('.deployguard-tracking-media:checked');
+        var mediaIds = Array.from(document.querySelectorAll('.deployguard-tracking-media-id:checked'))
+            .map(function (el) { return parseInt(el.value, 10); });
+        var mediaChecked   = mediaIds.length > 0;
         var menuChecked    = !!document.querySelector('.deployguard-tracking-menu:checked');
         var pluginsChecked = !!document.querySelector('.deployguard-tracking-plugins:checked');
         var themesChecked  = !!document.querySelector('.deployguard-tracking-themes:checked');
@@ -1237,10 +1636,31 @@
         if (changes && changes.settings) {
             Object.keys(changes.settings).forEach(function (slug) {
                 var cb = document.querySelector('.deployguard-tracking-settings[data-group="' + slug + '"]');
-                if (cb && cb.checked) {
-                    option_groups.push(slug);
-                    options_keys = options_keys.concat(changes.settings[slug]);
+                if (!cb || !cb.checked) { return; }
+
+                // Plugin Settings' own per-plugin owner checkboxes narrow this
+                // group further than the flat changes.settings[slug] list —
+                // read live here (this whole function already re-reads every
+                // checkbox at gather time, unlike the Selective Deploy changes
+                // banner's one-shot "Select these" snapshot). Every owner
+                // deselected excludes the group entirely rather than sending
+                // an empty options_keys, which ExportManager::tickSqlOptions()
+                // would treat as "export the whole group" instead.
+                if (slug === 'plugin_settings') {
+                    var ownerNames = deployguardCheckedOwnerNames('.deployguard-tracking-plugin-owner');
+                    if (ownerNames !== null) {
+                        if (ownerNames.length) {
+                            option_groups.push(slug);
+                            options_keys = options_keys.concat(ownerNames);
+                        } else {
+                            cb.checked = false;
+                        }
+                        return;
+                    }
                 }
+
+                option_groups.push(slug);
+                options_keys = options_keys.concat(changes.settings[slug]);
             });
         }
 
@@ -1248,12 +1668,12 @@
 
         return {
             post_types:           post_types,
-            page_ids:             page_ids,
             narrow_post_ids_json: JSON.stringify(narrow_post_ids),
             options_keys:         options_keys,
             include_menus:        menuChecked ? '1' : '',
             include_media:        mediaChecked ? '1' : '',
             media_mode:           'related',
+            media_ids:            mediaIds,
             include_plugins:      pluginsChecked ? '1' : '',
             include_plugin_files: includePluginFilesChecked ? '1' : '',
             include_themes:       themesChecked ? '1' : '',
@@ -1553,18 +1973,6 @@
     function gatherPluginFileSlugs() {
         return Array.from(document.querySelectorAll('.deployguard-plugin-file-slug:checked'))
             .map(function (el) { return el.value; });
-    }
-
-    function gatherPageIds() {
-        // De-duplicated: a page checked in both the Recent and All Pages tabs is
-        // two separate DOM elements sharing the same value (see the cross-tab
-        // checkbox sync wiring above) — must count as one selection, not two.
-        var seen = {};
-        var ids  = [];
-        Array.from(document.querySelectorAll('.deployguard-page-id:checked')).forEach(function (el) {
-            if (!seen[el.value]) { seen[el.value] = true; ids.push(el.value); }
-        });
-        return ids;
     }
 
     // ── Exclude folders: grid picker + manual entries ─────────────────
@@ -1971,19 +2379,52 @@
         var types        = Array.from(document.querySelectorAll('.deployguard-post-type:checked')).map(function (el) { return el.value; });
         var mediaChecked = document.getElementById('deployguard-include-media').checked;
 
+        // Plugin Settings' own per-plugin owner checkboxes (rendered under
+        // its checkbox in the Options & Settings step only after "Select
+        // these" has been clicked — see applyChangesSelection()) are read
+        // LIVE here, unlike deployguardNarrowOptionNames above which is a
+        // one-shot snapshot taken at that click — this is what lets
+        // toggling an individual plugin off between clicking "Select these"
+        // and actually submitting still take effect. Returns null when no
+        // such checkboxes exist at all (Free/wporg, or "Select these" was
+        // never clicked), in which case plugin_settings is left exactly as
+        // deployguardNarrowOptionNames already has it, unchanged from today.
+        var finalOptionsKeys = deployguardNarrowOptionNames;
+        var pluginOwnerNames = deployguardCheckedOwnerNames('.deployguard-changes-plugin-owner');
+        if (pluginOwnerNames !== null) {
+            if (pluginOwnerNames.length) {
+                finalOptionsKeys = finalOptionsKeys.concat(pluginOwnerNames);
+            } else {
+                // Every plugin owner deselected — exclude Plugin Settings
+                // from this export entirely rather than sending an empty
+                // options_keys, which ExportManager::tickSqlOptions() would
+                // treat as "export the whole group" instead (see the
+                // matching comment in applyChangesSelection()).
+                var pluginSettingsGroupCb = document.querySelector('.deployguard-option-group[value="plugin_settings"]');
+                if (pluginSettingsGroupCb) { pluginSettingsGroupCb.checked = false; }
+            }
+        }
+
         return {
             post_types:          types,
-            page_ids:            gatherPageIds(),
-            // Populated only by the changes banner's "Select these" auto-fill
-            // (applyChangesSelection()), Pro only — empty otherwise, meaning
-            // "export the whole checked type(s)/group(s)" exactly like today.
-            narrow_post_ids_json: JSON.stringify(deployguardNarrowPostIds),
-            options_keys:        deployguardNarrowOptionNames,
+            // page_ids intentionally not sent — Pages now travel through
+            // narrow_post_ids_json['page'] like every other post type, via
+            // the generalized per-post-type item picker (see
+            // ExportJob::$page_ids's own @deprecated docblock).
+            //
+            // Populated by the per-type item picker's manual selection
+            // and/or the changes banner's "Select these" auto-fill
+            // (applyChangesSelection()), Pro only — empty for any
+            // type left un-narrowed, meaning "export every row of that
+            // type" exactly like today.
+            narrow_post_ids_json: JSON.stringify(deployguardGatherNarrowPostIds()),
+            options_keys:        finalOptionsKeys,
             include_menus:      document.getElementById('deployguard-include-menus').checked   ? '1' : '',
             // "related" is the only mode Selective Deploy supports now — a
             // whole-library export is the dedicated Media Files export type.
             include_media:      mediaChecked ? '1' : '',
             media_mode:         'related',
+            media_ids:          deployguardNarrowMediaIds,
             include_plugins:    document.getElementById('deployguard-include-plugins').checked ? '1' : '',
             // Shared include_plugin_files field/polarity with Full/Plugin Backup
             // (unchecked by default there too) — no plugin_backup_version_mode
@@ -2095,8 +2536,16 @@
             return;
         }
 
+        // media_ids is the exception: a media-only export genuinely CAN ship
+        // something in 'related' mode when it's carrying specific forced
+        // attachment IDs (Tracking Deploy's "newly added media" selection —
+        // see ExportManager::tickMediaScan()'s forced_att_ids merge) even
+        // with nothing else selected. Without job.media_ids.length here, a
+        // "just export this one new upload" job was rejected outright with
+        // no way around it.
         if (mode === 'selective' && job.include_media && job.media_mode === 'related'
-                && !job.post_types.length && !job.include_menus && !job.option_groups.length) {
+                && !job.post_types.length && !job.include_menus && !job.option_groups.length
+                && !job.media_ids.length) {
             showError(S.relatedMediaModeError);
             return;
         }
@@ -2111,9 +2560,24 @@
             return;
         }
 
-        if (deployguardIsPro && mode === 'selective' && job.post_types.indexOf('page') !== -1 && !job.page_ids.length) {
-            showError(S.selectPageOrUncheckError);
-            return;
+        // Generalized from the old Pages-only check now that every post type
+        // has a picker: a NARROWED type with zero items selected must be
+        // rejected as an error, not silently exported in full — an empty
+        // narrow_post_ids entry is omitted entirely (see
+        // deployguardGatherNarrowPostIds()), which would otherwise fall
+        // through to ExportManager::tickSqlOptions()'s/postsWhereParams()'s
+        // "no narrowing = every row of this type" default, the exact
+        // opposite of what an all-unchecked picker means here. An
+        // un-narrowed type is correctly NOT flagged — exporting all of it is
+        // precisely what leaving its picker untouched means. Shared with
+        // runBuild() (see deployguardEmptyNarrowedTypes()) so a Build
+        // triggered without ever running Scan first still catches this.
+        if (deployguardIsPro && mode === 'selective') {
+            var emptyNarrowedTypes = deployguardEmptyNarrowedTypes(job.post_types);
+            if (emptyNarrowedTypes.length) {
+                showError(S.selectItemsOrUncheckError(emptyNarrowedTypes.join(', ')));
+                return;
+            }
         }
 
         if (deployguardIsPro && mode === 'theme_backup' && !job.theme_backup_slugs.length) {
@@ -2201,9 +2665,12 @@
             html += '</ul></div>';
         }
 
-        if (!data.can_proceed) {
-            document.getElementById('deployguard-btn-build').disabled = true;
-        }
+        // Set explicitly both ways, not just when disabling — previously only
+        // ever set to true, so once one scan result disabled the button (e.g.
+        // a validation warning), a later scan on the same page load that came
+        // back clean (can_proceed true/undefined) never re-enabled it, leaving
+        // the admin stuck without a full page reload.
+        document.getElementById('deployguard-btn-build').disabled = !!(data && data.can_proceed === false);
 
         document.getElementById('deployguard-scan-results').innerHTML = html;
     }
@@ -2237,6 +2704,22 @@
             }
         }
         var mode = getMode();
+        // gatherJob() is called once here and reused below for the actual
+        // submission — it's not purely a read (see its plugin_settings
+        // branch, which can uncheck a checkbox as a side effect), so this
+        // must not be called a second time just to re-check post_types.
+        var job = gatherJob();
+        // Same guard doScan() runs (see deployguardEmptyNarrowedTypes()) —
+        // Build can be triggered without ever running Scan first (there's no
+        // hard requirement to scan before building), so this can't rely on
+        // doScan() having already caught it.
+        if (deployguardIsPro && mode === 'selective') {
+            var emptyNarrowedTypesBuild = deployguardEmptyNarrowedTypes(job.post_types);
+            if (emptyNarrowedTypesBuild.length) {
+                showError(S.selectItemsOrUncheckError(emptyNarrowedTypesBuild.join(', ')));
+                return;
+            }
+        }
         buildBtn.disabled = true;
         setModeRadiosDisabled(true);
         showProgress();
@@ -2246,12 +2729,17 @@
         lastProgressFingerprint = null;
         lastProgressChangeAt = null;
         removeStallActions();
-        var job = gatherJob();
         ajax('deployguard_export_init', job, function (data) {
             jobId = data.job_id;
             jobActive = true;
             startPolling();
         }, function (err, isTimeoutLike) {
+            // A failed init() (bad path, a thrown validation error, a network
+            // blip before the job even started) previously left buildBtn and
+            // the mode radios disabled forever — set above at the top of this
+            // function — with no way to retry short of a full page reload.
+            buildBtn.disabled = false;
+            setModeRadiosDisabled(false);
             showError(err, buildErrorSuggestions(mode, err, isTimeoutLike));
         }, { timeoutMs: 240000 });
     }
@@ -2327,7 +2815,11 @@
             // this same step so the admin can change mode and retry — re-enable the
             // radios only here, not on success, where the wizard has moved on to the
             // terminal "download ready" screen and changing mode there would be
-            // meaningless (see setModeRadiosDisabled()'s own docblock).
+            // meaningless (see setModeRadiosDisabled()'s own docblock). Same
+            // reasoning for the Build button itself — set disabled at the top of
+            // runBuild() and never reset on this path before now, leaving the
+            // admin stuck without a full page reload after a real build failure.
+            document.getElementById('deployguard-btn-build').disabled = false;
             setModeRadiosDisabled(false);
             showError(err, buildErrorSuggestions(getMode(), err, isTimeoutLike));
             // Best-effort: the server's own tick() already cleans up on a caught PHP
@@ -2493,9 +2985,17 @@
         // (not Selective — that needs the Import Wizard inside wp-admin instead).
         if (isFullBackup() || isPluginBackup() || isThemeBackup()) {
             var installerLink = document.getElementById('deployguard-installer-link');
+            // No &plain=1 — this installer only makes sense paired with the
+            // export just built, so its downloaded filename should match
+            // that export's own filename the same way the Packages page's
+            // own "Download Installer" link already does (see ExportAjax::
+            // download_installer()'s $download_name). Previously this was
+            // the one place that still downloaded the generic dg-installer.php
+            // name, which made it easy to end up with an installer file that
+            // no longer visibly pairs with the export it belongs to once
+            // both are moved/renamed/collected alongside others.
             installerLink.href = deployguard.admin_url + 'admin-post.php?action=deployguard_download_installer'
                 + '&filename=' + encodeURIComponent(name)
-                + '&plain=1'
                 + '&nonce='    + encodeURIComponent(deployguard.nonce);
             installerLink.style.display = '';
         }

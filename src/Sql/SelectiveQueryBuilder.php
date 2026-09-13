@@ -49,7 +49,7 @@ class SelectiveQueryBuilder
         [$where, $params] = $this->postsWhereParams($post_types, $post_ids_by_type);
 
         return $wpdb->prepare(
-            "SELECT * FROM %i WHERE $where LIMIT %d, %d",
+            "SELECT * FROM %i WHERE $where ORDER BY `ID` LIMIT %d, %d",
             array_merge([$this->prefix . 'posts'], $params, [$offset, $chunk])
         );
     }
@@ -137,6 +137,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE `post_id` IN ($placeholders)
+             ORDER BY `meta_id`
              LIMIT %d, %d",
             array_merge([$this->prefix . 'postmeta'], $post_ids, [$offset, $chunk])
         );
@@ -158,6 +159,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE `term_id` IN ($placeholders)
+             ORDER BY `meta_id`
              LIMIT %d, %d",
             array_merge([$this->prefix . 'termmeta'], $term_ids, [$offset, $chunk])
         );
@@ -171,6 +173,7 @@ class SelectiveQueryBuilder
             "SELECT t.* FROM %i t
              INNER JOIN %i tt ON t.term_id = tt.term_id
              WHERE tt.taxonomy = 'nav_menu'
+             ORDER BY t.`term_id`
              LIMIT %d, %d",
             $this->prefix . 'terms',
             $this->prefix . 'term_taxonomy',
@@ -195,6 +198,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE `term_id` IN ($placeholders)
+             ORDER BY `term_taxonomy_id`
              LIMIT %d, %d",
             array_merge([$this->prefix . 'term_taxonomy'], $term_ids, [$offset, $chunk])
         );
@@ -242,6 +246,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE `term_id` IN ($placeholders)
+             ORDER BY `term_id`
              LIMIT %d, %d",
             array_merge([$this->prefix . 'terms'], $term_ids, [$offset, $chunk])
         );
@@ -291,6 +296,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE " . implode(' OR ', $clauses) . "
+             ORDER BY `object_id`, `term_taxonomy_id`
              LIMIT %d, %d",
             $params
         );
@@ -313,6 +319,7 @@ class SelectiveQueryBuilder
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE `option_name` IN ($placeholders)
+             ORDER BY `option_id`
              LIMIT %d, %d",
             array_merge([$this->prefix . 'options'], $option_names, [$offset, $chunk])
         );

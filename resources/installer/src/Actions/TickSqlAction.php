@@ -372,6 +372,10 @@ class TickSqlAction
             'done'         => $done,
             'progress'     => min(100, $progress),
             'message'      => $done ? 'Database import complete.' : ('Importing table ' . ($idx + 1) . ' of ' . $total_tbl . ': ' . $dest_table . '…'),
+            // Per-table progress lines are 'detail' — the wizard hides them
+            // behind the "Show detailed log" checkbox by default, collapsing a
+            // run of them to a single live "currently importing…" line.
+            'kind'         => $done ? 'milestone' : 'detail',
             'site_url'     => $done ? ($state['dest_url'] ?? '') : '',
             'nginx_config' => $done ? $this->nginxConfig($state['dest_url'] ?? '') : '',
         ];

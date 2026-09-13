@@ -40,6 +40,8 @@ class ThumbnailRegenAjax
     public function register(): void
     {
         add_action('wp_ajax_deployguard_regen_thumbs_tick', [$this, 'ajax_tick']);
+        add_action('wp_ajax_deployguard_regen_thumbs_pause', [$this, 'ajax_pause']);
+        add_action('wp_ajax_deployguard_regen_thumbs_cancel', [$this, 'ajax_cancel']);
         add_action('admin_bar_menu', [$this, 'maybeAddAdminBarNode'], 100);
         add_action('admin_enqueue_scripts', [$this, 'maybeEnqueueResumeScript']);
     }
@@ -51,14 +53,34 @@ class ThumbnailRegenAjax
         $last_id     = isset($_POST['last_id']) ? (int) $_POST['last_id'] : 0;
         $regenerator = new ThumbnailRegenerator();
 
-        $scan = $regenerator->scanForMissing($last_id);
-        $regen = ['regenerated' => 0, 'errors' => []];
+        $scan  = $regenerator->scanForMissing($last_id);
+        $regen = ['regenerated' => 0, 'errors' => [], 'skipped' => 0, 'unreached_ids' => [], 'unrepairable' => 0];
         if (!empty($scan['missing_ids'])) {
             $regen = $regenerator->regenerateBatch($scan['missing_ids']);
         }
 
-        $existing = (array) get_option(self::STATUS_OPTION, []);
-        $note     = null;
+        // If regenerateBatch() ran out of its own time budget before reaching
+        // every ID this scan detected as missing, its cursor (scan['last_id'])
+        // has already moved past those unreached IDs — resuming from there
+        // would skip them forever. Rewind to just before the earliest one
+        // instead (scanForMissing() now walks newest-ID-first — see its own
+        // docblock — so "just before" the earliest-processed-but-unreached
+        // item means the HIGHEST id among the unreached tail, +1, not the
+        // lowest -1), and force this tick to report "not done" even if the
+        // scan itself reached the end of the library, so the run keeps
+        // ticking until it genuinely catches up rather than stopping with
+        // real work still outstanding. See ThumbnailRegenerator::
+        // REGEN_MAX_SECONDS's own docblock for the live bug this fixes.
+        $next_last_id = $scan['last_id'];
+        $done         = $scan['done'];
+        if (!empty($regen['unreached_ids'])) {
+            $next_last_id = max($regen['unreached_ids']) + 1;
+            $done         = false;
+        }
+
+        $existing   = (array) get_option(self::STATUS_OPTION, []);
+        $note       = null;
+        $was_paused = !empty($existing['paused']);
 
         // $last_id === 0 is the client's own "starting fresh" signal (every
         // caller — settings.js's manual button, import-wizard.js's automatic
@@ -67,17 +89,18 @@ class ThumbnailRegenAjax
         // start at 1, so a real resume can never legitimately pass 0 again).
         if ($last_id === 0) {
             // A fresh start landing while the PREVIOUS status is still marked
-            // running means that run never reached 'done' — either it's a
-            // second trigger genuinely overlapping a still-active one (e.g.
-            // an import's automatic regen starting while the admin's manual
-            // button run is still ticking), or the tab driving the old one
-            // died without ever reporting back. Neither loses any real
-            // detection work (scanForMissing() is idempotent — it just
-            // re-checks what's actually missing on disk), but the admin
-            // should still be told their previous pass was interrupted
-            // rather than have it silently vanish, which is exactly what
-            // was happening before this.
-            if (!empty($existing['running'])) {
+            // running (and wasn't a deliberate pause — see settings.js's
+            // Pause button and ajax_pause()) means that run never reached
+            // 'done' — either it's a second trigger genuinely overlapping a
+            // still-active one (e.g. an import's automatic regen starting
+            // while the admin's manual button run is still ticking), or the
+            // tab driving the old one died without ever reporting back.
+            // Neither loses any real detection work (scanForMissing() is
+            // idempotent — it just re-checks what's actually missing on
+            // disk), but the admin should still be told their previous pass
+            // was interrupted rather than have it silently vanish, which is
+            // exactly what was happening before this.
+            if (!empty($existing['running']) && !$was_paused) {
                 $note = sprintf(
                     /* translators: %1$d is how many attachments the interrupted pass had checked, %2$d is how many it had regenerated. */
                     __('A previous image-regeneration pass was interrupted before finishing (%1$d checked, %2$d regenerated) — starting a new pass now.', 'deployguard'),
@@ -85,16 +108,19 @@ class ThumbnailRegenAjax
                     (int) ($existing['regenerated'] ?? 0)
                 );
             }
-            $status = ['checked' => 0, 'regenerated' => 0, 'errors' => 0, 'started_at' => time()];
+            $status = ['checked' => 0, 'regenerated' => 0, 'errors' => 0, 'skipped' => 0, 'unrepairable' => 0, 'editor_incapable' => 0, 'started_at' => time()];
         } else {
-            $status = array_merge(['checked' => 0, 'regenerated' => 0, 'errors' => 0, 'started_at' => time()], $existing);
+            $status = array_merge(['checked' => 0, 'regenerated' => 0, 'errors' => 0, 'skipped' => 0, 'unrepairable' => 0, 'editor_incapable' => 0, 'started_at' => time()], $existing);
             // Resuming from a heartbeat gap longer than any single tick could
             // realistically take means whatever was driving this loop went
             // away and something else (typically regen-resume.js, on a later
             // page view) picked it back up — flag the recovery instead of
             // continuing as if nothing happened, same reasoning as the
-            // fresh-start case above.
-            if (!empty($existing['running']) && ($existing['updated_at'] ?? 0) < (time() - self::STALE_SECONDS)) {
+            // fresh-start case above. Not for a deliberate pause/resume
+            // (settings.js's Resume button also sends a non-zero last_id) —
+            // the admin already knows exactly why this paused, no need to
+            // tell them it looks "interrupted".
+            if (!empty($existing['running']) && !$was_paused && ($existing['updated_at'] ?? 0) < (time() - self::STALE_SECONDS)) {
                 $note = sprintf(
                     /* translators: %1$d is how many attachments had been checked before the interruption, %2$d is how many had been regenerated. */
                     __('Resumed an image-regeneration pass that was interrupted (the page driving it was likely closed or reloaded) — %1$d checked, %2$d regenerated so far were kept.', 'deployguard'),
@@ -104,33 +130,119 @@ class ThumbnailRegenAjax
             }
         }
 
-        $status['checked']     += $scan['checked'];
-        $status['regenerated'] += $regen['regenerated'];
-        $status['errors']      += count($regen['errors']);
-        $status['running']      = !$scan['done'];
-        $status['last_id']      = $scan['last_id'];
-        $status['updated_at']   = time();
+        $status['checked']          += $scan['checked'];
+        $status['regenerated']      += $regen['regenerated'];
+        $status['errors']           += count($regen['errors']);
+        $status['skipped']          += $regen['skipped'] ?? 0;
+        $status['unrepairable']     += $regen['unrepairable'] ?? 0;
+        $status['editor_incapable'] += $scan['editor_incapable'] ?? 0;
+        $status['running']           = !$done;
+        // Any real tick — a normal continuation or a deliberate Resume —
+        // means this run is actively moving again, so always clear a prior
+        // pause here rather than requiring a separate "resume" signal; only
+        // ajax_pause() ever sets this true.
+        $status['paused']        = false;
+        $status['last_id']       = $next_last_id;
+        $status['updated_at']    = time();
         update_option(self::STATUS_OPTION, $status, false);
 
         $response = [
-            'done'        => $scan['done'],
-            'last_id'     => $scan['last_id'],
+            'done'        => $done,
+            'last_id'     => $next_last_id,
             'checked'     => $scan['checked'],
             'regenerated' => $regen['regenerated'],
             'errors'      => $regen['errors'],
+            // IDs this tick's regenerateBatch() detected as missing but never
+            // reached before its own time budget ran out. 'last_id' above has
+            // already been rewound to before the earliest of these (see the
+            // top of this method), so a real "done: true" response never
+            // leaves any of them permanently unprocessed — this is now purely
+            // informational (how much a run had to retry within itself), not
+            // a sign more work remains.
+            'skipped'     => $regen['skipped'] ?? 0,
+            // Attachments whose original file is itself missing — a subset of
+            // 'errors' that will fail identically on every future run, unlike
+            // any other error here which might just need another pass. Lets
+            // the client tell an admin "N of these can never be fixed" apart
+            // from "N might be worth retrying".
+            'unrepairable' => $regen['unrepairable'] ?? 0,
+            // Attachments (currently only ever PDFs — the one non-image type
+            // WordPress core knows how to preview at all) this server's own
+            // image-editor stack genuinely can't generate a preview for —
+            // e.g. ImageMagick's policy.xml disabling PDF reading even
+            // though its PDF delegate is compiled in. Distinct from
+            // 'unrepairable': nothing is actually broken about the
+            // attachment itself, so this is never counted as an error —
+            // just worth telling the admin about instead of leaving it
+            // silently invisible.
+            'editor_incapable' => $scan['editor_incapable'] ?? 0,
             // Cumulative totals for the WHOLE run (not just this tick) — lets
             // regen-resume.js show an accurate admin-bar count from its very
             // first tick without needing to already know the running total.
             // settings.js/import-wizard.js keep tracking their own client-side
             // totals as before; these are additive, not a behavior change.
-            'total_checked'     => $status['checked'],
-            'total_regenerated' => $status['regenerated'],
+            'total_checked'          => $status['checked'],
+            'total_regenerated'      => $status['regenerated'],
+            'total_skipped'          => $status['skipped'],
+            'total_unrepairable'     => $status['unrepairable'],
+            'total_editor_incapable' => $status['editor_incapable'],
         ];
         if ($note !== null) {
             $response['note'] = $note;
         }
 
         wp_send_json_success($response);
+    }
+
+    /**
+     * Settings/Cleanup tab's Pause button. Deliberately lightweight — no
+     * scanning or regeneration work here, just a flag flip: sets 'paused'
+     * on the persisted status so maybeEnqueueResumeScript() won't silently
+     * pick this run back up elsewhere while the admin thinks it's paused
+     * (the client itself is what actually stops the tick loop — see
+     * settings.js — this call only has to stop the OTHER, background driver
+     * from disagreeing with that). A no-op (still a success response) if
+     * nothing is actually running, e.g. a stale double-click.
+     */
+    public function ajax_pause(): void
+    {
+        AjaxGuard::verify();
+
+        $status = (array) get_option(self::STATUS_OPTION, []);
+        if (empty($status['running'])) {
+            wp_send_json_success(['paused' => false]);
+            return;
+        }
+
+        $status['paused']     = true;
+        $status['updated_at'] = time();
+        update_option(self::STATUS_OPTION, $status, false);
+
+        wp_send_json_success([
+            'paused'            => true,
+            'total_checked'     => (int) ($status['checked'] ?? 0),
+            'total_regenerated' => (int) ($status['regenerated'] ?? 0),
+        ]);
+    }
+
+    /**
+     * Settings/Cleanup tab's Cancel button. Deletes the persisted status
+     * outright rather than just marking it stopped — leaves nothing for
+     * maybeEnqueueResumeScript()/maybeAddAdminBarNode() to find, so the
+     * admin-bar node and the auto-resume script both disappear immediately
+     * on the next check, and the NEXT "Regenerate Missing Image Sizes"
+     * click starts genuinely fresh with no leftover counters. Progress
+     * already made (attachments already regenerated by earlier ticks) is
+     * real, on-disk work and is never undone — cancelling only stops
+     * further work, exactly like closing the browser tab already did before
+     * pause/cancel existed, just deliberate and immediate instead of
+     * accidental and delayed.
+     */
+    public function ajax_cancel(): void
+    {
+        AjaxGuard::verify();
+        delete_option(self::STATUS_OPTION);
+        wp_send_json_success(['cancelled' => true]);
     }
 
     /**
@@ -141,6 +253,20 @@ class ThumbnailRegenAjax
      * wizard at all, e.g. a standalone-installer-triggered restore) while
      * it's still going. wp-admin only (see maybeEnqueueResumeScript()'s own
      * docblock for why this isn't extended to the front-end too).
+     *
+     * Explicitly parented to WordPress core's own 'top-secondary' node
+     * (the right-hand group holding "Howdy, user") rather than left as a
+     * bare top-level node. Confirmed live: without an explicit parent, this
+     * node's position among the OTHER top-level nodes depended on exactly
+     * when its admin_bar_menu callback happened to run relative to every
+     * other plugin's own callbacks — different on a PHP page render (this
+     * method) than when the SAME node is instead created client-side by
+     * upsertAdminBarNode() (settings.js/import-wizard.js, appending to
+     * whatever's already in #wp-admin-bar-root-default at that exact
+     * moment), so the node visibly jumped to a different spot on refresh.
+     * 'top-secondary' predictably has very few other children (core's own
+     * "Howdy" menu, rarely anything else), so both code paths now land in
+     * the same place — see upsertAdminBarNode()'s own matching change.
      */
     public function maybeAddAdminBarNode(\WP_Admin_Bar $wp_admin_bar): void
     {
@@ -153,13 +279,25 @@ class ThumbnailRegenAjax
             return;
         }
 
+        $checked     = (int) ($status['checked'] ?? 0);
+        $regenerated = (int) ($status['regenerated'] ?? 0);
+        $label       = !empty($status['paused'])
+            ? sprintf(
+                /* translators: %1$d is the number of attachments checked so far, %2$d is the number regenerated so far. */
+                __('Image regeneration paused (%1$d checked, %2$d fixed)', 'deployguard'),
+                $checked,
+                $regenerated
+            )
+            : $this->formatBarLabel($checked, $regenerated);
+
         $wp_admin_bar->add_node([
-            'id'    => 'deployguard-thumbnail-regen',
-            'title' => '<span class="ab-icon dashicons dashicons-format-image" style="top:2px"></span><span class="ab-label">'
-                . esc_html($this->formatBarLabel((int) ($status['checked'] ?? 0), (int) ($status['regenerated'] ?? 0)))
+            'id'     => 'deployguard-thumbnail-regen',
+            'parent' => 'top-secondary',
+            'title'  => '<span class="ab-icon dashicons dashicons-format-image" style="top:2px"></span><span class="ab-label">'
+                . esc_html($label)
                 . '</span>',
-            'href'  => admin_url('admin.php?page=deployguard-settings&tab=cleanup'),
-            'meta'  => [
+            'href'   => admin_url('admin.php?page=deployguard-settings&tab=cleanup'),
+            'meta'   => [
                 'title' => esc_attr__('DeployGuard is regenerating missing image sizes in the background — click to view on the Cleanup tab.', 'deployguard'),
             ],
         ]);
@@ -205,17 +343,37 @@ class ThumbnailRegenAjax
      * refreshing the Settings/Cleanup page, or just clicking around
      * wp-admin) is already fully covered without it.
      *
-     * Known, accepted overlap: this fires unconditionally whenever the
-     * status is 'running', including on the Import Wizard page at the exact
-     * moment ITS OWN pollThumbnailRegen() is about to auto-start a fresh
-     * pass (import-wizard.js) — if a PRIOR abandoned run's status was still
-     * 'running' when that page loaded, both this script and the wizard's own
-     * driver could tick concurrently for a moment. Not guarded against with
-     * a lock: scanForMissing()'s detection is idempotent (worst case is
-     * some redundant re-checking, not corruption), and the cumulative
-     * counters in a shared option being briefly imprecise under two
-     * concurrent writers is a cosmetic, self-correcting glitch, not worth
-     * the real complexity a mutual-exclusion mechanism would add here.
+     * Previously fired unconditionally whenever the status was 'running',
+     * with no check for whether something else was already actively
+     * ticking it — e.g. the Settings/Cleanup tab's own loop still running
+     * in one tab while the admin browsed to another wp-admin page in a
+     * second tab, or the Import Wizard's own pollThumbnailRegen() about to
+     * auto-start a fresh pass at the exact moment a prior abandoned run's
+     * status was still 'running'. This was dismissed as "cosmetic,
+     * self-correcting" — it isn't: two independent drivers walking
+     * scanForMissing() from the same cursor scan the same attachments
+     * twice with no extra benefit, and confirmed live on a real site, this
+     * roughly HALVED effective throughput (a run's 'checked' total came
+     * back over 2x the site's actual attachment count). Combined with
+     * regenerateBatch()'s own budget already being tight (see
+     * ThumbnailRegenerator::REGEN_MAX_SECONDS), that doubling was a real
+     * contributor to a regen run never converging.
+     *
+     * Now gated on the same heartbeat ($status['updated_at']) ajax_tick()
+     * already writes every tick and already uses to detect an ABANDONED
+     * run (STALE_SECONDS) — reused here for the opposite question, "is it
+     * still alive": a fresh heartbeat means some other driver is
+     * demonstrably still ticking this run right now, so this page load
+     * shouldn't start a second one. This is a best-effort heuristic, not a
+     * real mutex (wp_options isn't atomic) — it closes the common case
+     * (another tab/page already actively driving the same run) without
+     * the complexity of real mutual exclusion, which scanForMissing()'s
+     * idempotent detection makes unnecessary for correctness anyway.
+     *
+     * Also skipped outright while 'paused' — set by the Cleanup tab's Pause
+     * button (ajax_pause()) — since that's a deliberate stop, not an
+     * abandoned one; auto-resuming it on some other page load the admin
+     * didn't ask for would defeat the point of pausing at all.
      */
     public function maybeEnqueueResumeScript(): void
     {
@@ -224,7 +382,10 @@ class ThumbnailRegenAjax
         }
 
         $status = (array) get_option(self::STATUS_OPTION, []);
-        if (empty($status['running'])) {
+        if (empty($status['running']) || !empty($status['paused'])) {
+            return;
+        }
+        if (($status['updated_at'] ?? 0) >= (time() - self::STALE_SECONDS)) {
             return;
         }
 

@@ -1,7 +1,8 @@
 <?php
 /**
  * Settings screen — tabbed: General, Auto-backup, Features, Automatic
- * Updates, Update Notifications, Misc, Cleanup, and (free tier only) Upgrade.
+ * Updates, Update Notifications, Security, Cleanup, Misc, and (free tier
+ * only) Upgrade.
  * Each form POSTs to admin-post.php and is handled by SettingsAdmin's
  * matching save*()/cleanupLeftovers() method; a hidden "tab" field on each
  * form makes the post-save redirect land back on the same tab. Tab
@@ -25,8 +26,11 @@ $deployguard_tabs = [
     'auto_backup' => __('Auto-backup', 'deployguard'),
     'auto_update' => __('Automatic Updates', 'deployguard'),
     'notify'      => __('Update Notifications', 'deployguard'),
-    'misc'        => __('Misc', 'deployguard'),
+    // 6th tab, deliberately positioned here (not appended at the end) —
+    // see this feature's own design notes.
+    'security'    => __('Security', 'deployguard'),
     'cleanup'     => __('Cleanup', 'deployguard'),
+    'misc'        => __('Misc', 'deployguard'),
 ];
 // Read-only tab navigation / "saved" notice display, not a state-changing
 // action — no nonce is needed per WordPress's own security guidance (nonces
@@ -55,7 +59,11 @@ $plugins  = !isset($settings['plugins']) ? true : (bool) $settings['plugins'];
 $themes   = !isset($settings['themes'])  ? true : (bool) $settings['themes'];
 $core     = !empty($settings['core']);
 $block    = !empty($settings['block_on_failure']);
-$retention_days = isset($settings['retention_days']) ? max(0, (int) $settings['retention_days']) : 0;
+// Defaults to 30 when never saved — see AutoBackupRetention::sweep()'s
+// matching default (and AdminMenu's localized autoBackupRetentionDays) for
+// why: this is the same "settings screen and enforcement must default
+// identically" pattern as uninstall.php's On Uninstall toggles.
+$retention_days = isset($settings['retention_days']) ? max(0, (int) $settings['retention_days']) : 30;
 
 $reinstall_settings = (array) get_option('deployguard_reinstall', []);
 $reinstall_skip      = !empty($reinstall_settings['skip_backup']);
@@ -66,8 +74,14 @@ $export_verbose  = !empty($export_settings['verbose']);
 $deploy_tracking_settings = (array) get_option('deployguard_deploy_tracking', []);
 $deploy_tracking_enabled  = !isset($deploy_tracking_settings['enabled']) ? true : (bool) $deploy_tracking_settings['enabled'];
 
-$uninstall_settings   = (array) get_option('deployguard_uninstall', []);
-$uninstall_remove_all = !empty($uninstall_settings['remove_all_data']);
+$uninstall_settings = (array) get_option('deployguard_uninstall', []);
+// Two independent toggles — see SettingsAdmin::saveUninstall()'s docblock
+// for the risk-profile reasoning behind their different defaults.
+// uninstall.php's own independent get_option() reads must default the same
+// way as these, or a fresh install (never visited Settings) would show one
+// state here while uninstall.php silently did something else.
+$uninstall_remove_database_data = !isset($uninstall_settings['remove_database_data']) ? true : (bool) $uninstall_settings['remove_database_data'];
+$uninstall_remove_packages      = !empty($uninstall_settings['remove_packages']);
 
 $auto_update_defaults = ['core' => 'default', 'plugins' => 'default', 'themes' => 'default'];
 $auto_update_settings = array_merge($auto_update_defaults, (array) get_option('deployguard_auto_update', []));
@@ -111,6 +125,11 @@ $notify_any_enabled  = $notify_core || $notify_plugtheme;
 $daily_summary_settings = (array) get_option('deployguard_daily_summary', []);
 $daily_summary_enabled  = !isset($daily_summary_settings['enabled']) ? false : (bool) $daily_summary_settings['enabled'];
 $daily_summary_hour     = isset($daily_summary_settings['hour']) ? max(0, min(23, (int) $daily_summary_settings['hour'])) : 6;
+$daily_summary_replace_default_emails = !empty($daily_summary_settings['replace_default_emails']);
+
+$plugin_integrity_settings = (array) get_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, []);
+$plugin_integrity_enabled  = !empty($plugin_integrity_settings['enabled']);
+$plugin_integrity_email    = $plugin_integrity_settings['email'] ?? '';
 ?>
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Settings', 'deployguard'); ?></h1>
@@ -142,6 +161,10 @@ $daily_summary_hour     = isset($daily_summary_settings['hour']) ? max(0, min(23
 
     <?php if ($active_tab === 'notify') : ?>
         <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-notify.php'; ?>
+    <?php endif; ?>
+
+    <?php if ($active_tab === 'security') : ?>
+        <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-security.php'; ?>
     <?php endif; ?>
 
     <?php if ($active_tab === 'misc') : ?>

@@ -23,10 +23,56 @@ defined('ABSPATH') || exit;
 class TableHelper
 {
     private array $column_cache = [];
+    private array $primary_key_cache = [];
 
     public function backquote(string $name): string
     {
         return '`' . str_replace('`', '``', $name) . '`';
+    }
+
+    /**
+     * The table's real primary-key column(s), in index order (SHOW KEYS
+     * already returns rows in Seq_in_index order — no extra sort needed) —
+     * used by exportTableChunk() (arbitrary full-backup table dump) to build
+     * a deterministic ORDER BY for its own offset-paginated SELECT, since a
+     * plain SELECT * with no ORDER BY has no MySQL-guaranteed row order
+     * across separate paginated queries. Empty array for a table with
+     * genuinely no primary key (rare, but real — some third-party plugin log
+     * tables have none) — callers must degrade to unordered pagination
+     * rather than emit an invalid `ORDER BY` with no columns.
+     *
+     * @return string[]
+     */
+    public function getPrimaryKeyColumns(string $table): array
+    {
+        if (!isset($this->primary_key_cache[$table])) {
+            global $wpdb;
+            $rows = $wpdb->get_results(
+                "SHOW KEYS FROM {$this->backquote($table)} WHERE Key_name = 'PRIMARY'",
+                ARRAY_A
+            );
+            $cols = [];
+            if (is_array($rows)) {
+                foreach ($rows as $row) {
+                    $cols[] = $row['Column_name'];
+                }
+            }
+            $this->primary_key_cache[$table] = $cols;
+        }
+        return $this->primary_key_cache[$table];
+    }
+
+    /**
+     * ' ORDER BY `col1`, `col2`' for $table's real primary key, or '' when
+     * the table has none — see getPrimaryKeyColumns()'s own docblock.
+     */
+    public function orderByPrimaryKey(string $table): string
+    {
+        $cols = $this->getPrimaryKeyColumns($table);
+        if (empty($cols)) {
+            return '';
+        }
+        return ' ORDER BY ' . implode(', ', array_map([$this, 'backquote'], $cols));
     }
 
     public function escapeValue($value): string

@@ -394,19 +394,29 @@
             el.innerHTML = '<p>' + S.noPluginInfo + '</p>';
             return;
         }
-        var html = '<table class="widefat"><thead><tr>'
-            + '<th style="width:2em"><input type="checkbox" id="deployguard-plugin-cb-all" checked /></th>'
-            + '<th>' + S.columnPlugin + '</th><th style="width:14em">' + S.columnInstalledImport + '</th>'
-            + '</tr></thead><tbody>';
-        plugins.forEach(function (p) {
+        // .deployguard-list (the same responsive flex component used by the
+        // Export Wizard's Plugin/Theme Backup pickers, Packages, and Import
+        // History — see admin.css) instead of a <table class="widefat">, plus
+        // the deployguard-list-picker modifier for the same checkbox-name-
+        // version row layout on mobile as those pickers. role="table"/"row"/
+        // "columnheader"/"cell" preserve real table semantics for screen
+        // readers despite the div-based markup.
+        var html = '<div class="deployguard-list deployguard-list-picker" role="table" aria-label="' + escHtml(S.columnPlugin) + '">'
+            + '<div class="deployguard-list-header" role="row">'
+            + '<div class="deployguard-col" role="columnheader" style="flex:0 0 32px"><input type="checkbox" id="deployguard-plugin-cb-all" aria-label="' + escHtml(S.selectAll) + '" checked /></div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:2">' + escHtml(S.columnPlugin) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnInstalledImport) + '</div>'
+            + '</div>';
+        plugins.forEach(function (p, i) {
             var current = (currentVersions && currentVersions[p.slug]) || '';
-            html += '<tr>'
-                + '<td><input type="checkbox" class="deployguard-plugin-cb" value="' + escHtml(p.slug) + '" checked /></td>'
-                + '<td><strong>' + escHtml(p.name || p.slug) + '</strong> <code>' + escHtml(p.slug) + '</code></td>'
-                + '<td>' + versionCompareCell(current, p.version) + '</td>'
-                + '</tr>';
+            var name    = p.name || p.slug;
+            html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
+                + '<div class="deployguard-col" role="cell" style="flex:0 0 32px;align-self:flex-start"><input type="checkbox" class="deployguard-plugin-cb" value="' + escHtml(p.slug) + '" aria-label="' + escHtml(name) + '" checked /></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:2" data-label="' + escHtml(S.columnPlugin) + '"><strong>' + escHtml(name) + '</strong><br><code style="font-size:11px">' + escHtml(p.slug) + '</code></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnInstalledImport) + '">' + versionCompareCell(current, p.version) + '</div>'
+                + '</div>';
         });
-        html += '</tbody></table>';
+        html += '</div>';
         el.innerHTML = html;
 
         var allCb  = document.getElementById('deployguard-plugin-cb-all');
@@ -481,17 +491,27 @@
             el.innerHTML = '<p>' + S.noThemeInfo + '</p>';
             return;
         }
+        // Same .deployguard-list flex component as renderPluginRestoreList()
+        // above, minus the checkbox column (informational only — see this
+        // function's own docblock for why theme restores have no per-item
+        // selection).
         var html = '<p>' + S.themesWillBeRestored + '</p>'
-            + '<table class="widefat"><thead><tr><th>' + S.columnTheme + '</th><th style="width:14em">' + S.columnInstalledImport + '</th></tr></thead><tbody>';
-        themes.forEach(function (t) {
+            + '<div class="deployguard-list deployguard-list-picker" role="table" aria-label="' + escHtml(S.columnTheme) + '">'
+            + '<div class="deployguard-list-header" role="row">'
+            + '<div class="deployguard-col" role="columnheader" style="flex:2">' + escHtml(S.columnTheme) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnInstalledImport) + '</div>'
+            + '</div>';
+        themes.forEach(function (t, i) {
             var slug    = t.slug || t; // tolerate older packages: plain slug strings
             var name    = t.name || slug;
             var version = t.version || '';
             var current = (currentVersions && currentVersions[slug]) || '';
-            html += '<tr><td><strong>' + escHtml(name) + '</strong> <code>' + escHtml(slug) + '</code></td>'
-                  + '<td>' + versionCompareCell(current, version) + '</td></tr>';
+            html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
+                + '<div class="deployguard-col" role="cell" style="flex:2" data-label="' + escHtml(S.columnTheme) + '"><strong>' + escHtml(name) + '</strong><br><code style="font-size:11px">' + escHtml(slug) + '</code></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnInstalledImport) + '">' + versionCompareCell(current, version) + '</div>'
+                + '</div>';
         });
-        html += '</tbody></table>';
+        html += '</div>';
         el.innerHTML = html;
     }
 
@@ -682,8 +702,83 @@
         });
     });
 
+    // ── Tick-driven spinner ──────────────────────────────────────────────────
+    // Same design as the standalone installer's own progress spinner (see
+    // resources/installer/assets/wizard.js's makeTicker() — this is a direct
+    // port, adapted to this wizard's single progress bar instead of the
+    // installer's two). Nudged one step per successful tick response, so it
+    // only turns while the server keeps answering; if a tick goes overdue
+    // (DEPLOYGUARD_STALL_MS with no response) it pauses mid-rotation and
+    // turns amber, with a note counting up, so a genuinely stalled import
+    // actually looks stalled instead of spinning forever regardless.
+    var DEPLOYGUARD_STALL_MS = 10000;
+
+    function makeTicker(spinId, noteId) {
+        var spin = document.getElementById(spinId);
+        var note = document.getElementById(noteId);
+        var stallTimer = null, elapsedTimer = null, stalledAt = 0;
+
+        function clearTimers() {
+            if (stallTimer)   { clearTimeout(stallTimer);   stallTimer = null; }
+            if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+        }
+        function running() {
+            if (!spin) { return; }
+            spin.classList.add('deployguard-spin');
+            spin.style.animationPlayState = 'running';
+            spin.classList.remove('deployguard-stalled');
+            if (note) { note.hidden = true; }
+        }
+        function showElapsed() {
+            if (!note) { return; }
+            var s = Math.round((Date.now() - stalledAt) / 1000) + Math.round(DEPLOYGUARD_STALL_MS / 1000);
+            note.textContent = S.importStalledNote(s);
+            note.hidden = false;
+        }
+        // Re-armed on every tick: while responses keep coming the spinner
+        // just keeps turning; only a genuinely overdue tick freezes it.
+        function arm() {
+            clearTimers();
+            stallTimer = setTimeout(function () {
+                if (spin) { spin.style.animationPlayState = 'paused'; spin.classList.add('deployguard-stalled'); }
+                stalledAt = Date.now();
+                showElapsed();
+                elapsedTimer = setInterval(showElapsed, 1000);
+            }, DEPLOYGUARD_STALL_MS);
+        }
+        return {
+            start: function () {
+                if (spin) { spin.hidden = false; spin.classList.remove('deployguard-errored'); }
+                if (note) { note.hidden = true; note.textContent = ''; }
+                running();
+                arm();
+            },
+            tick: function () {
+                running();
+                arm();
+            },
+            stop: function () {
+                clearTimers();
+                if (spin) { spin.hidden = true; spin.classList.remove('deployguard-spin'); }
+                if (note) { note.hidden = true; }
+            },
+            fail: function () {
+                clearTimers();
+                if (spin) {
+                    spin.style.animationPlayState = 'paused';
+                    spin.classList.remove('deployguard-stalled');
+                    spin.classList.add('deployguard-errored');
+                    spin.hidden = false;
+                }
+                if (note) { note.hidden = true; }
+            }
+        };
+    }
+    var importTicker = makeTicker('deployguard-tick-spinner', 'deployguard-stall-note');
+
     // ---- Polling ----
     function startPolling() {
+        importTicker.start();
         schedulePoll();
     }
 
@@ -715,6 +810,7 @@
         if (!jobId) { return; }
         ajax('deployguard_import_tick', { job_id: jobId }, function (data) {
             pollFailCount = 0; // a successful tick resets any prior retry backoff
+            importTicker.tick();
             if (data.new_posts && data.new_posts.length) {
                 console.log('[DEPLOYGUARD] new_posts seen by ConflictResolver:', data.new_posts);
             }
@@ -741,6 +837,7 @@
 
             if (data.tick === 'preview') {
                 stopPolling();
+                importTicker.stop();
                 if (data.preview_mode === 'full_restore') {
                     renderFullRestorePreview(data);
                     document.getElementById('deployguard-full-preview-wrap').style.display = '';
@@ -755,6 +852,7 @@
                 scrollToPanelTop();
             } else if (data.done) {
                 stopPolling();
+                importTicker.stop();
                 // No longer relevant once the run has finished — nothing left to poll.
                 var verboseToggleWrap = document.getElementById('deployguard-verbose-toggle-wrap');
                 if (verboseToggleWrap) { verboseToggleWrap.style.display = 'none'; }
@@ -809,6 +907,7 @@
                     updateProgress(100, S.completeLabel);
                 }
                 document.getElementById('deployguard-done-wrap').style.display = '';
+                maybeShowDiviCacheNote();
                 scrollToPanelTop();
                 // Covers the auto-applied path (tickSwapPreview() calling
                 // swap() internally when there's nothing to preview) — the
@@ -832,6 +931,7 @@
                 return;
             }
             stopPolling();
+            importTicker.fail();
             showError(err, buildErrorSuggestions(err));
             // Best-effort, only once retries are actually exhausted (not on every
             // transient blip above): the server's own tick() already cleans up on a
@@ -849,7 +949,7 @@
 
     function updateProgress(pct, label) {
         document.getElementById('deployguard-progress').value = pct;
-        document.getElementById('deployguard-progress-label').textContent = pct + '%';
+        document.getElementById('deployguard-progress-pct').textContent = pct + '%';
         if (label) {
             var log = document.getElementById('deployguard-import-log');
             log.innerHTML += '<p>' + escHtml(label) + '</p>';
@@ -882,23 +982,36 @@
         if (!target) { return; }
         if (!matches || !matches.length) { target.innerHTML = ''; return; }
 
+        // .deployguard-list flex component instead of <table class="widefat">
+        // — this row's third column is a real per-row decision (two radio
+        // options), not just data, so it needs to reflow on mobile rather
+        // than force a 3-column table to squeeze onto a phone screen. Each
+        // radio pair also gets role="radiogroup"/aria-label so a screen
+        // reader announces it as one decision with two named options rather
+        // than two unrelated radios.
         var html = '<div class="notice notice-warning inline"><p>' + S.ambiguousIntro + '</p></div>';
-        html += '<table class="widefat" style="margin-bottom:12px"><thead><tr>'
-            + '<th>' + S.columnIncoming + '</th><th>' + S.columnCurrentlyOnSite + '</th><th>' + S.columnChoice + '</th></tr></thead><tbody>';
-        matches.forEach(function (m) {
+        html += '<div class="deployguard-list" role="table" aria-label="' + escHtml(S.columnChoice) + '" style="margin-bottom:12px">'
+            + '<div class="deployguard-list-header" role="row">'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnIncoming) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnCurrentlyOnSite) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnChoice) + '</div>'
+            + '</div>';
+        matches.forEach(function (m, i) {
             var name = 'deployguard-ambig-' + m.source_id;
-            html += '<tr>'
-                + '<td><strong>' + escHtml(m.source_title || S.untitled) + '</strong></td>'
-                + '<td>' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
-                + ', slug: ' + escHtml(m.live_slug || '') + ')</span></td>'
-                + '<td>'
+            html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnCurrentlyOnSite) + '">' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
+                + ', slug: ' + escHtml(m.live_slug || '') + ')</span></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnChoice) + '">'
+                + '<div role="radiogroup" aria-label="' + escHtml(S.columnChoice) + ': ' + escHtml(m.source_title || S.untitled) + '">'
                 + '<label><input type="radio" name="' + name + '" value="new" checked> ' + S.createAsNewPage + '</label><br>'
                 + '<label><input type="radio" name="' + name + '" value="merge" class="deployguard-ambig-choice" data-source-id="' + m.source_id + '"> '
                 + S.updateInPlace(escHtml(m.live_title || S.untitled)) + '</label>'
-                + '</td>'
-                + '</tr>';
+                + '</div>'
+                + '</div>'
+                + '</div>';
         });
-        html += '</tbody></table>';
+        html += '</div>';
         target.innerHTML = html;
     }
 
@@ -927,24 +1040,32 @@
         if (!target) { return; }
         if (!matches || !matches.length) { target.innerHTML = ''; return; }
 
+        // Same .deployguard-list flex conversion + radiogroup grouping as
+        // renderAmbiguousMatches() above — see its comment for the reasoning.
         var html = '<div class="notice notice-warning inline"><p>' + S.ambiguousTermsIntro + '</p></div>';
-        html += '<table class="widefat" style="margin-bottom:12px"><thead><tr>'
-            + '<th>' + S.columnIncoming + '</th><th>' + S.columnCurrentlyOnSite + '</th><th>' + S.columnChoice + '</th></tr></thead><tbody>';
-        matches.forEach(function (m) {
+        html += '<div class="deployguard-list" role="table" aria-label="' + escHtml(S.columnChoice) + '" style="margin-bottom:12px">'
+            + '<div class="deployguard-list-header" role="row">'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnIncoming) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnCurrentlyOnSite) + '</div>'
+            + '<div class="deployguard-col" role="columnheader" style="flex:1">' + escHtml(S.columnChoice) + '</div>'
+            + '</div>';
+        matches.forEach(function (m, i) {
             var key  = m.taxonomy + ':' + m.source_term_id;
             var name = 'deployguard-ambig-term-' + key.replace(/[^a-zA-Z0-9]/g, '-');
             var liveDisplay = escHtml(m.live_name || S.untitled) + ' ' + S.inTaxonomy(escHtml(m.live_taxonomy || ''));
-            html += '<tr>'
-                + '<td><strong>' + escHtml(m.source_name || S.untitled) + '</strong> <span class="description">' + S.inTaxonomy(escHtml(m.taxonomy)) + '</span></td>'
-                + '<td>' + liveDisplay + '</td>'
-                + '<td>'
+            html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_name || S.untitled) + '</strong> <span class="description">' + S.inTaxonomy(escHtml(m.taxonomy)) + '</span></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnCurrentlyOnSite) + '">' + liveDisplay + '</div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnChoice) + '">'
+                + '<div role="radiogroup" aria-label="' + escHtml(S.columnChoice) + ': ' + escHtml(m.source_name || S.untitled) + '">'
                 + '<label><input type="radio" name="' + name + '" value="update" checked> ' + S.updateChoiceLabel + '</label><br>'
                 + '<label><input type="radio" name="' + name + '" value="replace" class="deployguard-ambig-term-choice" data-term-key="' + escHtml(key) + '"> '
                 + S.replaceChoiceLabel(liveDisplay) + '</label>'
-                + '</td>'
-                + '</tr>';
+                + '</div>'
+                + '</div>'
+                + '</div>';
         });
-        html += '</tbody></table>';
+        html += '</div>';
         target.innerHTML = html;
     }
 
@@ -1074,6 +1195,42 @@
         target.innerHTML = html;
     }
 
+    // Shown on the done screen when Divi is active on this destination and
+    // the completed import plausibly touched posts/options — never for a
+    // file-only Plugin/Theme/Core/Media Backup restore, which touches
+    // neither. See DiviCacheAjax's own docblock (src/Admin/Ajax/
+    // DiviCacheAjax.php) for why detecting "did THIS import actually
+    // include Divi content" precisely isn't feasible today (Divi's own
+    // et_ post types are never recorded in the manifest's post_types list);
+    // a modest overshow is the right trade-off for an always-safe, purely
+    // optional action. Called from every place that reveals #deployguard-
+    // done-wrap — the generic poll() 'done' branch, and the two explicit
+    // Confirm-swap button handlers below, which reach their own done screen
+    // without ever going through poll()'s branch.
+    function maybeShowDiviCacheNote() {
+        if (typeof deployguard === 'undefined' || !deployguard.divi_active) { return; }
+        if (isPluginBackup || isThemeBackup || isCoreBackup || isMediaBackup) { return; }
+        var wrap = document.getElementById('deployguard-divi-cache-wrap');
+        if (wrap) { wrap.style.display = ''; }
+    }
+
+    (function bindDiviCacheButton() {
+        var btn = document.getElementById('deployguard-divi-cache-btn');
+        if (!btn) { return; }
+        var statusEl = document.getElementById('deployguard-divi-cache-status');
+        btn.addEventListener('click', function () {
+            btn.disabled = true;
+            if (statusEl) { statusEl.textContent = S.diviCacheClearing; }
+            ajax('deployguard_clear_divi_cache', {}, function () {
+                btn.disabled = false;
+                if (statusEl) { statusEl.textContent = S.diviCacheCleared; }
+            }, function (err) {
+                btn.disabled = false;
+                if (statusEl) { statusEl.textContent = S.diviCacheClearFailed(err); }
+            });
+        });
+    })();
+
     // Post-import sanity-check warnings (currently: nav menu items pointing at content
     // that doesn't exist on the destination — see ImportManager::checkMenuItemReferences()).
     // Reuses the exact notice-warning shape the export side's scan warnings already use.
@@ -1097,6 +1254,7 @@
             renderImportSummary(manifest, lastPreview);
             renderPostImportWarnings(data.warnings);
             document.getElementById('deployguard-done-wrap').style.display = '';
+            maybeShowDiviCacheNote();
             updateProgress(100, S.deployedLabel);
             if (data && data.regen_thumbs) {
                 pollThumbnailRegen(0);
@@ -1127,7 +1285,12 @@
             if (labelEl) { labelEl.textContent = label; }
             return;
         }
-        var parent = document.getElementById('wp-admin-bar-root-default');
+        // top-secondary (the right-hand "Howdy" group), not root-default —
+        // matches ThumbnailRegenAjax::maybeAddAdminBarNode()'s own explicit
+        // 'parent' and settings.js's own identical fix, so this node lands
+        // in the same spot regardless of which of the three places created
+        // it (confirmed live: it used to visibly jump position on refresh).
+        var parent = document.getElementById('wp-admin-bar-top-secondary');
         if (!parent || typeof deployguard === 'undefined' || !deployguard.admin_url) { return; }
 
         li = document.createElement('li');
@@ -1152,10 +1315,13 @@
         if (li && li.parentNode) { li.parentNode.removeChild(li); }
     }
 
-    function pollThumbnailRegen(lastId, totalChecked, totalRegenerated, totalErrors) {
+    function pollThumbnailRegen(lastId, totalChecked, totalRegenerated, totalErrors, totalSkipped, totalUnrepairable, totalEditorIncapable) {
         totalChecked = totalChecked || 0;
         totalRegenerated = totalRegenerated || 0;
         totalErrors = totalErrors || 0;
+        totalSkipped = totalSkipped || 0;
+        totalUnrepairable = totalUnrepairable || 0;
+        totalEditorIncapable = totalEditorIncapable || 0;
 
         var statusEl = document.getElementById('deployguard-thumb-regen-status');
         // First call (lastId === 0) — tell the admin this is happening at
@@ -1179,6 +1345,9 @@
             totalChecked += data.checked || 0;
             totalRegenerated += data.regenerated || 0;
             totalErrors += (data.errors && data.errors.length) || 0;
+            totalSkipped += data.skipped || 0;
+            totalUnrepairable += data.unrepairable || 0;
+            totalEditorIncapable += data.editor_incapable || 0;
             // A previous/concurrent pass being interrupted or superseded
             // (see ThumbnailRegenAjax::ajax_tick()'s $note) — worth its own
             // log line rather than silently folding into the ongoing
@@ -1186,12 +1355,55 @@
             if (data.note) { updateProgress(100, data.note); }
             if (data.done) {
                 if (statusEl) {
-                    if (totalRegenerated > 0 || totalErrors > 0) {
-                        var msg = 'Regenerated image sizes for ' + totalRegenerated + ' attachment(s)';
+                    if (totalRegenerated > 0 || totalErrors > 0 || totalSkipped > 0 || totalEditorIncapable > 0) {
+                        // Headline on its own line; each additional detail
+                        // (errors, retried-within-the-run, PDFs this server
+                        // can't preview) gets its own line below it too —
+                        // folding "N could not be regenerated" into the same
+                        // sentence as the headline made it easy to miss.
+                        statusEl.textContent = 'Regenerated image sizes for ' + totalRegenerated + ' attachment(s).';
                         if (totalErrors > 0) {
-                            msg += ' (' + totalErrors + ' could not be regenerated — see Settings → Cleanup to retry)';
+                            var errLine = totalErrors + ' could not be regenerated';
+                            // Distinguish "permanently can't be fixed" from "may be worth
+                            // retrying" — retrying only ever helps the latter, and telling
+                            // an admin to retry a missing-original file forever is misleading.
+                            var retryable = totalErrors - totalUnrepairable;
+                            if (totalUnrepairable > 0) {
+                                errLine += ', ' + totalUnrepairable + ' permanently — the original file is missing from uploads';
+                                if (retryable > 0) { errLine += '; see Settings → Cleanup to retry the rest'; }
+                            } else {
+                                errLine += ' — see Settings → Cleanup to retry';
+                            }
+                            errLine += '.';
+                            var errP = document.createElement('div');
+                            errP.textContent = errLine;
+                            statusEl.appendChild(errP);
                         }
-                        statusEl.textContent = msg;
+                        // With the resume-cursor fix (ThumbnailRegenAjax::ajax_tick()),
+                        // "done" is never reported while real detected work is still
+                        // outstanding — a nonzero totalSkipped here just means one or
+                        // more ticks needed a retry within THIS run, not that another
+                        // run is required, so this is informational only.
+                        if (totalSkipped > 0) {
+                            var noteP = document.createElement('div');
+                            noteP.textContent = S.regenThumbsSkippedNote(totalSkipped);
+                            statusEl.appendChild(noteP);
+                        }
+                        // PDFs this server's own image-editor stack can't
+                        // preview at all. Deliberately vague about the exact
+                        // cause — confirmed live this can be more than one
+                        // thing on the same server at different times (an
+                        // ImageMagick policy.xml disabling PDF reading, or a
+                        // missing Ghostscript delegate once the policy is
+                        // fixed) — naming one specific cause risks pointing
+                        // an admin at something they've already fixed. Never
+                        // counted as an error — nothing is wrong with the
+                        // attachment.
+                        if (totalEditorIncapable > 0) {
+                            var editorP = document.createElement('div');
+                            editorP.textContent = totalEditorIncapable + ' PDF(s) need a thumbnail but this server’s image-editor setup can’t generate one (commonly a security policy blocking PDF reading, or a missing PDF-rendering component such as Ghostscript).';
+                            statusEl.appendChild(editorP);
+                        }
                     } else {
                         statusEl.style.display = 'none';
                     }
@@ -1201,7 +1413,7 @@
             }
             if (statusEl) { statusEl.textContent = S.regenThumbsProgress(totalChecked, totalRegenerated); }
             upsertAdminBarNode('Regenerating images… (' + data.total_checked + ' checked, ' + data.total_regenerated + ' fixed)');
-            pollThumbnailRegen(data.last_id, totalChecked, totalRegenerated, totalErrors);
+            pollThumbnailRegen(data.last_id, totalChecked, totalRegenerated, totalErrors, totalSkipped, totalUnrepairable, totalEditorIncapable);
         }, function () {
             // Silent — this is a background self-heal; a network hiccup here
             // shouldn't surface as an error on an otherwise-successful restore.
@@ -1218,6 +1430,7 @@
             pendingDecision = true;
             document.getElementById('deployguard-full-preview-wrap').style.display = 'none';
             document.getElementById('deployguard-done-wrap').style.display = '';
+            maybeShowDiviCacheNote();
             updateProgress(100, S.restoreCompleteLabel);
             if (data && data.regen_thumbs) {
                 pollThumbnailRegen(0);

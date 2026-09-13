@@ -62,8 +62,15 @@ class ImportHistory
         string $package_name = ''
     ): void {
         $entries = self::all();
-        $entries = array_values(array_filter($entries, function (array $entry) use ($id): bool {
-            return ($entry['id'] ?? '') !== $id;
+        // Untyped $entry, with an explicit is_array() guard, rather than a
+        // typed `function (array $entry)` — the stored option is arbitrary
+        // persisted data; one corrupted non-array element (manual DB
+        // tampering, a bug in some other version) would otherwise throw a
+        // TypeError straight out of array_filter() here, fatal-ing the
+        // whole record() call. A corrupted entry is dropped rather than
+        // kept, which also self-heals the option the next time this runs.
+        $entries = array_values(array_filter($entries, function ($entry) use ($id): bool {
+            return is_array($entry) && ($entry['id'] ?? '') !== $id;
         }));
 
         array_unshift($entries, [
@@ -78,7 +85,49 @@ class ImportHistory
             'package_name' => $package_name,
         ]);
 
-        update_option(self::OPTION, array_slice($entries, 0, self::CAP), false);
+        update_option(self::OPTION, self::applyCap($entries), false);
+    }
+
+    /**
+     * Caps $entries down to CAP total — but a still-'pending' entry (an
+     * open accept/rollback decision, same carve-out delete() already gives
+     * one) is never capped away regardless of where it sits in the list;
+     * only the resolved portion counts toward CAP. Without this, a run of
+     * CAP direct plugin/theme/core restores (recordBackupRestoreHistory(),
+     * which has no supersede step the way commitBackup('superseded') gives
+     * Selective/Full imports) could silently slice a still-open
+     * Selective/Full Restore decision off the end of the array, with no UI
+     * path back to it ever again.
+     *
+     * Reuses findPending() — this class's own single-pending-entry
+     * invariant (mirrored by the single-slot deployguard_last_backup_*
+     * options TableSwapper actually operates on: there is provably never
+     * more than one open decision at a time) — rather than filtering for
+     * "any" pending entries, so the newest-first order of everything else
+     * is preserved in a single pass instead of needing a partition-then-
+     * remerge step.
+     *
+     * @param array[] $entries Newest-first, NOT yet persisted.
+     * @return array[]
+     */
+    private static function applyCap(array $entries): array
+    {
+        $pending    = self::findPending($entries);
+        $pending_id = $pending['id'] ?? null;
+
+        $capped         = [];
+        $resolved_count = 0;
+        foreach ($entries as $entry) {
+            if ($pending_id !== null && ($entry['id'] ?? '') === $pending_id) {
+                $capped[] = $entry;
+                continue;
+            }
+            if ($resolved_count < self::CAP) {
+                $capped[] = $entry;
+                $resolved_count++;
+            }
+        }
+        return $capped;
     }
 
     /**
@@ -150,11 +199,19 @@ class ImportHistory
     }
 
     /**
-     * @return array|null The single pending entry, if any.
+     * The single pending entry, if any. Searches $entries when given
+     * (applyCap()'s own in-progress, not-yet-persisted list — checking the
+     * persisted option here would still show the OLD state, one record()
+     * call behind); reads the persisted option itself otherwise, for any
+     * ordinary caller that just wants to know the site's current pending
+     * decision.
+     *
+     * @param array[]|null $entries
+     * @return array|null
      */
-    public static function findPending(): ?array
+    public static function findPending(?array $entries = null): ?array
     {
-        foreach (self::all() as $entry) {
+        foreach ($entries ?? self::all() as $entry) {
             if (($entry['status'] ?? '') === 'pending') {
                 return $entry;
             }
@@ -178,7 +235,13 @@ class ImportHistory
         if (empty($ids)) {
             return;
         }
-        $entries = array_values(array_filter(self::all(), function (array $entry) use ($ids): bool {
+        // Untyped $entry + is_array() guard, same reasoning as record()'s
+        // identical fix — a corrupted non-array entry is dropped rather
+        // than throwing a TypeError and fatal-ing this whole delete() call.
+        $entries = array_values(array_filter(self::all(), function ($entry) use ($ids): bool {
+            if (!is_array($entry)) {
+                return false;
+            }
             $keep_because_not_targeted = !in_array($entry['id'] ?? '', $ids, true);
             $keep_because_pending      = ($entry['status'] ?? '') === 'pending';
             return $keep_because_not_targeted || $keep_because_pending;

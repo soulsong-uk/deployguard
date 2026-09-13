@@ -1,10 +1,10 @@
 === DeployGuard ===
-Contributors: JaiNanda
+Contributors: Jainanda
 Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.50
+Stable tag: 1.8.66
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,7 +54,113 @@ Not by default. The standalone installer can fetch the matching WordPress core v
 = Is this a migration/cloning plugin? =
 Not primarily. Full Backup can move or clone an entire site — that capability is there — but it's built as a safety net and disaster-recovery tool, not the plugin's main workflow. The everyday, repeatable tool is Selective Deploy: it pushes only what changed and leaves the destination's own orders, accounts, and other dynamic data untouched, which is the opposite of what a full-site migration overwrites by default.
 
+= Which settings does DeployGuard NOT deploy or track as changed? =
+Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Roles, Theme Settings, Plugin Settings) and the "since your last deploy" change tracker both work from the standard WordPress options store. A few things fall outside that on purpose:
+
+* **Settings a plugin keeps in its own database tables.** Most plugins store settings the standard way, but some keep them in custom tables instead. Those settings are neither exported by a settings deploy nor flagged by change tracking. DeployGuard deliberately never reads or writes another plugin's private tables, since their contents are usually site-specific state (backup history, run logs, encryption keys) rather than portable configuration.
+* **Dynamic data.** Orders, user accounts, memberships, form entries, and similar live data are never part of a deploy or the change tracker.
+* **Caches, logs, secrets, and one-time markers.** Auto-regenerated CSS/asset caches, activity logs, site-specific keys, and install/upgrade markers from common plugins are filtered out so they don't show up as false "settings changed" activity.
+
+If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
+
 == Changelog ==
+
+= 1.8.66 =
+* Add: a "Clear Divi Static CSS Cache" button and note on the Import Wizard's completion screen, since Divi never notices content DeployGuard writes directly into the database and won't refresh its own generated-CSS cache on its own
+* Fix: the Packages page's bulk-delete notice now shows a plain count ("Deleted: 3 packages") instead of listing every deleted filename, which isn't actionable once the files are gone
+
+= 1.8.65 =
+* Fix: import compatibility checklist's ambiguous "Plugin version" row relabeled to "DeployGuard version" so it's clear which plugin the check refers to
+* Fix: Full Backup database-only imports failing when a table does not exist on the destination (e.g. a plugin not installed there) - now falls back to the schema captured in the export
+* Fix: the standalone installer loader could pair with the wrong package when more than one sits in the same restore folder, failing its "Package valid" check
+* Add: Import Wizard's progress bar now has the same tick-driven activity spinner as the standalone installer, showing clearly when an import has stalled
+* Fix: Database Only Full Backup packages no longer list plugins, files, or media in the Packages page's "View Contents" popup that were never actually included
+* Fix: Selective/Tracking Deploy packages now correctly show a plugin in "View Contents" even when its files were fetched from WordPress.org instead of bundled
+
+= 1.8.64 =
+* Fix: exporting media without generated image sizes now also drops leftover thumbnail files from sizes that are no longer used, shrinking the export further
+* Fix: the Cleanup tab's own progress numbers could disagree with the admin toolbar's after a page refresh — it now points to the admin toolbar for the live count instead of showing a second, possibly-stale number
+
+= 1.8.63 =
+* Fix: a PDF with its thumbnail already correctly generated could still be reported as missing and regenerated every single time, because WordPress doesn't record a PDF's file path the same way it does for images
+* Fix: the note about PDFs needing a thumbnail no longer names a specific cause, since it can be more than one thing depending on the server
+
+= 1.8.62 =
+* Fix: the Regenerate/Pause/Resume/Cancel buttons could all show at once on some sites, due to other plugin/theme CSS overriding how they're hidden
+* Change: the Regenerate Missing Image Sizes button is now greyed out rather than hidden while a pass is running or paused, so the other buttons don't shift position
+
+= 1.8.61 =
+* Add: "Regenerate Missing Image Sizes" now tells you when a PDF needs a thumbnail but the server's ImageMagick setup can't generate one, instead of silently skipping it
+* Fix: the "could not be regenerated" summary now appears on its own line instead of running together with the rest of the message
+* Fix: the Pause, Resume, and Cancel buttons on Cleanup now correctly reflect whether a regeneration pass is actually running or paused, including after reloading the page
+
+= 1.8.60 =
+* Fix: "Regenerate Missing Image Sizes" can now build missing PDF preview thumbnails too, not just image sizes, on servers whose PHP supports it
+* Change: image regeneration now works through the most recently added media first instead of oldest first
+* Fix: the "regenerating images" indicator in the admin toolbar no longer jumps to a different position when the page is refreshed
+* Add: Pause, Resume, and Cancel controls for "Regenerate Missing Image Sizes" on the Cleanup tab
+
+= 1.8.59 =
+* Fix: "Regenerate Missing Image Sizes" could run forever without ever fixing every image — attachments a batch ran out of time to reach are no longer silently skipped, the run now keeps going until it genuinely catches up
+* Fix: two regeneration passes running at once (e.g. the admin bar's auto-resume alongside the Settings tab) no longer double up and slow each other down
+* Fix: an attachment whose original file is missing is now reported as permanently unfixable instead of identically to a failure that might succeed on retry
+* Fix: an image imported with its responsive sizes never generated at all is now detected and regenerated, instead of being silently skipped forever
+* Fix: the Cleanup tab now detects a standalone installer file even after it's been renamed
+* Fix: the Export Wizard's "Download Installer" button now names the download after its paired export, matching the Packages page
+
+= 1.8.58 =
+* Add: standalone installer now has a dark mode toggle (follows the OS by default, remembered per browser)
+* Add: standalone installer shows an activity spinner during file extraction and database import that keeps spinning while the restore is progressing and pauses if it stalls
+* Add: standalone installer's install log has a "Show detailed log" checkbox — per-table and per-file progress lines are collapsed to a summary line unless ticked
+* Change: Doc: readme FAQ explaining which settings change tracking and settings deploy do not detect (plugins that store settings in their own database tables, dynamic data, caches/logs/secrets)
+
+= 1.8.57 =
+* Add: new Security tab (Settings, 6th tab) detects plugin folders/files hidden from WordPress's own Plugins screen (no valid plugin header) - a common way malware disguises itself - with hourly automated scanning, email alerts, a manual Scan Now button, and a quarantine/restore/permanent-delete workflow for anything flagged
+
+= 1.8.56 =
+* Add: "Select specific pages" is now available for every selectable post type, not just Pages, with rows loading lazily so large post types stay fast
+* Fix: Selective Deploy's "Select these" per-item narrowing was silently ignored on every real request (WordPress's automatic $_POST slashing broke the JSON payload) - every checked post type exported in full regardless of narrowing
+* Fix: unchecking "Also include related media" before clicking "Select these" no longer leaves "Files used by post types" stuck checked
+
+= 1.8.55 =
+* Add: Tracking/Selective Deploy now show which plugin's settings changed as an expandable per-plugin list under Plugin Settings, with unidentified options grouped as "Other"
+* Add: "Plugin Settings changed" now shows a count of the individual settings that changed
+
+= 1.8.54 =
+* Fix: a single new media upload could cause a Selective/Tracking Deploy export to include the whole media library instead of just the new or related file
+* Fix: Tracking Deploy's "media changed" count no longer cleared after a successful export that included the changed media
+* Fix: Selective Deploy could show a changed media file with no way to actually select and export it
+
+= 1.8.53 =
+* Change: moved the Misc settings tab after Cleanup
+* Change: bold the whole line (name, "Plugin:"/"Theme:" prefix, and version) for each item in the Daily Update Summary email
+* Change: "Delete Auto-backups After" now defaults to 30 days instead of never
+
+= 1.8.52 =
+* Add: option to replace WordPress's native per-update emails with the Daily Summary digest
+* Change: split On Uninstall's "Remove All Data" checkbox into separate Remove All Data (settings/database, on by default) and Remove Packages (off by default) options
+* Fix: dark-mode text contrast issues on several admin screens, including list content inside data tables that was previously illegible
+* Change: reworked the Import Wizard's Conflict Strategy explainer - moved it under the dropdown, rewrote its wording, and added a "Good to Know" summary
+* Fix: numerous accessibility and mobile-responsiveness improvements across the admin UI (screen reader labels, keyboard focus, touch-friendly layouts)
+
+= 1.8.51 =
+* Fix: "Since your last deploy" and the Tracking Deploy panel didn't detect changes to User Roles & Capabilities settings
+* Fix: thumbnail regeneration could report "done" while some detected-missing image sizes were actually left unregenerated, with no indication a re-run was needed
+* Fix: Packages "View Contents" always showed 0 attachments for a related-media selective package
+* Fix: exporting a large number of Settings could time out or exhaust memory in a single tick - now paginated like every other export step
+* Fix: added deterministic ordering to paginated export queries, preventing a row from being silently skipped or duplicated by activity on a live site during export
+* Fix: a very large site's exported post/attachment ID list could produce an oversized database query - post IDs are now streamed and queried in bounded batches
+* Fix: Packages "View Contents" could show a fatal error instead of a clean message for a malformed package manifest
+* Fix: a Customizer-set logo/header image with "Include Media Files" unticked incorrectly blocked the whole export instead of just showing an advisory
+* Fix: deleted packages could leave an orphaned .meta file behind; a maintenance pass now also cleans up any already-orphaned ones
+* Housekeeping: removed unconditional debug logging from the Safe Update script on the Plugins/Updates screens
+* Fix: two similarly-named plugin/theme folders could collide onto the same internal temp file during a multi-item Backup, corrupting one directory's file list
+* Security: selective export requests now validate requested settings and media mode against the real whitelist rather than trusting the request
+* Fix: a malformed export request could cause an uncaught error instead of a clean message
+* Fix: related-media Selective Deploy could miss non-image documents (Word, Excel, ZIP, CSV, etc.) linked only by URL in content
+* Fix: a still-pending Import History entry could theoretically be pushed out of the 50-entry history list by a long run of other restores
+* Fix: WordPress's own update-completed email and DeployGuard's replacement could both go silent for the same update in rare edge cases
+* Housekeeping: additional defensive hardening against corrupted or unexpected stored data in a few maintenance/history routines
 
 = 1.8.50 =
 * Fix: choosing "Replace" for an ambiguous term collision could silently delete an unrelated destination category/tag/menu term's taxonomy row (and its post associations), unrecoverable by rollback, due to a term_taxonomy unique-key collision the fix now resolves correctly

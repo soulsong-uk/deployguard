@@ -18,8 +18,8 @@ defined('ABSPATH') || exit; ?>
     <!-- Step 1: Upload -->
     <div id="deployguard-step-1" class="deployguard-step">
         <h2><?php esc_html_e('Step 1: Upload Package', 'deployguard'); ?></h2>
-        <p><?php esc_html_e('Upload a .deployguard.zip package created by DeployGuard.', 'deployguard'); ?></p>
-        <input type="file" id="deployguard-file-input" accept=".zip" />
+        <p id="deployguard-file-input-desc"><?php esc_html_e('Upload a .deployguard.zip package created by DeployGuard.', 'deployguard'); ?></p>
+        <input type="file" id="deployguard-file-input" accept=".zip" aria-labelledby="deployguard-file-input-desc" />
         <button id="deployguard-btn-upload" class="button button-primary" disabled>
             <?php esc_html_e('Upload &rarr;', 'deployguard'); ?>
         </button>
@@ -48,6 +48,49 @@ defined('ABSPATH') || exit; ?>
                     </td>
                 </tr>
                 <tr>
+                    <th><?php esc_html_e('What Conflict Strategy does', 'deployguard'); ?></th>
+                    <td>
+                        <!-- Conflict Strategy explainer — what each option actually does, what it
+                             does/doesn't cover, and the cross-site risk warning. Placed directly
+                             under the dropdown (its own table row, right after Conflict Strategy's
+                             own row) rather than below the whole table, so it reads as "here's what
+                             the option you just picked does" instead of a disconnected footnote.
+                             Only the description matching the currently-selected dropdown value is
+                             shown (see deployguard-strategy-desc-* below and the change listener in
+                             import-wizard.js that toggles them); default-visible one here matches
+                             the select's default (first option, overwrite_by_slug). -->
+                        <div style="margin:0 0 16px;max-width:720px">
+                            <div class="description deployguard-strategy-desc" data-strategy="overwrite_by_slug" style="margin:0 0 10px">
+                                <p style="margin:0 0 8px"><?php esc_html_e('This option will use an incoming page\'s existing web address (slug) to update matching pages with the same web address (slug). If it doesn\'t match, it creates a new one.', 'deployguard'); ?></p>
+                                <p style="margin:0 0 8px"><?php esc_html_e('This is the best choice because it keeps all your data—like custom fields, page builder layouts, and menu links—connected to the right content.', 'deployguard'); ?></p>
+                                <ul style="margin:0 0 0 1.5em;list-style:disc">
+                                    <li><?php esc_html_e('Note: If you change the URL (slug) of a page but want that page to still map to other data – like menus etc – then use the Overwrite by ID option (any URL (slug) related links to the page will be broken using Overwrite by ID).', 'deployguard'); ?></li>
+                                </ul>
+                            </div>
+                            <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_id" style="margin:0 0 10px;display:none">
+                                <strong><?php esc_html_e('If', 'deployguard'); ?></strong>
+                                <?php esc_html_e('no slug matching at all — whatever ID the incoming post had on the source site is written straight over the destination post with that same ID, whatever that happens to be. Related data is not fixed up afterward.', 'deployguard'); ?>
+                            </p>
+                            <p class="description deployguard-strategy-desc" data-strategy="skip_existing" style="margin:0 0 10px;display:none">
+                                <strong><?php esc_html_e('Skip existing:', 'deployguard'); ?></strong>
+                                <?php esc_html_e('any incoming post whose slug already exists on this site is left alone entirely — only genuinely new slugs are imported. Related data for skipped posts is not fixed up.', 'deployguard'); ?>
+                            </p>
+                            <p class="description deployguard-strategy-desc" data-strategy="create_new" style="margin:0 0 10px;display:none">
+                                <strong><?php esc_html_e('Create as new draft:', 'deployguard'); ?></strong>
+                                <?php esc_html_e('every incoming post is imported as a brand-new draft with a modified slug, even if a matching slug already exists — nothing existing is touched. Related data is not fixed up.', 'deployguard'); ?>
+                            </p>
+                            <div class="description" style="margin-bottom:10px">
+                                <p style="margin:0 0 4px"><strong><?php esc_html_e('Good to Know', 'deployguard'); ?></strong></p>
+                                <ul style="margin:0 0 0 1.5em;list-style:disc">
+                                    <li><?php esc_html_e('Menus, Categories, and Tags: Always match by their web address, no matter which option you pick.', 'deployguard'); ?></li>
+                                    <li><?php esc_html_e('Images and Media: Always overwrite based on their original folder location (year/month/filename).', 'deployguard'); ?></li>
+                                    <li><?php esc_html_e('Site Settings: Always overwrite existing settings with the same name.', 'deployguard'); ?></li>
+                                </ul>
+                            </div>
+                        </div>
+                    </td>
+                </tr>
+                <tr>
                     <th><?php esc_html_e('Author Mapping', 'deployguard'); ?></th>
                     <td>
                         <select id="deployguard-author-strategy">
@@ -59,45 +102,21 @@ defined('ABSPATH') || exit; ?>
                 </tr>
             </table>
 
-            <!-- Conflict Strategy explainer — what each option actually does, what it
-                 does/doesn't cover, and the cross-site risk warning. Only the description
-                 matching the currently-selected dropdown value is shown (see
-                 deployguard-strategy-desc-* below and the change listener in import-wizard.js
-                 that toggles them); default-visible one here matches the select's default
-                 (first option, overwrite_by_slug). -->
-            <div style="margin:10px 0 16px;max-width:720px">
-                <p class="description" style="margin-bottom:6px"><strong><?php esc_html_e('What Conflict Strategy does', 'deployguard'); ?></strong></p>
-                <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_slug" style="margin:0 0 10px">
-                    <strong><?php esc_html_e('Overwrite by slug (recommended):', 'deployguard'); ?></strong>
-                    <?php esc_html_e('an incoming page/post is matched to an existing one with the same slug and updated in place; a slug that doesn\'t exist yet is created new. This is the only fully-supported option — it\'s also what keeps related data (custom fields, Divi layout assignments, menu/category links) correctly pointing at the right content afterward. If you duplicated a page in dev and then edited the original\'s own slug, this correctly treats the duplicate as new and updates the original in place by its own ID, as long as both are included in this same package — deploying them in two separate imports loses that whole-package context.', 'deployguard'); ?>
+            <!-- Cross-site risk warning — kept in its original position, below the
+                 whole table (not moved up alongside the Conflict Strategy explainer
+                 above it), per explicit instruction: only the "What Conflict Strategy
+                 does" explainer was meant to move under the dropdown. -->
+            <div class="notice notice-warning inline" style="max-width:720px;margin-left:auto;margin-right:auto">
+                <p>
+                    <strong><?php esc_html_e('DeployGuard is primarily designed for deploying environments of the same site.', 'deployguard'); ?></strong>
+                    <?php esc_html_e('It assumes the package came from your own dev/staging copy of this site, where a matching slug reliably means "the same page."', 'deployguard'); ?>
                 </p>
-                <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_id" style="margin:0 0 10px;display:none">
-                    <strong><?php esc_html_e('Overwrite by ID:', 'deployguard'); ?></strong>
-                    <?php esc_html_e('no slug matching at all — whatever ID the incoming post had on the source site is written straight over the destination post with that same ID, whatever that happens to be. Related data is not fixed up afterward.', 'deployguard'); ?>
+                <p>
+                    <?php esc_html_e('If you\'re importing a package from a genuinely different, unrelated site, a matching slug is a coincidence, not the same content — "Overwrite by slug" can silently update the wrong live page, and "Overwrite by ID" can silently replace whatever unrelated content currently has that numeric ID.', 'deployguard'); ?>
                 </p>
-                <p class="description deployguard-strategy-desc" data-strategy="skip_existing" style="margin:0 0 10px;display:none">
-                    <strong><?php esc_html_e('Skip existing:', 'deployguard'); ?></strong>
-                    <?php esc_html_e('any incoming post whose slug already exists on this site is left alone entirely — only genuinely new slugs are imported. Related data for skipped posts is not fixed up.', 'deployguard'); ?>
+                <p>
+                    <?php esc_html_e('Review the conflicts listed above carefully before proceeding, and remember a selective import can be rolled back afterward if the wrong content gets overwritten.', 'deployguard'); ?>
                 </p>
-                <p class="description deployguard-strategy-desc" data-strategy="create_new" style="margin:0 0 10px;display:none">
-                    <strong><?php esc_html_e('Create as new draft:', 'deployguard'); ?></strong>
-                    <?php esc_html_e('every incoming post is imported as a brand-new draft with a modified slug, even if a matching slug already exists — nothing existing is touched. Related data is not fixed up.', 'deployguard'); ?>
-                </p>
-                <p class="description" style="margin-bottom:10px">
-                    <?php esc_html_e('Note: Menus, categories, and tags are always matched by slug, regardless of which option you choose above. Media files always overwrite by their upload path (year/month/filename), and Settings always overwrite by option name — neither is affected by this setting at all.', 'deployguard'); ?>
-                </p>
-                <div class="notice notice-warning inline">
-                    <p>
-                        <strong><?php esc_html_e('Built for deploying between environments of the same site.', 'deployguard'); ?></strong>
-                        <?php esc_html_e('This plugin assumes the package came from your own dev/staging copy of this site, where a matching slug reliably means "the same page."', 'deployguard'); ?>
-                    </p>
-                    <p>
-                        <?php esc_html_e('If you\'re importing a package from a genuinely different, unrelated site, a matching slug is a coincidence, not the same content — "Overwrite by slug" can silently update the wrong live page, and "Overwrite by ID" can silently replace whatever unrelated content currently has that numeric ID.', 'deployguard'); ?>
-                    </p>
-                    <p>
-                        <?php esc_html_e('Review the conflicts listed above carefully before proceeding, and remember a selective import can be rolled back afterward if the wrong content gets overwritten.', 'deployguard'); ?>
-                    </p>
-                </div>
             </div>
         </div>
 
@@ -251,7 +270,8 @@ defined('ABSPATH') || exit; ?>
         <h2><?php esc_html_e('Step 3: Importing', 'deployguard'); ?></h2>
         <div class="deployguard-progress-wrap">
             <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
-            <p id="deployguard-progress-label">0%</p>
+            <p id="deployguard-progress-label"><span class="deployguard-tick-spinner" id="deployguard-tick-spinner" hidden></span><span id="deployguard-progress-pct">0%</span></p>
+            <p id="deployguard-stall-note" class="deployguard-stall-note" hidden></p>
         </div>
         <!-- Live status for the automatic post-restore image-size regen
              (ImportManager sets 'regen_thumbs' on the final response when a
@@ -270,8 +290,10 @@ defined('ABSPATH') || exit; ?>
         </p>
         <div id="deployguard-import-log" class="deployguard-log"></div>
 
-        <!-- Selective preview diff shown before swap -->
-        <div id="deployguard-preview-wrap" class="deployguard-section" style="display:none">
+        <!-- Selective preview diff shown before swap — role="status" since
+             this appears once, when staging finishes and the user's
+             attention/decision is needed, not on every tick. -->
+        <div id="deployguard-preview-wrap" class="deployguard-section" role="status" aria-live="polite" style="display:none">
             <p class="deployguard-option-section"><?php esc_html_e('Preview Changes', 'deployguard'); ?></p>
             <!-- Files (plugin/theme/media) extract immediately during their own ticks,
                  before this preview step — unlike posts/menus, they're not staged pending
@@ -305,8 +327,9 @@ defined('ABSPATH') || exit; ?>
             </button>
         </div>
 
-        <!-- Full restore confirmation shown before swap -->
-        <div id="deployguard-full-preview-wrap" class="deployguard-section" style="display:none">
+        <!-- Full restore confirmation shown before swap — same one-time
+             role="status" reasoning as the selective preview above. -->
+        <div id="deployguard-full-preview-wrap" class="deployguard-section" role="status" aria-live="polite" style="display:none">
             <p class="deployguard-option-section"><?php esc_html_e('Ready to Apply Full Restore', 'deployguard'); ?></p>
             <p class="deployguard-notice deployguard-notice-error">
                 <strong><?php esc_html_e('All data has been staged. Confirming will replace ALL live database tables.', 'deployguard'); ?></strong>
@@ -333,8 +356,12 @@ defined('ABSPATH') || exit; ?>
             </button>
         </div>
 
-        <!-- Post-swap / post-restore success -->
-        <div id="deployguard-done-wrap" class="deployguard-section" style="display:none">
+        <!-- Post-swap / post-restore success. role="status"/aria-live="polite"
+             here (not on the percentage label or tick log above, which update
+             far too often to announce every change) — this panel appears
+             exactly ONCE when the import actually finishes, the one moment
+             worth an automatic screen-reader announcement. -->
+        <div id="deployguard-done-wrap" class="deployguard-section" role="status" aria-live="polite" style="display:none">
             <p id="deployguard-done-title" class="deployguard-option-section"><?php esc_html_e('Import Complete!', 'deployguard'); ?></p>
             <p id="deployguard-done-text"><?php esc_html_e('The database changes have been applied to live. Accept to finalize now, or Rollback to undo just those database changes — files already written to disk, if any, are not affected either way.', 'deployguard'); ?></p>
             <!-- What was actually imported (files and/or table data) — populated by
@@ -344,6 +371,20 @@ defined('ABSPATH') || exit; ?>
                  that isn't on the destination) — populated by renderPostImportWarnings()
                  in import-wizard.js. Empty/hidden when nothing looks broken. -->
             <div id="deployguard-done-warnings"></div>
+            <!-- Shown only when deployguard.divi_active (localized in
+                 AdminMenu.php from DiviCacheAjax::isDiviActive()) and this
+                 wasn't a file-only backup restore — see import-wizard.js's
+                 'done' branch. Divi caches generated CSS and only refreshes
+                 it via its own Builder/Theme Options UI, so content this
+                 import wrote directly into the database never triggers
+                 that refresh on its own. -->
+            <div id="deployguard-divi-cache-wrap" class="notice notice-info inline" style="display:none">
+                <p id="deployguard-divi-cache-note"><?php esc_html_e('This import may have included Divi content. Divi caches its generated CSS and only refreshes it when a change is made through its own Builder — imported pages or layouts may not show their real styling until that cache is cleared.', 'deployguard'); ?></p>
+                <p>
+                    <button type="button" id="deployguard-divi-cache-btn" class="button button-secondary"><?php esc_html_e('Clear Divi Static CSS Cache', 'deployguard'); ?></button>
+                    <span id="deployguard-divi-cache-status" role="status" aria-live="polite" style="margin-left:8px"></span>
+                </p>
+            </div>
             <p id="deployguard-done-decision-note" class="description">
                 <?php esc_html_e('If you leave this page without choosing, nothing is lost — this import will be automatically accepted after 24 hours. You can also come back and Accept or Rollback it any time before then from the Imports page.', 'deployguard'); ?>
             </p>
@@ -362,7 +403,7 @@ defined('ABSPATH') || exit; ?>
         </div>
     </div>
 
-    <div id="deployguard-error-banner" class="notice notice-error" style="display:none">
+    <div id="deployguard-error-banner" class="notice notice-error" role="alert" aria-live="assertive" tabindex="-1" style="display:none">
         <p id="deployguard-error-message"></p>
         <ul id="deployguard-error-suggestions" style="margin:0 0 12px 20px;display:none"></ul>
     </div>

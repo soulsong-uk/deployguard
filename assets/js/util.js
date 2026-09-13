@@ -81,6 +81,16 @@ window.DeployGuardUtil = (function () {
     // Shared error-banner markup/IDs across every wizard screen (deployguard-
     // error-message / -error-suggestions / -error-banner — confirmed identical
     // in both templates/export/wizard.php and templates/import/wizard.php).
+    //
+    // Previously this called scrollToPanelTop(), which scrolls the WINDOW to
+    // the top of the page — but the banner itself sits at the very bottom of
+    // the wizard markup, after every step. Scrolling to the top while the
+    // message appears at the bottom could leave it completely off-screen
+    // right when it needs attention. banner.focus() below both brings it
+    // into view (the browser auto-scrolls a newly-focused element into the
+    // viewport) and moves screen-reader focus directly onto the alert, which
+    // is more reliable than depending on role="alert" being announced purely
+    // from a display:none -> visible change.
     function showError(msg, suggestions) {
         var msgEl = document.getElementById('deployguard-error-message');
         if (msgEl) { msgEl.textContent = msg; }
@@ -99,8 +109,10 @@ window.DeployGuardUtil = (function () {
             }
         }
         var banner = document.getElementById('deployguard-error-banner');
-        if (banner) { banner.style.display = ''; }
-        scrollToPanelTop();
+        if (banner) {
+            banner.style.display = '';
+            banner.focus();
+        }
     }
 
     /**

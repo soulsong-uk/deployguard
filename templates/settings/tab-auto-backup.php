@@ -61,13 +61,13 @@ defined('ABSPATH') || exit;
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row"><?php esc_html_e('Delete Auto-backups After', 'deployguard'); ?></th>
+                    <th scope="row" id="deployguard-ab-retention-th"><?php esc_html_e('Delete Auto-backups After', 'deployguard'); ?></th>
                     <td>
-                        <input type="number" min="0" step="1" style="width:6em"
+                        <input type="number" min="0" step="1" style="width:6em" aria-labelledby="deployguard-ab-retention-th"
                                name="deployguard_ab_retention_days" value="<?php echo esc_attr($retention_days); ?>" />
                         <?php esc_html_e('days', 'deployguard'); ?>
                         <p class="description">
-                            <?php esc_html_e('0 = never delete automatically. The most recent auto-backup for each plugin, theme, or WordPress Core is always kept, no matter how old. Manual backups and exports are never affected by this setting.', 'deployguard'); ?>
+                            <?php esc_html_e('Defaults to 30 days. Set to 0 to never delete automatically. The most recent auto-backup for each plugin, theme, or WordPress Core is always kept, no matter how old. Manual backups and exports are never affected by this setting.', 'deployguard'); ?>
                         </p>
                     </td>
                 </tr>

@@ -17,14 +17,17 @@ defined('ABSPATH') || exit;
 </p>
 <p>
     <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></button>
-    <span id="deployguard-regen-thumbs-status" style="margin-left:8px"></span>
+    <button type="button" id="deployguard-regen-thumbs-pause-btn" class="button button-secondary" hidden><?php esc_html_e('Pause', 'deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-resume-btn" class="button button-secondary" hidden><?php esc_html_e('Resume', 'deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-cancel-btn" class="button" hidden><?php esc_html_e('Cancel', 'deployguard'); ?></button>
+    <span id="deployguard-regen-thumbs-status" role="status" aria-live="polite" style="margin-left:8px"></span>
 </p>
 <!-- A previous/concurrent pass being interrupted or superseded (see
      ThumbnailRegenAjax::ajax_tick()'s $note) is distinct from ongoing
      progress above it — kept as its own line, not appended to
      #deployguard-regen-thumbs-status, so a new pass's normal "Checking…"
      text doesn't immediately overwrite/hide it. -->
-<p id="deployguard-regen-thumbs-note" class="notice notice-warning inline" style="display:none;margin-left:0"></p>
+<p id="deployguard-regen-thumbs-note" class="notice notice-warning inline" role="alert" style="display:none;margin-left:0"></p>
 </div>
 
 <?php if (!empty($deployguard_leftover_items)) : ?>

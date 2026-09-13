@@ -57,19 +57,31 @@ class ExportJob
 
     // Selective deploy options
     public array  $post_types       = [];
-    // Pro only: specific page IDs to export instead of every page of that type.
-    // Empty = no filter, i.e. every page matching post_types (today's behavior,
-    // and always the case on Free/wporg — see ExportAjax::jobFromPost()).
+    // @deprecated Pages now travel through $narrow_post_ids['page'] like every
+    // other post type, via the generalized per-post-type item picker — the
+    // wizard no longer sends this. Kept, still parsed/merged (see
+    // ExportManager::resolveNarrowedPostIds()/DeployTracker::updateAfterExport()),
+    // purely so an ExportState job serialized by an older plugin version
+    // still narrows correctly across an upgrade.
     public array  $page_ids         = [];
-    // Pro only: specific IDs per post type (any type, not just Pages) to export
-    // instead of every row of that type — populated by the Export Wizard's
-    // "Select these" changed-tracking auto-fill (see DeployTracker), never by
-    // manual selection. Empty on Free/wporg and whenever auto-fill wasn't used.
-    // Merged with page_ids by ExportManager::resolveNarrowedPostIds().
+    // Pro only: specific IDs per post type (any type, including Pages) to
+    // export instead of every row of that type — populated by the
+    // per-post-type item picker's manual selection, and by the Export
+    // Wizard's "Select these" changed-tracking auto-fill (see DeployTracker).
+    // Empty on Free/wporg and whenever a type was left un-narrowed. Merged
+    // with the legacy $page_ids by ExportManager::resolveNarrowedPostIds().
     public array  $narrow_post_ids  = [];
     public bool   $include_menus    = false;
     public bool   $include_media    = false;
     public string $media_mode      = 'all'; // 'all' or 'related'
+    // Pro only: specific attachment IDs to export IN ADDITION to whatever the
+    // 'related' scan finds from the exported posts. Populated only by the
+    // Tracking Deploy panel / the changes-banner auto-fill (see DeployTracker's
+    // media_items) — never by manual selection. This is the ONLY way a newly
+    // uploaded attachment that no exported post references yet can travel,
+    // since buildRelatedMediaList() can only ever find attachments reachable
+    // FROM the posts being exported.
+    public array  $media_ids       = [];
     public bool   $include_plugins  = false;
     public bool   $include_themes   = false;
     public array  $plugin_slugs     = [];

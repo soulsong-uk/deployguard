@@ -74,14 +74,26 @@ window.DeployGuardStrings = {
         deleteLabelMultiple: function (count) {
             return count + ' packages';
         },
-        deletedNotice: function (list) {
-            return 'Deleted: ' + list;
+        // A plain count, not the deleted filenames themselves — a bulk
+        // delete's own confirm() dialog already warned this can't be undone,
+        // so by the time this notice shows, the list of names is no longer
+        // actionable information for the user, just noise (and could get
+        // very long for a large bulk delete).
+        deletedNotice: function (count) {
+            return 'Deleted: ' + count + ' package' + (count === 1 ? '' : 's');
         },
         deleteErrorsNotice: function (list) {
             return 'Some files could not be deleted: ' + list;
         },
         loadFailedError: function (err) {
             return 'Failed to load packages: ' + err;
+        },
+        // Accessible names for controls that otherwise have none — a bare
+        // checkbox has no visible text of its own, so a screen reader would
+        // announce only "checkbox, not checked" with no indication of WHICH
+        // package/group it applies to.
+        selectPackageLabel: function (name) {
+            return 'Select ' + name;
         },
         viewContentsButtonText: 'View Contents',
         loadingContents: 'Loading…',
@@ -155,6 +167,13 @@ window.DeployGuardStrings = {
         loadFailedError: function (err) {
             return 'Failed to load imports: ' + err;
         },
+        // Accessible name for each row's delete checkbox — see packages.js's
+        // selectPackageLabel() for the identical reasoning. Built from the
+        // type label + created date rather than imp.id (a raw YmdHis
+        // timestamp string, meaningless read aloud).
+        selectImportLabel: function (typeLabel, dateStr) {
+            return 'Select ' + typeLabel + ' import from ' + dateStr;
+        },
         acceptButtonText: 'Accept',
         rollbackButtonText: 'Rollback',
         columnCreated: 'Created',
@@ -195,6 +214,14 @@ window.DeployGuardStrings = {
         suggestionContactHost: 'If this keeps happening, your hosting provider may have a strict execution time limit on requests — ask them to raise it, or try again during lower server load.',
         suggestionRetry: 'A slow server or momentary network issue can sometimes succeed on a second attempt — it may be worth trying again.',
         beforeUnloadWarning: 'A restore is running or an import decision is pending. Leaving now may interrupt it or leave changes unresolved.',
+        importStalledNote: function (seconds) {
+            return 'No response from the server for ' + seconds + 's — the import may still be working on a large step, or it may have stopped.';
+        },
+        diviCacheClearing: 'Clearing…',
+        diviCacheCleared: 'Divi\'s static CSS cache has been cleared.',
+        diviCacheClearFailed: function (message) {
+            return 'Could not clear Divi\'s cache: ' + message;
+        },
         uploadHttpError: function (status) {
             return 'Server returned HTTP ' + status + '. The file may exceed your server\'s upload size limit (check PHP upload_max_filesize / post_max_size).';
         },
@@ -309,6 +336,7 @@ window.DeployGuardStrings = {
         restoreCompleteLabel: 'Restore complete!',
         regenThumbsStarted: 'This backup was made without generated image sizes — DeployGuard is regenerating them in the background now. You can leave this page; a notice in the admin toolbar will show while it\'s still running.',
         regenThumbsProgress: function (checked, regenerated) { return 'Regenerating missing image sizes… (' + checked + ' checked, ' + regenerated + ' regenerated so far)'; },
+        regenThumbsSkippedNote: function (skipped) { return skipped + ' attachment(s) needed more than one attempt to reach within a server time limit, but were caught before this run finished.'; },
         fullRestorePluginsLockedNotice: 'Disabling plugins immediately after a Full Restore is a DeployGuard Pro feature — this package was created by a free-tier site.',
         confirmAccept: 'Accept this import? This finalizes it and removes the rollback backup.',
         acceptedAlert: 'Import accepted. The rollback backup has been removed.',
@@ -448,9 +476,19 @@ window.DeployGuardStrings = {
             review: 'Review',
         },
         wpRootSectionLabel: 'WordPress root/',
-        selectSpecificPages: 'Select specific pages…',
-        hideSpecificPages: 'Hide page selection',
-        pagesWithNames: function (names) { return 'Pages (' + names + ')'; },
+        // Generalized from what used to be a Pages-only picker (Recent/All
+        // tabs, checkbox list) to every selectable post type — see
+        // export-wizard.js's item-picker module.
+        selectSpecificItems: 'Select specific items…',
+        hideItemSelection: 'Hide selection',
+        typeWithNames: function (label, names) { return label + ' (' + names + ')'; },
+        noItemsFound: 'No items found.',
+        thModified: 'Modified',
+        pickerStatus: function (selected, total) { return selected + ' of ' + total + ' selected'; },
+        pickerAllSelected: function (total) { return 'All ' + total + ' items will be exported.'; },
+        pickerLoadMore: 'Load more',
+        pickerLoadFailed: 'Could not load the item list.',
+        selectItemsOrUncheckError: function (types) { return 'Please select at least one item for: ' + types + ' — or uncheck those content types.'; },
 
         changesFirstRun: 'DeployGuard hasn’t tracked a deploy from this site yet. Once this export finishes, it’ll remember what was included so next time it can show you exactly what’s changed.',
         changesNothingChanged: 'Nothing appears to have changed since your last deploy.',
@@ -473,7 +511,16 @@ window.DeployGuardStrings = {
         // stays checked and disabled on Free/wporg.
         trackingIncludePluginFilesProNotice: 'Unchecking this to shrink your package by re-downloading confirmed plugins from WordPress.org during restore instead is a DeployGuard Pro feature — plugin files always stay included on Free.',
         showChangedListLabel: 'Show list',
+        // Expandable per-plugin breakdown of Plugin Settings' own changed
+        // options (Tracking/Selective Deploy) — 'Other' matches the same
+        // "can't identify it" bucket OptionsWhitelist's own plugin_settings
+        // catch-all already uses at the option-ownership level (see its class
+        // docblock); here it's just surfaced instead of collapsed away.
+        whichPluginSettingsChanged: 'Which plugin settings changed?',
+        otherPluginSettingsLabel: 'Other',
+        pluginSettingCount: function (n) { return n + ' setting' + (n === 1 ? '' : 's'); },
         includeRelatedMediaLabel: 'Also include related media',
+        includeNewMediaLabel: function (n) { return 'Also include the ' + n + ' newly added media file' + (n === 1 ? '' : 's'); },
         selectTheseChanges: 'Select these',
         undoTrackingUpdate: 'Undo last tracking update',
         undoTrackingConfirm: 'This restores the change tracker to what it was before your last export. Continue?',
@@ -482,6 +529,7 @@ window.DeployGuardStrings = {
         trackingUnavailable: 'Tracking Deploy requires DeployGuard Pro with Change Tracking enabled.',
         noTitle: '(no title)',
         trackingPagesHeading: function (n) { return n + ' page' + (n === 1 ? '' : 's') + ' changed:'; },
+        trackingMediaHeading: function (n) { return n + ' new media file' + (n === 1 ? '' : 's') + ':'; },
         trackingTypeChanged: function (count, label) { return count + ' ' + label + ' changed'; },
         trackingSettingsChanged: function (label) { return label + ' changed'; },
         resetBaselineButton: 'Reset Current Export Baseline',
@@ -535,7 +583,6 @@ window.DeployGuardStrings = {
         relatedMediaModeError: 'The "Files for selected posts only" mode requires at least one post type, Navigation Menus, or Settings group to be selected.',
         selectThemeOrUncheckError: 'Please select at least one theme, or uncheck Theme Files.',
         selectPluginOrUncheckError: 'Please select at least one plugin, or uncheck Plugin Files.',
-        selectPageOrUncheckError: 'Please select at least one page, or uncheck Pages.',
         selectThemeToBackup: 'Please select at least one theme to back up.',
 
         filesApprox: function (bytesFormatted) { return 'Files: ~<strong>' + bytesFormatted + '</strong>'; },

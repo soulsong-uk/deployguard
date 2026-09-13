@@ -36,13 +36,19 @@ class CompatibilityChecker
                          'detail' => 'Not recorded in this backup'];
         }
 
-        // Plugin version
+        // DeployGuard's own version (the plugin that made this backup vs. the
+        // one restoring it) — labelled explicitly with the plugin's name
+        // rather than a bare "Plugin version", since a user looking at this
+        // checklist has no way to tell from a generic label that this row
+        // is about DeployGuard itself and not one of the third-party
+        // plugins the backup may also contain (those are named individually
+        // in the plugin restore list below, via renderPluginRestoreList()).
         $src_plugin = $src['plugin_version'] ?? null;
         if ($src_plugin && $src_plugin !== DEPLOYGUARD_VERSION) {
-            $checks[] = ['label' => 'Plugin version', 'status' => 'warn',
+            $checks[] = ['label' => 'DeployGuard version', 'status' => 'warn',
                          'detail' => $src_plugin . ' → ' . DEPLOYGUARD_VERSION];
         } else {
-            $checks[] = ['label' => 'Plugin version', 'status' => 'ok',
+            $checks[] = ['label' => 'DeployGuard version', 'status' => 'ok',
                          'detail' => DEPLOYGUARD_VERSION];
         }
 

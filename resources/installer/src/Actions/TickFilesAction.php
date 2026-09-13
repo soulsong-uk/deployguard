@@ -115,7 +115,7 @@ class TickFilesAction
             }
             State::write($state);
             $pct = $num > 0 ? (int) round($idx / $num * 33) : 0;
-            return ['done' => false, 'progress' => $pct, 'message' => $warning . 'Downloading WordPress core…'];
+            return ['done' => false, 'progress' => $pct, 'message' => $warning . 'Downloading WordPress core…', 'kind' => 'detail'];
         }
 
         // ── Phase (optional): wipe destination wp-content before extracting ──
@@ -187,7 +187,7 @@ class TickFilesAction
             }
 
             State::write($state);
-            return ['done' => false, 'progress' => 33, 'message' => "Clearing existing wp-content… ({$idx}/{$num})"];
+            return ['done' => false, 'progress' => 33, 'message' => "Clearing existing wp-content… ({$idx}/{$num})", 'kind' => 'detail'];
         }
 
         if ($state['files_phase'] === 'plugins_download') {
@@ -258,7 +258,7 @@ class TickFilesAction
         }
 
         State::write($state);
-        return ['done' => false, 'progress' => $progress, 'message' => $msg];
+        return ['done' => false, 'progress' => $progress, 'message' => $msg, 'kind' => 'detail'];
     }
 
     // ── Phase D: download confirmed-fetchable plugins from WordPress.org ──
@@ -417,7 +417,7 @@ class TickFilesAction
                 $state['plugins_download_index'] = $index;
                 State::write($state);
                 $pct = $pct_base + (int) round($index / max($total, 1) * $pct_range);
-                return ['done' => false, 'progress' => min($pct, 99), 'message' => "Extracting \"{$name}\"… (" . ($index + 1) . "/{$total})"];
+                return ['done' => false, 'progress' => min($pct, 99), 'message' => "Extracting \"{$name}\"… (" . ($index + 1) . "/{$total})", 'kind' => 'detail'];
             }
         }
 
@@ -567,7 +567,7 @@ class TickFilesAction
         }
 
         State::write($state);
-        return ['done' => false, 'progress' => $progress, 'message' => 'Restoring files…'];
+        return ['done' => false, 'progress' => $progress, 'message' => 'Restoring files…', 'kind' => 'detail'];
     }
 
     /**

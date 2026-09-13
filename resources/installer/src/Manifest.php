@@ -146,9 +146,22 @@ class Manifest
         $expected = defined('DEPLOYGUARD_INSTALLER_PACKAGE_ID') ? (string) DEPLOYGUARD_INSTALLER_PACKAGE_ID : '';
         $actual   = (string) ($manifest['installer']['package_id'] ?? '');
         if ($expected === '' || $actual === '' || !hash_equals($expected, $actual)) {
+            // "Re-download the installer" used to be the only advice given
+            // here, but that's not actually the fix for the most common real
+            // cause (confirmed via a live investigation): more than one
+            // *.dg.zip sitting in this same directory, where dg-installer/'s
+            // extracted config.php ended up carrying a DIFFERENT package's
+            // identity than the one currently selected above. Re-downloading
+            // changes nothing in that case — every loader download is
+            // functionally identical once extracted here. The actual fix is
+            // to remove the other package(s) from this directory (or the
+            // dg-installer/ folder itself, so the next visit re-extracts
+            // cleanly) and keep only the one being restored.
             throw new \Exception(
-                'This installer copy is not paired with this package. Re-download the installer for this specific '
-                . 'package from DeployGuard\'s Packages screen (or the Export Wizard right after building it).'
+                'This installer copy is not paired with this package. If more than one *.dg.zip package is sitting in '
+                . 'this same folder, remove the others (or delete the dg-installer/ folder and reload this page) so '
+                . 'only the package you want to restore remains. If this is the only package here, re-download the '
+                . 'installer for it from DeployGuard\'s Packages screen (or the Export Wizard right after building it).'
             );
         }
     }

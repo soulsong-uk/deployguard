@@ -16,15 +16,21 @@ defined('ABSPATH') || exit;
  * so this only adds value for a site that's disabled or never receives that
  * native email. Plugins & Themes has no such native equivalent and defaults on.
  *
- * When notify_core/notify_plugins_themes IS enabled, this also suppresses
+ * When notify_core/notify_plugins_themes IS enabled AND this class's own
+ * replacement email has actually been sent this request, this also suppresses
  * WordPress's own native auto-update email for that same type
  * (auto_core_update_send_email / auto_plugin_update_send_email /
  * auto_theme_update_send_email — see maybeSuppressCoreEmail()/
- * maybeSuppressPluginsThemesEmail()) to avoid sending two emails for the same
- * event. Trade-off, surfaced as a warning on the settings page: our own email
- * doesn't distinguish success from failure per item (see below), while WP's
- * native core email specifically calls out failures — suppressing it loses
- * that detail.
+ * maybeSuppressPluginsThemesEmail(), and $sent_plugins_themes_email/
+ * $sent_core_email's own docblock) to avoid sending two emails for the same
+ * event. Suppression is NOT unconditional on the setting alone — several
+ * legitimate bail-out paths in maybeNotify() (an unrecognized hook_extra
+ * payload shape, isAutomaticUpdate() failing closed) mean our own email can
+ * genuinely not fire for a real update; native's email is the fallback in
+ * that case, never silenced alongside ours. Trade-off, surfaced as a warning
+ * on the settings page: our own email doesn't distinguish success from
+ * failure per item (see below), while WP's native core email specifically
+ * calls out failures — suppressing it loses that detail.
  *
  * Hooks upgrader_process_complete for the actual notification, since that's
  * the point at which we know what happened — but ALSO hooks the same
@@ -60,8 +66,11 @@ defined('ABSPATH') || exit;
  * suppress everything.
  *
  * The one error_log() call (an unrecognized upgrader_process_complete
- * payload shape) is WP_DEBUG-gated diagnostic logging, not left-in debug
- * chatter.
+ * payload shape) is deliberately NOT WP_DEBUG-gated, unlike this codebase's
+ * usual convention — it marks the one bail-out path in maybeNotify() that
+ * can leave BOTH this plugin's own email and WordPress's native one silent
+ * for the same real update (see $sent_plugins_themes_email's own docblock),
+ * so it needs to leave a trace even on a production site with WP_DEBUG off.
  */
 // phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class UpdateNotificationHooks
@@ -76,6 +85,27 @@ class UpdateNotificationHooks
 
     /** @var string[] backup package filenames created during this request */
     private array $backup_files = [];
+
+    /**
+     * Whether OUR OWN replacement notification was actually SENT (not just
+     * attempted — sendEmail() itself can still bail on an unresolvable
+     * recipient or a failed wp_mail()) for a plugin/theme or core update
+     * this request. maybeSuppressPluginsThemesEmail()/maybeSuppressCoreEmail()
+     * only suppress WordPress's native auto-update email once the
+     * corresponding flag here is true — maybeNotify() has several legitimate
+     * bail-out paths of its own (an unrecognized hook_extra payload shape,
+     * isAutomaticUpdate() failing closed if WP's undocumented internals
+     * change) that would otherwise leave BOTH emails silent for the same
+     * real update: WP's native one suppressed on the strength of a setting
+     * alone, ours never actually sent. WP's own auto_*_update_send_email
+     * filters reliably fire once per type, AFTER every item of that type has
+     * already run through upgrader_process_complete (WP_Automatic_Updater::run()
+     * processes all items first, then calls send_email() once at the very
+     * end) — so by the time these filters run, this request's own send
+     * attempts for that type are already fully resolved.
+     */
+    private bool $sent_plugins_themes_email = false;
+    private bool $sent_core_email           = false;
 
     public function register(): void
     {
@@ -116,7 +146,12 @@ class UpdateNotificationHooks
             return $send;
         }
         $settings = (array) get_option('deployguard_update_notify', []);
-        return ($settings['notify_core'] ?? false) ? false : $send;
+        if (!($settings['notify_core'] ?? false)) {
+            return $send;
+        }
+        // Only suppress once OUR OWN replacement is genuinely guaranteed to
+        // have been sent this request — see $sent_core_email's own docblock.
+        return $this->sent_core_email ? false : $send;
     }
 
     /**
@@ -129,7 +164,12 @@ class UpdateNotificationHooks
             return $send;
         }
         $settings = (array) get_option('deployguard_update_notify', []);
-        return ($settings['notify_plugins_themes'] ?? true) ? false : $send;
+        if (!($settings['notify_plugins_themes'] ?? true)) {
+            return $send;
+        }
+        // Only suppress once OUR OWN replacement is genuinely guaranteed to
+        // have been sent this request — see $sent_plugins_themes_email's own docblock.
+        return $this->sent_plugins_themes_email ? false : $send;
     }
 
     /**
@@ -197,12 +237,9 @@ class UpdateNotificationHooks
      */
     public function maybeNotify($upgrader, array $hook_extra): void
     {
-        if (($hook_extra['action'] ?? '') !== 'update') {
-            return;
-        }
-
-        // Snapshot-and-clear immediately, before any of the early returns below.
-        // WordPress's background auto-updater processes multiple plugins/themes
+        // Snapshot-and-clear immediately, before EVERY early return below —
+        // including the action!=='update' one right after. WordPress's
+        // background auto-updater processes multiple plugins/themes
         // sequentially within ONE PHP request — each item runs its own
         // upgrader_pre_install (which fires deployguard_backup_created ->
         // captureBackupFile()) followed by its own upgrader_process_complete.
@@ -210,10 +247,18 @@ class UpdateNotificationHooks
         // of them; without resetting it here, it keeps accumulating across
         // every item in the run, so the LAST item's email would list every
         // earlier item's backup too. Cleared unconditionally — even when this
-        // item's own notification ends up suppressed below — so a later item's
-        // email can never be contaminated by this one's leftover filenames.
+        // item's own notification ends up suppressed below, or this call is
+        // for a non-'update' action entirely (e.g. a Reinstall's 'install'
+        // action) — so a later, unrelated update's email in the same request
+        // can never be contaminated by this one's leftover filenames. Not
+        // reachable today (no code path runs both a non-'update' action and a
+        // real 'update' action in one request), but a latent trap otherwise.
         $backup_files        = $this->backup_files;
         $this->backup_files  = [];
+
+        if (($hook_extra['action'] ?? '') !== 'update') {
+            return;
+        }
 
         // Lines are resolved BEFORE any settings gate below — Daily Summary
         // (DailySummaryLog::append()) needs every completed update regardless
@@ -229,7 +274,14 @@ class UpdateNotificationHooks
         }
 
         if (empty($lines)) {
-            if (defined('WP_DEBUG') && WP_DEBUG && in_array($type, ['plugin', 'theme'], true)) {
+            // Deliberately NOT WP_DEBUG-gated, unlike this class's other
+            // diagnostic logging — this specific bail-out is exactly the
+            // scenario that can leave BOTH our own email AND WordPress's
+            // native one silent for a real update (see $sent_plugins_themes_email's
+            // own docblock): if this ever fires on a real WP release without
+            // WP_DEBUG enabled (the vast majority of production sites), it
+            // needs to leave a trace, or the break goes completely unnoticed.
+            if (in_array($type, ['plugin', 'theme'], true)) {
                 error_log('[DeployGuard] upgrader_process_complete: type=' . $type . ' but no items resolved from hook_extra — payload shape may have changed: ' . wp_json_encode($hook_extra));
             }
             return;
@@ -255,7 +307,13 @@ class UpdateNotificationHooks
             }
         }
 
-        $this->sendEmail($lines, $settings, $backup_files);
+        if ($this->sendEmail($lines, $settings, $backup_files)) {
+            if ($type === 'plugin' || $type === 'theme') {
+                $this->sent_plugins_themes_email = true;
+            } elseif ($type === 'core') {
+                $this->sent_core_email = true;
+            }
+        }
     }
 
     /**
@@ -366,12 +424,17 @@ class UpdateNotificationHooks
      *                               never read from $this->backup_files
      *                               directly, to avoid re-introducing the
      *                               cross-item accumulation bug this replaced.
+     * @return bool Whether the email was actually sent — false on an
+     *              unresolvable recipient or a failed wp_mail() call. The
+     *              caller (maybeNotify()) uses this to decide whether
+     *              suppressing WordPress's native auto-update email is
+     *              actually safe (see $sent_plugins_themes_email's own docblock).
      */
-    private function sendEmail(array $lines, array $settings, array $backup_files): void
+    private function sendEmail(array $lines, array $settings, array $backup_files): bool
     {
         $to = self::resolveNotifyEmail();
         if ($to === '') {
-            return;
+            return false;
         }
 
         $custom  = trim((string) ($settings['heading_text'] ?? ''));
@@ -393,8 +456,10 @@ class UpdateNotificationHooks
                  . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
 
         add_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
-        wp_mail($to, $subject, $body);
+        $sent = wp_mail($to, $subject, $body);
         remove_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
+
+        return $sent;
     }
 
     public function htmlMailContentType(): string

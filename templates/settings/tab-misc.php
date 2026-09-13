@@ -2,7 +2,8 @@
 /**
  * Settings screen — "Misc" tab content (Verbose Logging, On Uninstall,
  * Reset Settings). Required from templates/settings/index.php, which
- * computes $export_verbose and $uninstall_remove_all before the tab switch.
+ * computes $export_verbose, $uninstall_remove_database_data, and
+ * $uninstall_remove_packages before the tab switch.
  * "Regenerate Missing Image Sizes" used to live here — moved to the Cleanup
  * tab (templates/settings/tab-cleanup.php), alongside the same background-
  * regen status the admin bar and import wizard now surface.
@@ -56,11 +57,23 @@ defined('ABSPATH') || exit;
             <th scope="row"><?php esc_html_e('Remove All Data', 'deployguard'); ?></th>
             <td>
                 <label>
-                    <input type="checkbox" name="deployguard_uninstall_remove_all_data" value="1" <?php checked($uninstall_remove_all); ?> />
-                    <?php esc_html_e('Delete all DeployGuard packages and database tables when the plugin is deleted', 'deployguard'); ?>
+                    <input type="checkbox" name="deployguard_uninstall_remove_database_data" value="1" <?php checked($uninstall_remove_database_data); ?> />
+                    <?php esc_html_e('Delete all DeployGuard settings and database data when the plugin is deleted', 'deployguard'); ?>
                 </label>
                 <p class="description">
-                    <?php esc_html_e('When checked, deleting DeployGuard also permanently removes every package under wp-content/deployguard-packages, -imports, and -tmp — including real backup ZIP files you may still want — plus any leftover internal database tables. Unchecked (default), those are left in place so backups survive removing the plugin; nothing is deleted until you delete the files yourself.', 'deployguard'); ?>
+                    <?php esc_html_e('Checked (default), deleting DeployGuard also permanently removes every setting configured on this Settings screen (General, Auto-backup, Features, Export, Update Notifications, Automatic Updates, Daily Summary, this On Uninstall setting itself, etc.) along with any leftover internal staging tables — none of this is content, just configuration and bookkeeping. Uncheck this if you plan to reinstall later and want your settings to still be there. This does not affect your packages — see Remove Packages below for those.', 'deployguard'); ?>
+                </p>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row"><?php esc_html_e('Remove Packages', 'deployguard'); ?></th>
+            <td>
+                <label>
+                    <input type="checkbox" name="deployguard_uninstall_remove_packages" value="1" <?php checked($uninstall_remove_packages); ?> />
+                    <?php esc_html_e('Delete all DeployGuard packages when the plugin is deleted', 'deployguard'); ?>
+                </label>
+                <p class="description">
+                    <?php esc_html_e('Unchecked (default), deleting DeployGuard leaves every package under wp-content/deployguard-packages, -imports, and -tmp in place — these are real backup ZIP files you may still want, so nothing here is deleted until you delete the files yourself. Check this only if you genuinely want those removed too.', 'deployguard'); ?>
                 </p>
             </td>
         </tr>

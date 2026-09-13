@@ -2717,7 +2717,19 @@ class ImportManager
         // upsert(), neither of which has run yet at this point in the flow.
         (new ImportCleanupHooks())->sweepIfNoPendingRollback();
 
-        Fs::delete($this->tmpDir($job_id), true);
+        // Same realpath() confinement ExportManager::cleanupJob() applies —
+        // this is a RECURSIVE delete of a path built directly from a POSTed
+        // job_id, and sanitize_text_field() (ImportAjax::ajax_cancel()) does
+        // not strip '../'. ImportAjax also validates job_id's shape before
+        // ever calling in here (ImportState::isValidId()), but this method has
+        // no is_dir() pre-check of its own at all, so the confinement is
+        // load-bearing here, not just defence in depth.
+        $tmp_dir = $this->tmpDir($job_id);
+        $anchor  = realpath(WP_CONTENT_DIR . '/deployguard-tmp');
+        $real    = realpath($tmp_dir);
+        if ($real && $anchor && strncmp($real, $anchor . DIRECTORY_SEPARATOR, strlen($anchor) + 1) === 0) {
+            Fs::delete($tmp_dir, true);
+        }
 
         // Same one-off-upload check tickDone()'s success path already does — never
         // delete a package restored directly from the Packages page (the admin's

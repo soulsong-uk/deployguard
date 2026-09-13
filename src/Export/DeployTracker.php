@@ -4,6 +4,7 @@ namespace DeployGuard\Export;
 
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Options\OptionsWhitelist;
+use DeployGuard\Options\PluginOptionScanner;
 
 defined('ABSPATH') || exit;
 
@@ -40,7 +41,7 @@ class DeployTracker
     // options-hash loops below, but it still needs to be here so resetAll()'s
     // synthetic job includes it in option_groups, which is what makes
     // updateAfterExport() actually baseline ACF's hidden post types.
-    private const SETTINGS_GROUPS = ['theme_settings', 'plugin_settings', 'wordpress_settings', 'widgets_menus', 'divi', 'acf_config'];
+    private const SETTINGS_GROUPS = ['theme_settings', 'plugin_settings', 'wordpress_settings', 'widgets_menus', 'user_roles', 'divi', 'acf_config'];
 
     // Same skip list wizard.php uses to decide which post types get a
     // checkbox at all — must stay in sync with templates/export/wizard.php's
@@ -153,7 +154,7 @@ class DeployTracker
      * @return array{
      *     has_tracker: bool, has_previous: bool,
      *     content: array<int, array{type:string,label:string,count:int,items:array<int,array{id:int,title:string}>}>,
-     *     media_count: int, menu_changed: bool,
+     *     media_count: int, media_items: array<int,array{id:int,title:string}>, menu_changed: bool,
      *     settings: array<string, string[]>
      * }
      */
@@ -215,15 +216,36 @@ class DeployTracker
         // post_date_gmt (creation time), not post_modified_gmt — this reports
         // genuinely NEW uploads since the last deploy, not "any attachment
         // touched" (editing an existing attachment's alt text/metadata alone
-        // no longer counts).
-        $media_since = (int) ($current['media']['timestamp'] ?? 0);
-        $media_count = (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM %i
+        // no longer counts). $deployed_media is media's own per-ID map,
+        // mirroring $deployed_ids above for content — a related-mode export
+        // (every real export path, see updateAfterExport()'s own docblock)
+        // only ever ships SOME attachments, so the type-wide 'timestamp'
+        // alone can't tell "already deployed" from "still new" per row.
+        $media_since    = (int) ($current['media']['timestamp'] ?? 0);
+        $deployed_media = $current['media']['ids'] ?? [];
+        $media_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID, post_title FROM %i
              WHERE post_type = 'attachment' AND post_status != 'trash'
              AND post_date_gmt > %s",
             $wpdb->posts,
             gmdate('Y-m-d H:i:s', $media_since)
-        ));
+        ), ARRAY_A);
+        if (!empty($media_rows) && !empty($deployed_media)) {
+            // Unlike queryChangedPostsForType()'s per-ID override, no
+            // timestamp comparison is needed here: this is keyed on
+            // post_date_gmt (CREATION time), which never moves once an
+            // attachment exists — so "already deployed" is a plain
+            // set-membership test, not a "modified after" one.
+            $media_rows = array_values(array_filter(
+                $media_rows,
+                static fn(array $r): bool => !isset($deployed_media[(int) $r['ID']])
+            ));
+        }
+        $media_count = count($media_rows);
+        $media_items = array_map(
+            static fn(array $r): array => ['id' => (int) $r['ID'], 'title' => $r['post_title']],
+            array_slice($media_rows, 0, self::MAX_ITEMS_PER_TYPE)
+        );
 
         $menu_since   = (int) ($current['menu']['timestamp'] ?? 0);
         $menu_changed = (bool) $wpdb->get_var($wpdb->prepare(
@@ -254,6 +276,13 @@ class DeployTracker
                 $settings_changed[$slug] = $changed_names;
             }
         }
+
+        // Which PLUGIN each changed 'plugin_settings' option belongs to (Tracking/
+        // Selective Deploy's expandable per-plugin changed-settings list) — purely
+        // additive display+selection data alongside $settings_changed['plugin_settings']
+        // itself, which keeps its existing flat option-name-array shape so nothing
+        // that already reads it (option_groups/options_keys narrowing) needs to change.
+        $plugin_settings_owners = $this->pluginSettingsOwnerBreakdown($settings_changed['plugin_settings'] ?? []);
 
         $plugins_changed = $this->diffVersionMap($this->currentPluginVersions(), $current['plugins'] ?? []);
         $themes_changed  = $this->diffVersionMap($this->currentThemeVersions(), $current['themes'] ?? []);
@@ -292,13 +321,72 @@ class DeployTracker
             'has_previous' => $this->hasPrevious(),
             'content'      => $content,
             'media_count'  => $media_count,
+            'media_items'  => $media_items,
             'menu_changed' => $menu_changed,
             'settings'     => $settings_changed,
+            'plugin_settings_owners' => $plugin_settings_owners,
             'plugins'      => $plugins_changed,
             'plugin_names' => array_intersect_key($plugin_names, array_flip($plugins_changed)),
             'themes'       => $themes_changed,
             'theme_names'  => array_intersect_key($theme_names, array_flip($themes_changed)),
         ];
+    }
+
+    /**
+     * Groups plugin_settings' changed option names by the plugin that owns
+     * them, for the Tracking/Selective Deploy "which plugin settings changed"
+     * expandable list — see PluginOptionScanner's own class docblock for why
+     * this is source-scan attribution, not name/prefix guessing. Anything the
+     * scan can't confidently attribute to a specific plugin falls into a
+     * single 'other' bucket, mirroring the same "can't identify it, put it in
+     * Other" fallback OptionsWhitelist's 'plugin_settings' catch-all already
+     * applies at the option-ownership level (see its class docblock) — this
+     * just surfaces that same distinction in the UI instead of collapsing it.
+     *
+     * @param string[] $changed_names
+     * @return array<int, array{key:string, label:string, option_names:string[]}>
+     */
+    private function pluginSettingsOwnerBreakdown(array $changed_names): array
+    {
+        if (empty($changed_names)) {
+            return [];
+        }
+
+        $owner_map = PluginOptionScanner::discoverCached();
+        $buckets   = [];
+
+        foreach ($changed_names as $name) {
+            $owner = PluginOptionScanner::findOwner($name, $owner_map);
+            if ($owner !== null && $owner['type'] === 'plugin') {
+                $key   = $owner['key'];
+                $label = $owner['label'];
+            } else {
+                // Includes the (currently theoretical — see OptionsWhitelist::
+                // filter()'s $want_plugin branch, which never credits a
+                // 'plugin_settings'-group name to a theme owner) case of a
+                // theme-type owner, so this stays correct even if that ever changes.
+                $key   = 'other';
+                $label = 'Other';
+            }
+            if (!isset($buckets[$key])) {
+                $buckets[$key] = ['key' => $key, 'label' => $label, 'option_names' => []];
+            }
+            $buckets[$key]['option_names'][] = $name;
+        }
+
+        // 'other' always sorts last regardless of its label; everything else
+        // sorts alphabetically by display name so the list reads predictably.
+        uasort($buckets, static function (array $a, array $b): int {
+            if ($a['key'] === 'other') {
+                return 1;
+            }
+            if ($b['key'] === 'other') {
+                return -1;
+            }
+            return strcasecmp($a['label'], $b['label']);
+        });
+
+        return array_values($buckets);
     }
 
     /** @return array<string,string> plugin directory slug (see PluginDirs) => Version */
@@ -442,7 +530,92 @@ class DeployTracker
      * only for the categories this specific job actually included; anything
      * else keeps its prior value untouched.
      */
-    public function updateAfterExport(ExportJob $job): void
+    /**
+     * Shared by both post-type baselining loops in updateAfterExport() (the
+     * main $job->post_types loop and the auto-bundled-hidden-types loop
+     * right after it) so they can never drift apart on how narrowing is
+     * applied. A narrowed job — every Tracking Deploy, every "Select these"
+     * auto-fill (see gatherTrackingJob()/applyChangesSelection() in
+     * export-wizard.js) — must only ever advance the exported IDs for a
+     * type, never the whole type, or un-exported rows would silently stop
+     * showing as changed on the next check.
+     *
+     * @param array $current      Mutated in place — $current['content'][$type].
+     * @param array $narrowed_ids [type => [id, ...]], from $job->narrow_post_ids (+ page_ids).
+     */
+    private function baselinePostType(array &$current, string $type, array $narrowed_ids, int $now): void
+    {
+        if (!empty($narrowed_ids[$type])) {
+            // Only the exported IDs move forward; the type's own timestamp
+            // (if any) stays put, so any row NOT in this map keeps showing
+            // as changed via queryChangedPostsForType()'s per-ID override check.
+            $current['content'][$type]['ids'] = array_replace(
+                $current['content'][$type]['ids'] ?? [],
+                array_fill_keys(array_map('intval', $narrowed_ids[$type]), $now)
+            );
+            return;
+        }
+        // Un-narrowed for this type: the whole type advances, and any stale
+        // per-ID overrides from an earlier narrowed export are now redundant.
+        $current['content'][$type] = ['timestamp' => $now];
+    }
+
+    /**
+     * Media's own per-ID baselining, called once from updateAfterExport().
+     * Extracted as its own method (mirroring baselinePostType() above) so it
+     * can be tested directly without needing to drive the rest of
+     * updateAfterExport()'s much larger dependency surface (SqlExporter,
+     * OptionsWhitelist, wp_get_themes(), PluginDirs, etc.).
+     *
+     * 'related' mode only exports attachments referenced by the exported
+     * posts (plus any explicitly picked via $job->media_ids) — every real
+     * export path hardcodes this (see gatherTrackingJob()/gatherJob() in
+     * export-wizard.js) — so it must advance ONLY those specific IDs, the
+     * same per-ID approach baselinePostType() uses for content: the
+     * library-wide timestamp stays put, so any attachment NOT actually
+     * shipped keeps correctly showing as changed. A whole-library export
+     * (media_mode 'all' — resetAll()'s synthetic job, or the dedicated Media
+     * Files export type) REPLACES the entry outright, discarding
+     * now-redundant per-ID overrides.
+     *
+     * @param array $current Mutated in place — $current['media'].
+     * @param int[] $exported_attachment_ids Attachment IDs actually included
+     *        in the completed export's package (ExportManager::tickDone()
+     *        passes $data['att_ids']) — only read when $job->media_mode is
+     *        'related'. Omitted/empty for any caller that doesn't know
+     *        this (resetAll()'s synthetic job, ajax_reset_deploy_baseline()'s
+     *        whole-baseline reset) — harmless, since those never set
+     *        media_mode to 'related' in the first place.
+     */
+    private function baselineMedia(array &$current, ExportJob $job, array $exported_attachment_ids, int $now): void
+    {
+        if (!$job->include_media) {
+            return;
+        }
+        if ($job->media_mode !== 'related') {
+            $current['media'] = ['timestamp' => $now];
+            return;
+        }
+        if (empty($exported_attachment_ids)) {
+            return;
+        }
+        $current['media']['timestamp'] = (int) ($current['media']['timestamp'] ?? 0);
+        $current['media']['ids'] = array_replace(
+            $current['media']['ids'] ?? [],
+            array_fill_keys(array_map('intval', $exported_attachment_ids), $now)
+        );
+    }
+
+    /**
+     * @param int[] $exported_attachment_ids Attachment IDs actually included
+     *        in the completed export's package (ExportManager::tickDone()
+     *        passes $data['att_ids']) — forwarded to baselineMedia(), see its
+     *        own docblock. Omitted/empty for any caller that doesn't know
+     *        this (resetAll()'s synthetic job, ajax_reset_deploy_baseline()'s
+     *        whole-baseline reset) — harmless, since those never set
+     *        media_mode to 'related' in the first place.
+     */
+    public function updateAfterExport(ExportJob $job, array $exported_attachment_ids = []): void
     {
         $stored   = $this->getStored();
         $current  = $stored['current'] ?? [];
@@ -451,11 +624,13 @@ class DeployTracker
         $now = time();
 
         // Mirrors the options narrowing below (and the per-slug plugin/theme
-        // narrowing further down): a job narrowed to specific IDs — which is
-        // EVERY Tracking Deploy and every "Select these" auto-fill (see
-        // gatherTrackingJob()/applyChangesSelection() in export-wizard.js) —
-        // must not mark the whole post type deployed, or the rows left
-        // behind would silently stop showing as changed on the next check.
+        // narrowing further down): a job narrowed to specific IDs — every
+        // Tracking Deploy, every "Select these" auto-fill, and now every
+        // manual per-post-type item picker selection too (see
+        // gatherTrackingJob()/applyChangesSelection()/gatherJob() in
+        // export-wizard.js) — must not mark the whole post type deployed,
+        // or the rows left behind would silently stop showing as changed on
+        // the next check.
         // Confirmed: deploying 2 of 5 changed pages previously baselined all
         // 5, making the other 3 vanish from both the Tracking panel and the
         // Selective changes banner.
@@ -465,20 +640,7 @@ class DeployTracker
         }
 
         foreach ($job->post_types as $type) {
-            if (!empty($narrowed_ids[$type])) {
-                // Only the exported IDs move forward; the type's own
-                // timestamp (if any) stays put, so any row NOT in this map
-                // keeps showing as changed via queryChangedPostsForType()'s
-                // per-ID override check.
-                $current['content'][$type]['ids'] = array_replace(
-                    $current['content'][$type]['ids'] ?? [],
-                    array_fill_keys(array_map('intval', $narrowed_ids[$type]), $now)
-                );
-                continue;
-            }
-            // Un-narrowed job: the whole type advances, and any stale per-ID
-            // overrides from an earlier narrowed export are now redundant.
-            $current['content'][$type] = ['timestamp' => $now];
+            $this->baselinePostType($current, $type, $narrowed_ids, $now);
         }
 
         // Hidden post types (Divi's et_ templates, wp_global_styles, ACF/SCF's
@@ -487,26 +649,26 @@ class DeployTracker
         // whenever that group was actually part of this export, or they'd
         // stay perpetually flagged as changed even after a real export
         // genuinely included them. See autoBundledPostTypes().
+        //
+        // Uses the SAME baselinePostType() helper as the loop above, not a
+        // separate unconditional write — a bundled type (e.g. et_pb_layout)
+        // can appear in BOTH loops for the same job (explicitly selected in a
+        // narrowed Tracking Deploy AND auto-bundled via its triggering option
+        // group), and this loop previously always overwrote the whole type's
+        // timestamp regardless, discarding the main loop's ['ids'] map for
+        // that exact type. Confirmed: a Tracking Deploy narrowed to some-but-
+        // not-all changed Divi Library items, with the Divi settings group
+        // also ticked, silently marked every un-exported item as deployed.
         foreach ($this->autoBundledPostTypes() as $group_slug => $types) {
             if (!in_array($group_slug, $job->option_groups, true)) {
                 continue;
             }
             foreach ($types as $type) {
-                $current['content'][$type] = ['timestamp' => $now];
+                $this->baselinePostType($current, $type, $narrowed_ids, $now);
             }
         }
 
-        // 'related' mode only exports attachments referenced by the exported
-        // posts (every Tracking Deploy hardcodes this — see gatherTrackingJob()
-        // in export-wizard.js), so it must not advance the WHOLE library's
-        // baseline — unrelated new uploads it skipped are still genuinely
-        // undeployed. Conservative on purpose: this can only over-report (an
-        // already-deployed related attachment keeps counting toward
-        // media_count) rather than under-report, since media has no per-ID
-        // baseline the way content/options/plugins/themes do.
-        if ($job->include_media && $job->media_mode !== 'related') {
-            $current['media'] = ['timestamp' => $now];
-        }
+        $this->baselineMedia($current, $job, $exported_attachment_ids, $now);
 
         if ($job->include_menus) {
             $current['menu'] = ['timestamp' => $now];

@@ -46,6 +46,22 @@ class SqlExporter
 {
     const CHUNK_SIZE = 2000;
 
+    // exportOptions()'s own, much smaller per-tick page size — wp_options rows
+    // can individually be up to MAX_OPTION_VALUE_BYTES (64 KB) each, far larger
+    // than a typical postmeta/termmeta row, so CHUNK_SIZE's 2000 would risk a
+    // multi-megabyte single tick on a site with many large autoloaded options.
+    const OPTIONS_CHUNK_SIZE = 100;
+
+    // Caps how many IDs go into a single WHERE ... IN (...) clause anywhere
+    // exported post IDs fan out into a dependent query (postmeta,
+    // term_relationships, the content-term discovery query, related-media
+    // lookups). A large site's exported post count is unbounded, and a
+    // single query listing every one of them as a placeholder risks
+    // exceeding either $wpdb->prepare()'s own practical limits or MySQL's
+    // max_allowed_packet — see this constant's callers in ExportManager.php
+    // for the batching loops built around it.
+    const ID_BATCH_SIZE = 500;
+
     // exportTableChunk()'s default per-tick wall-clock budget. Named so
     // ExportManager can pass it through ServerLimits::tickBudget() rather
     // than repeating the literal 5.0 at the call site.
@@ -391,29 +407,35 @@ class SqlExporter
     }
 
     /**
-     * Export whitelisted wp_options rows.
+     * Export whitelisted wp_options rows, one OPTIONS_CHUNK_SIZE-row page per
+     * call — mirrors exportMetaByIds()'s offset/total/done shape (a plain
+     * COUNT(*) against the same WHERE clause determines the real total, since
+     * not every requested $option_names entry is guaranteed to exist as an
+     * actual row). The Customizer Additional CSS synthetic row is appended
+     * only once, on the final page, so a multi-tick export doesn't write it
+     * once per page.
      *
      * @param string[] $option_names
+     * @param int      $offset
      * @param string[] $groups  Option group slugs the user selected (e.g. from
      *                          $job->option_groups) — used only to decide whether
      *                          the Customizer Additional CSS should travel with
      *                          this export; does not affect which option rows match.
      */
-    public function exportOptions(array $option_names, string $tmp_path, array $groups = []): array
+    public function exportOptions(array $option_names, int $offset, string $tmp_path, array $groups = []): array
     {
         global $wpdb;
+
+        if (empty($option_names)) {
+            return ['row_count' => 0, 'done' => true, 'options_keys' => []];
+        }
 
         $handle = $this->openHandle($tmp_path);
         if (!$handle) {
             return ['error' => 'Cannot open temp file: ' . $tmp_path];
         }
 
-        if (empty($option_names)) {
-            fclose($handle);
-            return ['row_count' => 0, 'done' => true];
-        }
-
-        $sql   = $this->qb->optionsQuery($option_names, 0, count($option_names) + 1);
+        $sql   = $this->qb->optionsQuery($option_names, $offset, self::OPTIONS_CHUNK_SIZE);
         $rows  = $wpdb->get_results($sql, ARRAY_A);
         $count = 0;
         $exported_names  = [];
@@ -454,6 +476,13 @@ class SqlExporter
             $count++;
         }
 
+        $placeholders = implode(',', array_fill(0, count($option_names), '%s'));
+        $total = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM `{$wpdb->prefix}options` WHERE `option_name` IN ($placeholders)",
+            ...$option_names
+        ));
+        $done = ($offset + self::OPTIONS_CHUNK_SIZE) >= $total;
+
         // When theme_mods are exported, also capture the Customizer Additional CSS.
         // That CSS lives in wp_posts (post_type=custom_css), not in wp_options, so it
         // won't appear in the rows above. Export it as a synthetic deployguard_customizer_css
@@ -463,16 +492,21 @@ class SqlExporter
         // writes through this same Additional-CSS post, not an et_-prefixed option —
         // the Divi group should be a complete, self-contained export of Divi's
         // settings without also requiring Theme Settings to be ticked.
-        $has_theme_mods = (bool) array_filter($option_names, function (string $n): bool {
-            return strncmp($n, 'theme_mods_', 11) === 0;
-        });
-        if ($has_theme_mods || in_array('divi', $groups, true)) {
-            $post_id = (int) get_theme_mod('custom_css_post_id', 0);
-            if ($post_id) {
-                $post = get_post($post_id);
-                if ($post && $post->post_type === 'custom_css' && $post->post_content !== '') {
-                    $vals = ['NULL', '"deployguard_customizer_css"', $this->helper->escapeValue($post->post_content), '"off"'];
-                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}options` VALUES(" . implode(', ', $vals) . ");\n");
+        // Only appended on the FINAL page — this row is unrelated to any
+        // particular offset window, so writing it once per page (rather than
+        // once per whole export) would duplicate it across every tick.
+        if ($done) {
+            $has_theme_mods = (bool) array_filter($option_names, function (string $n): bool {
+                return strncmp($n, 'theme_mods_', 11) === 0;
+            });
+            if ($has_theme_mods || in_array('divi', $groups, true)) {
+                $post_id = (int) get_theme_mod('custom_css_post_id', 0);
+                if ($post_id) {
+                    $post = get_post($post_id);
+                    if ($post && $post->post_type === 'custom_css' && $post->post_content !== '') {
+                        $vals = ['NULL', '"deployguard_customizer_css"', $this->helper->escapeValue($post->post_content), '"off"'];
+                        fwrite($handle, "INSERT INTO `{$wpdb->prefix}options` VALUES(" . implode(', ', $vals) . ");\n");
+                    }
                 }
             }
         }
@@ -481,7 +515,7 @@ class SqlExporter
 
         $result = [
             'row_count'    => $count,
-            'done'         => true,
+            'done'         => $done,
             'options_keys' => $exported_names,
         ];
         if ($skipped_large > 0) {
@@ -616,10 +650,21 @@ class SqlExporter
         $total_written = 0;
         $done          = false;
         $start         = microtime(true);
+        // Empty string when $table genuinely has no primary key (rare) —
+        // exportTableChunk() then falls back to today's unordered behavior
+        // rather than emitting an invalid ORDER BY with no columns. See
+        // TableHelper::getPrimaryKeyColumns()'s own docblock for why a
+        // deterministic order matters here: this SELECT is one of several
+        // separate, offset-paginated queries against the same table, and
+        // MySQL guarantees no row order at all without one — a row
+        // inserted/deleted between two ticks (this can be a live site,
+        // minutes can pass between AJAX ticks) could otherwise shift the
+        // window and silently skip or duplicate a row at the boundary.
+        $order_by = $this->helper->orderByPrimaryKey($table);
 
         do {
             $rows = $wpdb->get_results(
-                "SELECT * FROM {$this->helper->backquote($table)} LIMIT {$offset}, " . self::CHUNK_SIZE,
+                "SELECT * FROM {$this->helper->backquote($table)}{$order_by} LIMIT {$offset}, " . self::CHUNK_SIZE,
                 ARRAY_A
             );
 

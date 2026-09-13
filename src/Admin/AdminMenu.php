@@ -151,10 +151,31 @@ class AdminMenu
                 DEPLOYGUARD_VERSION,
                 true
             );
+            // The Pause/Resume/Cancel buttons must reflect whatever the
+            // regen actually IS doing right now, not just what happened
+            // earlier in this same page view — settings.js's own running/
+            // paused vars reset to false on every fresh load, so without
+            // this a reload mid-run (or mid-pause) silently snapped the
+            // Cleanup tab's buttons back to "nothing running" even while a
+            // real run was still active (or sitting paused) server-side.
+            // Read once here, at render time, the same persisted option
+            // ajax_tick()/ajax_pause()/ajax_cancel() already own.
+            $regen_status = (array) get_option(\DeployGuard\Admin\Ajax\ThumbnailRegenAjax::STATUS_OPTION, []);
             wp_localize_script('deployguard-settings', 'deployguard', [
                 'ajax_url'  => admin_url('admin-ajax.php'),
                 'admin_url' => admin_url(),
                 'nonce'     => wp_create_nonce('deployguard_ajax'),
+                'regen_status' => [
+                    'running'          => !empty($regen_status['running']),
+                    'paused'           => !empty($regen_status['paused']),
+                    'last_id'          => (int) ($regen_status['last_id'] ?? 0),
+                    'checked'          => (int) ($regen_status['checked'] ?? 0),
+                    'regenerated'      => (int) ($regen_status['regenerated'] ?? 0),
+                    'errors'           => (int) ($regen_status['errors'] ?? 0),
+                    'skipped'          => (int) ($regen_status['skipped'] ?? 0),
+                    'unrepairable'     => (int) ($regen_status['unrepairable'] ?? 0),
+                    'editor_incapable' => (int) ($regen_status['editor_incapable'] ?? 0),
+                ],
             ]);
             return;
         } elseif (false !== strpos($hook, 'import-history')) {
@@ -200,7 +221,12 @@ class AdminMenu
             'ajax_url'  => admin_url('admin-ajax.php'),
             'admin_url' => admin_url(),
             'nonce'     => wp_create_nonce('deployguard_ajax'),
-            'autoBackupRetentionDays' => (int) (((array) get_option('deployguard_auto_backup', []))['retention_days'] ?? 0),
+            // Defaults to 30 when never saved — matches templates/settings/
+            // index.php's and AutoBackupRetention::sweep()'s own defaults.
+            'autoBackupRetentionDays' => (function (): int {
+                $settings = (array) get_option('deployguard_auto_backup', []);
+                return isset($settings['retention_days']) ? (int) $settings['retention_days'] : 30;
+            })(),
             'is_pro'    => Tier::isPro(),
             // Current Verbose Logging state, for the quick-toggle checkboxes on the
             // Import History and Export Wizard screens (see SettingsAdmin::
@@ -211,6 +237,11 @@ class AdminMenu
                 $override = trim((string) ($general['domain_root_override'] ?? ''));
                 return $override !== '' ? $override : \DeployGuard\Export\DomainRoot::detect();
             })(),
+            // Import Wizard only, but cheap enough (a bare class_exists()) to
+            // just compute for every screen this array is shared across —
+            // drives the "Clear Divi Static CSS Cache" note/button on the
+            // done screen (see DiviCacheAjax::isDiviActive()'s own docblock).
+            'divi_active' => \DeployGuard\Admin\Ajax\DiviCacheAjax::isDiviActive(),
         ];
 
         // Export Wizard only: pages any nav_menu_item on the site links to (site-wide,

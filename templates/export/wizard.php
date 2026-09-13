@@ -5,16 +5,18 @@
  * visibility and every AJAX call (ExportAjax: scan/init/tick, plus the two
  * authenticated downloads).
  *
- * $public_types/$builder_types below only ever lists post types registered
- * with show_ui => true (get_post_types(['show_ui' => true])) — so Divi's
- * et_template/et_body_layout/etc. and ACF's acf-field-group/acf-post-type/
- * acf-taxonomy/acf-ui-options-page never appear here at all, since those are
- * all registered show_ui => false. $skip below is not what hides them (it
- * only additionally hides a handful of otherwise-visible internal types);
- * those CPTs are picked up automatically by ExportManager's
- * resolveDiviTemplatePostTypes()/resolveAcfConfigPostTypes() whenever
- * "Divi Page Builder" / "SCF/ACF" is ticked, with no picker entry of their
- * own — same pattern Navigation Menus already uses.
+ * $public_types/$builder_types below come from
+ * \DeployGuard\Export\SelectablePostTypes::grouped() — see that class's own
+ * docblock for exactly which post types this excludes and why (in short:
+ * anything registered show_ui => false, like Divi's et_template/
+ * et_body_layout/etc. or ACF's acf-field-group/acf-post-type/acf-taxonomy/
+ * acf-ui-options-page, never appears here at all; those CPTs are picked up
+ * automatically by ExportManager's resolveDiviTemplatePostTypes()/
+ * resolveAcfConfigPostTypes() whenever "Divi Page Builder" / "SCF/ACF" is
+ * ticked, with no picker entry of their own — same pattern Navigation Menus
+ * already uses). ExportAjax::ajax_list_post_type_items() validates its
+ * post_type parameter against this exact same class, so the two can never
+ * drift apart.
  *
  * User-facing strings in this file are sourced from \DeployGuard\Strings —
  * see that class for the single editable list of PHP-rendered copy.
@@ -39,19 +41,9 @@ $ext_options = [
 ];
 $default_excluded = ['zip', 'tar.gz'];
 
-$types = get_post_types(['show_ui' => true], 'objects');
-$skip  = ['attachment', 'revision', 'nav_menu_item', 'custom_css', 'user_request', 'oembed_cache', 'wp_navigation',
-          'acf-field-group', 'acf-post-type', 'acf-taxonomy', 'acf-ui-options-page'];
-$public_types  = [];
-$builder_types = [];
-foreach ($types as $type) {
-    if (in_array($type->name, $skip, true)) { continue; }
-    if ($type->publicly_queryable || $type->public) {
-        $public_types[] = $type;
-    } else {
-        $builder_types[] = $type;
-    }
-}
+$deployguard_selectable_types = \DeployGuard\Export\SelectablePostTypes::grouped();
+$public_types  = $deployguard_selectable_types['public'];
+$builder_types = $deployguard_selectable_types['builder'];
 
 $option_groups = \DeployGuard\Options\OptionsWhitelist::getGroups();
 $deployguard_verbose_checked = !empty(((array) get_option('deployguard_export', []))['verbose']);
@@ -148,25 +140,27 @@ $deployguard_tooltip = function (string $full): string {
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('post_types_heading')); ?></p>
                     <p class="description" style="margin-bottom:10px"><?php echo esc_html(Strings::get('post_types_desc')); ?></p>
 
-                    <?php foreach ($public_types as $type) : ?>
+                    <?php
+                    // Shared per-type row — every selectable post type (not just Pages
+                    // any more) gets the same checkbox + "Select specific items…" toggle
+                    // + item picker, so this is defined once and called from both loops
+                    // below rather than duplicated per type.
+                    $deployguard_type_row = function (\WP_Post_Type $type) use ($deployguard_is_pro, $deployguard_pro_badge) {
+                        ?>
                         <label>
                             <input type="checkbox" class="deployguard-post-type" value="<?php echo esc_attr($type->name); ?>" />
                             <?php echo esc_html($type->label); ?>
                         </label>
-                        <?php if ($type->name === 'page') : ?>
-                        <?php endif; ?>
                         <br>
-                        <?php if ($type->name === 'page') : ?>
-                        <?php endif; ?>
-                    <?php endforeach;
-                    if (!empty($builder_types)) : ?>
+                        <?php
+                    };
+                    ?>
+
+                    <?php foreach ($public_types as $type) : $deployguard_type_row($type); endforeach; ?>
+                    <?php if (!empty($builder_types)) : ?>
                         <p class="description" style="margin:10px 0 4px"><?php echo esc_html(Strings::get('builder_types_heading')); ?></p>
-                        <?php foreach ($builder_types as $type) : ?>
-                        <label>
-                            <input type="checkbox" class="deployguard-post-type" value="<?php echo esc_attr($type->name); ?>" />
-                            <?php echo esc_html($type->label); ?>
-                        </label><br>
-                    <?php endforeach; endif; ?>
+                        <?php foreach ($builder_types as $type) : $deployguard_type_row($type); endforeach; ?>
+                    <?php endif; ?>
 
                     <div style="margin-top:20px">
                         <p class="deployguard-option-section"><?php echo esc_html(Strings::get('media_heading')); ?></p>
@@ -262,6 +256,11 @@ $deployguard_tooltip = function (string $full): string {
                         <?php echo esc_html($option_groups['plugin_settings']['short_description']); ?>
                         <?php echo $deployguard_tooltip($option_groups['plugin_settings']['description']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see the first $deployguard_tooltip() call above ?>
                     </p>
+                    <!-- Populated by export-wizard.js's applyChangesSelection() only
+                         once "Select these" has actually been clicked on the changes
+                         banner above — empty/absent otherwise, including on first
+                         load and on Free/wporg (Pro only). -->
+                    <div id="deployguard-plugin-settings-owners" style="margin:0 0 8px 24px"></div>
                 </div>
 
 
@@ -306,7 +305,7 @@ $deployguard_tooltip = function (string $full): string {
                         <?php endforeach; ?>
                     </fieldset>
                     <p style="margin-top:8px">
-                        <label><?php echo esc_html(Strings::get('additional_ext_label')); ?> <code>mp4, iso</code>):</label><br>
+                        <label for="deployguard-custom-ext"><?php echo esc_html(Strings::get('additional_ext_label')); ?> <code>mp4, iso</code>):</label><br>
                         <input type="text" id="deployguard-custom-ext" class="regular-text" placeholder="mp4, iso, dmg" />
                     </p>
                 </div>
@@ -336,8 +335,8 @@ $deployguard_tooltip = function (string $full): string {
 
 
                 <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
-                    <input type="text" id="deployguard-package-name-plugin" class="regular-text" placeholder="plugin-backup" autocomplete="off" />
+                    <p class="deployguard-option-section" id="deployguard-package-name-plugin-label"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-plugin" class="regular-text" aria-labelledby="deployguard-package-name-plugin-label" placeholder="plugin-backup" autocomplete="off" />
                 </div>
 
                 <div class="notice notice-warning inline">
@@ -355,8 +354,8 @@ $deployguard_tooltip = function (string $full): string {
 
 
                 <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
-                    <input type="text" id="deployguard-package-name-theme" class="regular-text" placeholder="theme-backup" autocomplete="off" />
+                    <p class="deployguard-option-section" id="deployguard-package-name-theme-label"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-theme" class="regular-text" aria-labelledby="deployguard-package-name-theme-label" placeholder="theme-backup" autocomplete="off" />
                 </div>
 
                 <div class="notice notice-warning inline">
@@ -374,8 +373,8 @@ $deployguard_tooltip = function (string $full): string {
 
 
                 <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
-                    <input type="text" id="deployguard-package-name-media" class="regular-text" placeholder="media-backup" autocomplete="off" />
+                    <p class="deployguard-option-section" id="deployguard-package-name-media-label"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-media" class="regular-text" aria-labelledby="deployguard-package-name-media-label" placeholder="media-backup" autocomplete="off" />
                 </div>
 
                 <div class="notice notice-warning inline">
@@ -443,7 +442,7 @@ $deployguard_tooltip = function (string $full): string {
                         <?php endforeach; ?>
                     </fieldset>
                     <p style="margin-top:8px">
-                        <label><?php echo esc_html(Strings::get('additional_ext_label_full')); ?></label><br>
+                        <label for="deployguard-custom-ext-full"><?php echo esc_html(Strings::get('additional_ext_label_full')); ?></label><br>
                         <input type="text" id="deployguard-custom-ext-full" class="regular-text" placeholder="mp4, iso, dmg" />
                     </p>
                 </div>
@@ -453,8 +452,8 @@ $deployguard_tooltip = function (string $full): string {
                      naturally as "the final step" once everything else about
                      what's included has been decided above. -->
                 <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
-                    <input type="text" id="deployguard-package-name-full" class="regular-text" placeholder="full-backup" autocomplete="off" />
+                    <p class="deployguard-option-section" id="deployguard-package-name-full-label"><?php echo esc_html(Strings::get('package_name_label')); ?></p>
+                    <input type="text" id="deployguard-package-name-full" class="regular-text" aria-labelledby="deployguard-package-name-full-label" placeholder="full-backup" autocomplete="off" />
                 </div>
 
                 <div class="notice notice-warning inline" id="deployguard-full-warning-files">
@@ -513,7 +512,16 @@ $deployguard_tooltip = function (string $full): string {
                 </label>
             </p>
             <div id="deployguard-build-log" class="deployguard-log"></div>
-            <div id="deployguard-download-wrap" style="display:none">
+            <!-- role="status"/aria-live="polite" here, NOT on the percentage
+                 label or tick log above — those update every tick (could be
+                 dozens of times over a long export), and announcing every
+                 single change would spam a screen-reader user rather than
+                 help them. This panel instead appears exactly ONCE, when the
+                 work is actually done, which is the one moment worth an
+                 automatic announcement; native <progress role="progressbar">
+                 semantics above already let a screen reader report the
+                 current value on demand if the user tabs to it mid-export. -->
+            <div id="deployguard-download-wrap" role="status" aria-live="polite" style="display:none">
                 <h3><?php echo esc_html(Strings::get('package_ready_heading')); ?></h3>
                 <a id="deployguard-download-link" class="button button-primary" href="#" download>
                     <?php echo esc_html(Strings::get('download_package_button')); ?>
@@ -530,7 +538,7 @@ $deployguard_tooltip = function (string $full): string {
     </div>
     <!-- /export-layout -->
 
-    <div id="deployguard-error-banner" class="notice notice-error" style="display:none">
+    <div id="deployguard-error-banner" class="notice notice-error" role="alert" aria-live="assertive" tabindex="-1" style="display:none">
         <p id="deployguard-error-message"></p>
         <ul id="deployguard-error-suggestions" style="margin:0 0 12px 20px;display:none"></ul>
     </div>

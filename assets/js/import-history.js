@@ -17,11 +17,14 @@
     var ajax    = window.DeployGuardUtil.ajax;
     var escHtml = window.DeployGuardUtil.escHtml;
 
+    // el.focus() (both here and showNotice() below) — see packages.js's
+    // identical showError()/showNotice() for the reasoning.
     function showError(msg) {
         var el = document.getElementById('deployguard-imp-error');
         document.getElementById('deployguard-imp-error-msg').textContent = msg;
         el.style.display = '';
         document.getElementById('deployguard-imp-notice').style.display = 'none';
+        el.focus();
     }
 
     function showNotice(msg) {
@@ -29,24 +32,42 @@
         document.getElementById('deployguard-imp-notice-msg').textContent = msg;
         el.style.display = '';
         document.getElementById('deployguard-imp-error').style.display = 'none';
+        el.focus();
     }
 
     // Table/plugin/theme-list popup (see templates/imports/history.php for the markup) —
     // replaced the old inline expand-in-place toggle so the Summary column no longer
     // needs to grow to fit an expanding list, freeing that space for the Created
     // column's package filenames instead (see admin.css's column-width docblock).
-    var popupOverlay = document.getElementById('deployguard-imp-popup-overlay');
-    var popupTitle   = document.getElementById('deployguard-imp-popup-title');
-    var popupBody    = document.getElementById('deployguard-imp-popup-body');
+    var popupOverlay  = document.getElementById('deployguard-imp-popup-overlay');
+    var popupDialog   = popupOverlay.querySelector('.deployguard-imp-popup-dialog');
+    var popupTitle    = document.getElementById('deployguard-imp-popup-title');
+    var popupBody     = document.getElementById('deployguard-imp-popup-body');
+    var popupCloseBtn = document.getElementById('deployguard-imp-popup-close');
+
+    // Same focus-management reasoning as packages.js's identical popup —
+    // role="dialog"/aria-modal="true" alone don't trap Tab or move focus in
+    // most browsers, so this file still does it explicitly.
+    var lastFocusedBeforePopup = null;
+
+    function focusableElements() {
+        return Array.prototype.filter.call(
+            popupDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+            function (el) { return el.offsetParent !== null; }
+        );
+    }
 
     function openPopup(title, body) {
+        lastFocusedBeforePopup = document.activeElement;
         popupTitle.textContent = title;
         popupBody.textContent = body;
         popupOverlay.classList.add('deployguard-imp-popup-open');
+        popupCloseBtn.focus();
     }
 
     function closePopup() {
         popupOverlay.classList.remove('deployguard-imp-popup-open');
+        if (lastFocusedBeforePopup) { lastFocusedBeforePopup.focus(); }
     }
 
     document.getElementById('deployguard-imp-popup-close').addEventListener('click', closePopup);
@@ -54,7 +75,21 @@
         if (e.target === popupOverlay) { closePopup(); }
     });
     document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && popupOverlay.classList.contains('deployguard-imp-popup-open')) { closePopup(); }
+        if (!popupOverlay.classList.contains('deployguard-imp-popup-open')) { return; }
+        if (e.key === 'Escape') { closePopup(); return; }
+        if (e.key === 'Tab') {
+            var focusable = focusableElements();
+            if (!focusable.length) { return; }
+            var first = focusable[0];
+            var last  = focusable[focusable.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        }
     });
 
     function formatDate(ts) {
@@ -148,6 +183,7 @@
         imports.forEach(function (imp, i) {
             var row = document.createElement('div');
             row.className = 'deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '');
+            row.setAttribute('role', 'row');
 
             var summary = summaryText(imp);
             var details = detailsText(imp);
@@ -175,15 +211,15 @@
             // ImportHistory::delete()'s own server-side refusal to ever
             // remove a pending entry.
             var cbCell = imp.status !== 'pending'
-                ? '<input type="checkbox" class="deployguard-imp-cb" value="' + escHtml(imp.id) + '" />'
+                ? '<input type="checkbox" class="deployguard-imp-cb" value="' + escHtml(imp.id) + '" aria-label="' + escHtml(S.selectImportLabel(S.typeLabels[imp.mode] || imp.mode, formatDate(imp.timestamp))) + '" />'
                 : '';
 
-            row.innerHTML = '<div class="deployguard-col deployguard-col-cb">' + cbCell + '</div>'
-                + '<div class="deployguard-col deployguard-col-created" data-label="' + escHtml(S.columnCreated) + '">' + createdCell + '</div>'
-                + '<div class="deployguard-col deployguard-col-type" data-label="' + escHtml(S.columnType) + '">' + formatTypeBadge(imp.mode) + '</div>'
-                + '<div class="deployguard-col deployguard-col-summary" data-label="' + escHtml(S.columnSummary) + '">' + summaryHtml + '</div>'
-                + '<div class="deployguard-col deployguard-col-status" data-label="' + escHtml(S.columnStatus) + '">' + formatStatusBadge(imp.status) + '</div>'
-                + '<div class="deployguard-col deployguard-col-resolution" data-label="' + escHtml(S.columnResolution) + '">' + actionsHtml + '</div>';
+            row.innerHTML = '<div class="deployguard-col deployguard-col-cb" role="cell">' + cbCell + '</div>'
+                + '<div class="deployguard-col deployguard-col-created" role="cell" data-label="' + escHtml(S.columnCreated) + '">' + createdCell + '</div>'
+                + '<div class="deployguard-col deployguard-col-type" role="cell" data-label="' + escHtml(S.columnType) + '">' + formatTypeBadge(imp.mode) + '</div>'
+                + '<div class="deployguard-col deployguard-col-summary" role="cell" data-label="' + escHtml(S.columnSummary) + '">' + summaryHtml + '</div>'
+                + '<div class="deployguard-col deployguard-col-status" role="cell" data-label="' + escHtml(S.columnStatus) + '">' + formatStatusBadge(imp.status) + '</div>'
+                + '<div class="deployguard-col deployguard-col-resolution" role="cell" data-label="' + escHtml(S.columnResolution) + '">' + actionsHtml + '</div>';
             tbody.appendChild(row);
         });
 

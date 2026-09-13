@@ -28,45 +28,119 @@ class Wizard
 <title>DeployGuard — Installer</title>
 <style>
 *{box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f0f0f1;color:#1d2327;margin:0;padding:20px}
-.wrap{max-width:760px;margin:0 auto;background:#fff;border:1px solid #c3c4c7;border-radius:4px;padding:28px 32px}
-h1{font-size:1.4em;margin:0 0 20px;border-bottom:1px solid #e2e4e7;padding-bottom:12px;display:flex;align-items:baseline;gap:10px}
-h1 small{font-size:.55em;color:#9ca2a7;font-weight:normal}
+/* Light palette (default). Dark equivalents are two identical selector groups
+   below: the OS/browser preference wins unless the on-page toggle has forced
+   light, and the toggle forcing dark always wins. Keep the three token lists
+   in sync. */
+:root{
+  color-scheme:light;
+  --bg:#f0f0f1;--fg:#1d2327;--faint:#9ca2a7;--muted:#646970;
+  --card-bg:#fff;--card-border:#c3c4c7;--rule:#e2e4e7;--td-rule:#f0f0f0;
+  --input-bg:#fff;--input-border:#8c8f94;
+  --accent:#0073aa;--accent-hover:#006799;--accent-fg:#fff;
+  --sec-bg:#f6f7f7;--sec-hover:#e2e4e7;
+  --code-bg:#f0f0f0;--log-bg:#f6f7f7;--log-border:#ddd;
+  --ok:#00a32a;--fail:#d63638;
+  --n-info-bg:#f0f6fc;--n-info-bd:#72aee6;
+  --n-ok-bg:#edfaef;--n-ok-bd:#00a32a;
+  --n-err-bg:#fcf0f1;--n-err-bd:#d63638;
+  --n-warn-bg:#fcf9e8;--n-warn-bd:#dba617;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#16191d;--fg:#eceff1;--faint:#8c8f94;--muted:#a7aaad;
+    --card-bg:#2c3338;--card-border:#3c434a;--rule:#3c434a;--td-rule:#3c434a;
+    --input-bg:#2c3338;--input-border:#5a6169;
+    --accent:#3582c4;--accent-hover:#4f94cd;--accent-fg:#fff;
+    --sec-bg:#32373c;--sec-hover:#3c434a;
+    --code-bg:#32373c;--log-bg:#101215;--log-border:#3c434a;
+    --ok:#68de7c;--fail:#f86368;
+    --n-info-bg:#1e2a38;--n-info-bd:#2271b1;
+    --n-ok-bg:#1c2e22;--n-ok-bd:#00a32a;
+    --n-err-bg:#33211f;--n-err-bd:#d63638;
+    --n-warn-bg:#332d1a;--n-warn-bd:#dba617;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#16191d;--fg:#eceff1;--faint:#8c8f94;--muted:#a7aaad;
+  --card-bg:#2c3338;--card-border:#3c434a;--rule:#3c434a;--td-rule:#3c434a;
+  --input-bg:#2c3338;--input-border:#5a6169;
+  --accent:#3582c4;--accent-hover:#4f94cd;--accent-fg:#fff;
+  --sec-bg:#32373c;--sec-hover:#3c434a;
+  --code-bg:#32373c;--log-bg:#101215;--log-border:#3c434a;
+  --ok:#68de7c;--fail:#f86368;
+  --n-info-bg:#1e2a38;--n-info-bd:#2271b1;
+  --n-ok-bg:#1c2e22;--n-ok-bd:#00a32a;
+  --n-err-bg:#33211f;--n-err-bd:#d63638;
+  --n-warn-bg:#332d1a;--n-warn-bd:#dba617;
+}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);margin:0;padding:20px}
+.wrap{max-width:760px;margin:0 auto;background:var(--card-bg);border:1px solid var(--card-border);border-radius:4px;padding:28px 32px}
+h1{font-size:1.4em;margin:0 0 20px;border-bottom:1px solid var(--rule);padding-bottom:12px;display:flex;align-items:baseline;gap:10px}
+h1 small{font-size:.55em;color:var(--faint);font-weight:normal}
 h2{font-size:1.1em;margin:0 0 16px}
+#theme-toggle{margin-left:auto;align-self:center;padding:4px 10px;font-size:.78em;white-space:nowrap}
 .step{display:none}
 .step.active{display:block}
 label{display:block;margin-bottom:4px;font-weight:600;font-size:.88em}
-input[type=text],input[type=password],select{width:100%;padding:7px 10px;border:1px solid #8c8f94;border-radius:3px;font-size:.93em;margin-bottom:14px;background:#fff}
+input[type=text],input[type=password],select{width:100%;padding:7px 10px;border:1px solid var(--input-border);border-radius:3px;font-size:.93em;margin-bottom:14px;background:var(--input-bg);color:var(--fg)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
-button,.btn{padding:8px 18px;border:1px solid #0073aa;border-radius:3px;background:#0073aa;color:#fff;cursor:pointer;font-size:.93em;text-decoration:none;display:inline-block;line-height:1.5}
-button:hover,.btn:hover{background:#006799}
+button,.btn{padding:8px 18px;border:1px solid var(--accent);border-radius:3px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-size:.93em;text-decoration:none;display:inline-block;line-height:1.5}
+button:hover,.btn:hover{background:var(--accent-hover)}
 button:disabled{opacity:.5;cursor:not-allowed}
-.btn-sec{background:#f6f7f7;color:#1d2327;border-color:#8c8f94}
-.btn-sec:hover{background:#e2e4e7}
+.btn-sec{background:var(--sec-bg);color:var(--fg);border-color:var(--input-border)}
+.btn-sec:hover{background:var(--sec-hover)}
 .notice{padding:10px 14px;border-radius:3px;margin-bottom:14px;border-left:4px solid;font-size:.92em}
 .notice p{margin:0}
-.n-info{background:#f0f6fc;border-color:#72aee6}
-.n-ok{background:#edfaef;border-color:#00a32a}
-.n-err{background:#fcf0f1;border-color:#d63638}
-.n-warn{background:#fcf9e8;border-color:#dba617}
+.n-info{background:var(--n-info-bg);border-color:var(--n-info-bd)}
+.n-ok{background:var(--n-ok-bg);border-color:var(--n-ok-bd)}
+.n-err{background:var(--n-err-bg);border-color:var(--n-err-bd)}
+.n-warn{background:var(--n-warn-bg);border-color:var(--n-warn-bd)}
 table.checks{width:100%;border-collapse:collapse;margin-bottom:14px}
-table.checks td{padding:7px 8px;border-bottom:1px solid #f0f0f0;font-size:.9em;vertical-align:top}
+table.checks td{padding:7px 8px;border-bottom:1px solid var(--td-rule);font-size:.9em;vertical-align:top}
 table.checks td:first-child{width:30px;text-align:center}
-.ok{color:#00a32a;font-size:1.1em}
-.fail{color:#d63638;font-size:1.1em}
-.chk-note{color:#646970}
+.ok{color:var(--ok);font-size:1.1em}
+.fail{color:var(--fail);font-size:1.1em}
+.chk-note{color:var(--muted)}
+.muted{color:var(--muted)}
 .pbar-wrap{margin:10px 0 16px}
 progress{width:100%;height:20px;border-radius:3px;display:block}
-.pbar-label{font-size:.85em;color:#646970;margin-top:4px}
-.log{background:#f6f7f7;border:1px solid #ddd;border-radius:3px;padding:10px 12px;max-height:180px;overflow-y:auto;font-size:.83em;font-family:monospace;white-space:pre-wrap;margin-top:10px}
-.box{border:1px solid #e2e4e7;border-radius:3px;padding:14px 16px;margin-bottom:14px}
+.pbar-label{font-size:.85em;color:var(--muted);margin-top:4px}
+.log{background:var(--log-bg);border:1px solid var(--log-border);border-radius:3px;padding:10px 12px;max-height:180px;overflow-y:auto;font-size:.83em;font-family:monospace;white-space:pre-wrap;margin-top:10px}
+.box{border:1px solid var(--rule);border-radius:3px;padding:14px 16px;margin-bottom:14px}
 .box h3{margin:0 0 12px;font-size:.95em}
-code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
+code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
+/* Activity spinner: spins continuously while database/file ticks keep coming
+   back. JS pauses it mid-rotation (and turns it amber, with a note) if a tick
+   is overdue, so a stalled restore actually looks stalled rather than the
+   spinner running forever regardless. */
+.spinner{display:inline-block;width:13px;height:13px;margin-right:7px;vertical-align:-2px;border:2px solid var(--rule);border-top-color:var(--accent);border-radius:50%}
+.spinner.spin{animation:dg-spin .8s linear infinite}
+.spinner.stalled{border-top-color:var(--n-warn-bd)}
+.spinner.errored{border-top-color:var(--fail)}
+@keyframes dg-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){
+  .spinner.spin{animation:dg-pulse 1.2s ease-in-out infinite}
+  @keyframes dg-pulse{0%,100%{opacity:1}50%{opacity:.25}}
+}
+.stall-note{color:var(--n-warn-bd);font-size:.82em;margin-top:6px}
+.log-controls{margin:10px 0 0;font-size:.82em}
+.log-controls label{display:inline-flex;align-items:center;gap:6px;font-weight:normal;margin:0}
+.log-controls input{width:auto;margin:0}
 </style>
+<script>
+// Apply a saved theme choice before first paint so there's no light-to-dark
+// flash. No stored value = follow the OS/browser via the CSS media query.
+(function(){try{var t=localStorage.getItem('dg_installer_theme');if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();
+</script>
 </head>
 <body>
 <div class="wrap">
-<h1>DeployGuard — Installer <small>v<?php echo DEPLOYGUARD_INSTALLER_VERSION; ?></small></h1>
+<h1>DeployGuard — Installer <small>v<?php echo DEPLOYGUARD_INSTALLER_VERSION; ?></small>
+  <button id="theme-toggle" type="button" class="btn-sec" aria-label="Toggle dark mode" title="Toggle dark mode">&#9790; Dark mode</button>
+</h1>
 
 <!-- Step 1 -->
 <div id="step-1" class="step active">
@@ -99,7 +173,7 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
     </div>
     <div class="box" id="dest-box">
       <h3>Destination</h3>
-      <label>Site URL <span style="font-weight:normal;color:#646970">(auto-detected — edit if wrong)</span></label>
+      <label>Site URL <span style="font-weight:normal;color:var(--muted)">(auto-detected — edit if wrong)</span></label>
       <input type="text" id="dest-url" />
     </div>
     <button id="btn-preflight">Run Preflight Checks &rarr;</button>
@@ -115,13 +189,13 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
     <h3>URL Mapping</h3>
     <label>Source URL (from backup)</label>
     <input type="text" id="s2-source-url" readonly />
-    <label>Destination URL <span style="font-weight:normal;color:#646970">(edit if wrong — auto-matched to source protocol)</span></label>
+    <label>Destination URL <span style="font-weight:normal;color:var(--muted)">(edit if wrong — auto-matched to source protocol)</span></label>
     <input type="text" id="s2-dest-url" />
-    <p style="margin:0;color:#646970;font-size:.85em">All URLs in the database will be rewritten from source to destination, including any mixed http/https references.</p>
+    <p style="margin:0;color:var(--muted);font-size:.85em">All URLs in the database will be rewritten from source to destination, including any mixed http/https references.</p>
   </div>
   <div id="plugins-box" class="box" style="display:none;margin-top:16px">
     <h3>Plugins</h3>
-    <p style="margin:0 0 8px;color:#646970;font-size:.85em">This backup had these plugins active. Tick any you want disabled immediately after restore (e.g. a firewall or caching plugin that could interfere with a first look at the site).</p>
+    <p style="margin:0 0 8px;color:var(--muted);font-size:.85em">This backup had these plugins active. Tick any you want disabled immediately after restore (e.g. a firewall or caching plugin that could interfere with a first look at the site).</p>
     <div id="plugins-list"></div>
   </div>
   <div id="destructive-box" class="box" style="display:none;margin-top:16px">
@@ -130,7 +204,7 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
       <input type="checkbox" id="destructive-import-cb" style="width:auto;margin:0" />
       Delete existing wp-content before restoring
     </label>
-    <p style="margin:0;color:#646970;font-size:.85em">By default, this installer only adds and overwrites files from the backup — anything already in <code>wp-content</code> that isn't part of this backup (old plugins, themes, uploads) is left behind. Tick this to delete the destination's entire <code>wp-content</code> folder first, so the result matches the backup exactly. This cannot be undone — make sure you have a separate backup of the destination if you're unsure.</p>
+    <p style="margin:0;color:var(--muted);font-size:.85em">By default, this installer only adds and overwrites files from the backup — anything already in <code>wp-content</code> that isn't part of this backup (old plugins, themes, uploads) is left behind. Tick this to delete the destination's entire <code>wp-content</code> folder first, so the result matches the backup exactly. This cannot be undone — make sure you have a separate backup of the destination if you're unsure.</p>
     <p id="destructive-import-advisory" class="notice n-warn" style="display:none;margin:10px 0 0"><strong>wp-content already exists on this server</strong> — ticking this box will permanently delete it before the restore begins.</p>
   </div>
   <div id="s2-err" class="notice n-err" style="display:none"><p id="s2-err-msg"></p></div>
@@ -143,8 +217,10 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
   <h2>Step 3: Extracting Files</h2>
   <div class="pbar-wrap">
     <progress id="prog-files" value="0" max="100"></progress>
-    <div class="pbar-label" id="prog-files-lbl">Starting…</div>
+    <div class="pbar-label"><span class="spinner" id="spin-files" hidden></span><span id="prog-files-lbl">Starting…</span></div>
+    <div class="stall-note" id="stall-files" hidden></div>
   </div>
+  <div class="log-controls"><label><input type="checkbox" id="log-detail-files"> Show detailed log</label></div>
   <div class="log" id="log-files"></div>
 </div>
 
@@ -153,8 +229,10 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
   <h2>Step 4: Importing Database</h2>
   <div class="pbar-wrap">
     <progress id="prog-sql" value="0" max="100"></progress>
-    <div class="pbar-label" id="prog-sql-lbl">Starting…</div>
+    <div class="pbar-label"><span class="spinner" id="spin-sql" hidden></span><span id="prog-sql-lbl">Starting…</span></div>
+    <div class="stall-note" id="stall-sql" hidden></div>
   </div>
+  <div class="log-controls"><label><input type="checkbox" id="log-detail-sql"> Show detailed log</label></div>
   <div class="log" id="log-sql"></div>
 </div>
 
@@ -162,17 +240,17 @@ code{background:#f0f0f0;padding:2px 5px;border-radius:2px;font-size:.9em}
 <div id="step-5" class="step">
   <h2>Installation Complete</h2>
   <div class="notice n-ok"><p><strong id="step5-message">Your site has been restored successfully.</strong></p></div>
-  <div id="nginx-notice" style="display:none;margin:16px 0;padding:14px 16px;background:#fff3cd;border-left:4px solid #d63638;border-radius:3px">
+  <div id="nginx-notice" style="display:none;margin:16px 0;padding:14px 16px;background:var(--n-warn-bg);border-left:4px solid #d63638;border-radius:3px">
     <h3 style="margin:0 0 8px">nginx permalink configuration required</h3>
     <p style="margin:0 0 8px">This server runs <strong>nginx</strong>, which does not use <code>.htaccess</code>. Pretty permalinks will return 404 until you add the following block to your <strong>nginx server block config</strong> (e.g. <code>/etc/nginx/sites-available/your-site.conf</code>) and reload nginx:</p>
-    <pre id="nginx-config-snippet" style="background:#f6f7f7;padding:10px 12px;border-radius:3px;overflow-x:auto;font-size:.9em;margin:0"></pre>
-    <p style="margin:8px 0 0;font-size:.85em;color:#646970">After saving the config, run <code>nginx -t &amp;&amp; nginx -s reload</code> (or use your NAS admin panel to restart nginx), then go to <strong>WP Admin → Settings → Permalinks → Save Changes</strong> to flush the routing table.</p>
+    <pre id="nginx-config-snippet" style="background:var(--log-bg);color:var(--fg);padding:10px 12px;border-radius:3px;overflow-x:auto;font-size:.9em;margin:0"></pre>
+    <p style="margin:8px 0 0;font-size:.85em;color:var(--muted)">After saving the config, run <code>nginx -t &amp;&amp; nginx -s reload</code> (or use your NAS admin panel to restart nginx), then go to <strong>WP Admin → Settings → Permalinks → Save Changes</strong> to flush the routing table.</p>
   </div>
   <p>
     <a id="link-admin" href="#" class="btn" target="_blank">Open WP Admin &rarr;</a>
     <button id="btn-cleanup" class="btn-sec" style="margin-left:10px">Delete installer &amp; backup ZIP</button>
   </p>
-  <p style="font-size:.85em;color:#646970">Delete the <code>dg-installer</code> folder and the backup ZIP from your server when you are finished.</p>
+  <p style="font-size:.85em;color:var(--muted)">Delete the <code>dg-installer</code> folder and the backup ZIP from your server when you are finished.</p>
 </div>
 
 <div id="global-err" class="notice n-err" style="display:none"><p id="global-err-msg"></p></div>

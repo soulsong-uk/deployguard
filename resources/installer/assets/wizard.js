@@ -71,11 +71,135 @@ function fmtBytes(b) {
     return b+' B';
 }
 
-function appendLog(id, msg) {
-    var el = document.getElementById(id);
-    el.textContent += msg + '\n';
-    el.scrollTop = el.scrollHeight;
+// ── Log buffering + detail toggle ────────────────────────────────────────────
+// Every tick message is kept with its kind ('milestone' | 'detail'). With the
+// "Show detailed log" box unticked (default), each unbroken run of 'detail'
+// lines collapses to a single line — the most recent one, plus a step count —
+// so the log stays a readable list of what actually happened while still
+// showing what's happening right now. Ticking the box replays everything.
+var logs = {
+    'log-files': { entries: [], el: null },
+    'log-sql':   { entries: [], el: null }
+};
+var showDetail = false;
+try { showDetail = localStorage.getItem('dg_installer_log_detail') === '1'; } catch (e) {}
+
+function renderLog(paneId) {
+    var pane = logs[paneId];
+    if (!pane) { return; }
+    if (!pane.el) { pane.el = document.getElementById(paneId); }
+    if (!pane.el) { return; }
+    var arr = pane.entries, out = [], i = 0;
+    while (i < arr.length) {
+        if (arr[i].kind === 'detail' && !showDetail) {
+            var j = i;
+            while (j < arr.length && arr[j].kind === 'detail') { j++; }
+            var run = arr.slice(i, j);
+            var last = run[run.length - 1].text;
+            out.push(run.length > 1 ? last + '  (' + run.length + ' steps)' : last);
+            i = j;
+        } else {
+            out.push(arr[i].text);
+            i++;
+        }
+    }
+    pane.el.textContent = out.join('\n');
+    pane.el.scrollTop = pane.el.scrollHeight;
 }
+
+function logTick(paneId, msg, kind) {
+    if (!msg || !logs[paneId]) { return; }
+    logs[paneId].entries.push({ text: msg, kind: kind === 'detail' ? 'detail' : 'milestone' });
+    renderLog(paneId);
+}
+
+function bindDetailToggle(id) {
+    var cb = document.getElementById(id);
+    if (!cb) { return; }
+    cb.checked = showDetail;
+    cb.addEventListener('change', function () {
+        showDetail = cb.checked;
+        try { localStorage.setItem('dg_installer_log_detail', showDetail ? '1' : '0'); } catch (e) {}
+        ['log-detail-files', 'log-detail-sql'].forEach(function (other) {
+            var o = document.getElementById(other);
+            if (o) { o.checked = showDetail; }
+        });
+        renderLog('log-files');
+        renderLog('log-sql');
+    });
+}
+bindDetailToggle('log-detail-files');
+bindDetailToggle('log-detail-sql');
+
+// ── Tick-driven spinner ──────────────────────────────────────────────────────
+// tick() nudges the spinner one step per tick response, so it turns only while
+// the server keeps answering. If a tick is overdue (STALL_MS with no response)
+// the spinner goes amber and a note counts up, so a stalled restore looks
+// stalled — pauses mid-rotation and goes amber — instead of spinning forever.
+var STALL_MS = 10000;
+
+function makeTicker(spinId, noteId) {
+    var spin = document.getElementById(spinId);
+    var note = document.getElementById(noteId);
+    var stallTimer = null, elapsedTimer = null, stalledAt = 0;
+
+    function clearTimers() {
+        if (stallTimer)  { clearTimeout(stallTimer);   stallTimer = null; }
+        if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+    }
+    function running() {
+        if (!spin) { return; }
+        spin.classList.add('spin');
+        spin.style.animationPlayState = 'running';
+        spin.classList.remove('stalled');
+        if (note) { note.hidden = true; }
+    }
+    function showElapsed() {
+        if (!note) { return; }
+        var s = Math.round((Date.now() - stalledAt) / 1000) + Math.round(STALL_MS / 1000);
+        note.textContent = 'No response from the server for ' + s + 's — the restore may still be working on a large step, or it may have stopped.';
+        note.hidden = false;
+    }
+    // Re-armed on every tick: while responses keep coming the spinner just
+    // keeps turning; only a genuinely overdue tick freezes it.
+    function arm() {
+        clearTimers();
+        stallTimer = setTimeout(function () {
+            if (spin) { spin.style.animationPlayState = 'paused'; spin.classList.add('stalled'); }
+            stalledAt = Date.now();
+            showElapsed();
+            elapsedTimer = setInterval(showElapsed, 1000);
+        }, STALL_MS);
+    }
+    return {
+        start: function () {
+            if (spin) { spin.hidden = false; spin.classList.remove('errored'); }
+            if (note) { note.hidden = true; note.textContent = ''; }
+            running();
+            arm();
+        },
+        tick: function () {
+            running();
+            arm();
+        },
+        stop: function () {
+            clearTimers();
+            if (spin) { spin.hidden = true; spin.classList.remove('spin'); }
+            if (note) { note.hidden = true; }
+        },
+        fail: function () {
+            clearTimers();
+            if (spin) {
+                spin.style.animationPlayState = 'paused';
+                spin.classList.remove('stalled');
+                spin.classList.add('errored');
+            }
+            if (note) { note.hidden = true; }
+        }
+    };
+}
+var filesTicker = makeTicker('spin-files', 'stall-files');
+var sqlTicker   = makeTicker('spin-sql', 'stall-sql');
 
 function ajax(action, data, onOk, onErr) {
     var fd = new FormData();
@@ -225,6 +349,7 @@ document.getElementById('btn-begin').addEventListener('click', function () {
     }, function (d) {
         token = d.token;
         showStep(3);
+        filesTicker.start();
         pollFiles();
     }, function (msg) {
         self.disabled = false;
@@ -248,11 +373,13 @@ function showComplete(adminUrlBase, nginxConfig, message) {
 // ── Step 3: file extraction ───────────────────────────────────────────────────
 function pollFiles() {
     ajax('tick_files', {}, function (d) {
+        filesTicker.tick();
         var prog = document.getElementById('prog-files');
         prog.value = d.progress;
         document.getElementById('prog-files-lbl').textContent = d.message + ' (' + d.progress + '%)';
-        appendLog('log-files', d.message);
+        logTick('log-files', d.message, d.kind);
         if (d.done) {
+            filesTicker.stop();
             if (Object.prototype.hasOwnProperty.call(BACKUP_MODE_LABELS, currentMode)) {
                 // Files-only package — no SQL phase at all, go straight to completion.
                 showComplete(destUrl, '', 'Files restored successfully into your existing WordPress installation.');
@@ -260,29 +387,67 @@ function pollFiles() {
                 // Normalize SQL progress from 66–100 → 0–100
                 document.getElementById('prog-sql').value = 0;
                 showStep(4);
+                sqlTicker.start();
                 pollSql();
             }
         } else {
             setTimeout(pollFiles, 400);
         }
-    }, function (msg) { showErr('File extraction failed: ' + msg); });
+    }, function (msg) { filesTicker.fail(); showErr('File extraction failed: ' + msg); });
 }
 
 // ── Step 4: SQL import ────────────────────────────────────────────────────────
 function pollSql() {
     ajax('tick_sql', {}, function (d) {
+        sqlTicker.tick();
         // Server returns 66–100; normalize to 0–100 for the step-4 bar
         var pct = Math.round(Math.max(0, d.progress - 66) / 34 * 100);
         document.getElementById('prog-sql').value = pct;
         document.getElementById('prog-sql-lbl').textContent = d.message + ' (' + pct + '%)';
-        appendLog('log-sql', d.message);
+        logTick('log-sql', d.message, d.kind);
         if (d.done) {
+            sqlTicker.stop();
             showComplete(d.site_url, d.nginx_config, 'Your site has been restored successfully.');
         } else {
             setTimeout(pollSql, 400);
         }
-    }, function (msg) { showErr('Database import failed: ' + msg); });
+    }, function (msg) { sqlTicker.fail(); showErr('Database import failed: ' + msg); });
 }
+
+// ── Dark mode toggle ─────────────────────────────────────────────────────────
+// No stored choice = follow the OS/browser (the CSS media query does that on
+// its own). Clicking forces the opposite of whatever's currently showing and
+// remembers it; an early inline script in Wizard.php re-applies it before
+// first paint on the next load.
+(function () {
+    var root = document.documentElement;
+    var btn  = document.getElementById('theme-toggle');
+    if (!btn) { return; }
+    var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+    function isDarkNow() {
+        var forced = root.getAttribute('data-theme');
+        if (forced === 'dark')  { return true; }
+        if (forced === 'light') { return false; }
+        return !!(mq && mq.matches);
+    }
+    var SUN  = String.fromCharCode(0x2600); // relabel avoids a non-ASCII literal in this file
+    var MOON = String.fromCharCode(0x263E);
+    function sync() {
+        btn.textContent = isDarkNow() ? (SUN + ' Light mode') : (MOON + ' Dark mode');
+    }
+    btn.addEventListener('click', function () {
+        var next = isDarkNow() ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        try { localStorage.setItem('dg_installer_theme', next); } catch (e) {}
+        sync();
+    });
+    if (mq) {
+        try { mq.addEventListener('change', sync); }
+        catch (e) { if (mq.addListener) { mq.addListener(sync); } }
+    }
+    sync();
+})();
 
 // ── Step 5: cleanup ───────────────────────────────────────────────────────────
 document.getElementById('btn-cleanup').addEventListener('click', function () {

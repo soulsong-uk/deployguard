@@ -7,6 +7,7 @@ defined('ABSPATH') || exit;
 use DeployGuard\Import\CompatibilityChecker;
 use DeployGuard\Import\ImportJob;
 use DeployGuard\Import\ImportManager;
+use DeployGuard\Import\ImportState;
 use DeployGuard\Import\PackageReader;
 
 /**
@@ -222,6 +223,13 @@ class ImportAjax
             wp_send_json_error(['message' => 'Missing job_id']);
         }
 
+        // job_id ends up in a filesystem path inside ImportManager (see
+        // cancel()'s own comment) — validated here too, not just in
+        // ajax_cancel(), so no unvalidated id ever reaches that class at all.
+        if (!ImportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
+        }
+
         $manager = new ImportManager();
         $result  = $manager->tick($job_id);
 
@@ -239,6 +247,12 @@ class ImportAjax
         $job_id = sanitize_text_field($_POST['job_id'] ?? '');
         if (empty($job_id)) {
             wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        // job_id ends up in a filesystem path inside ImportManager — same
+        // invariant hardening as ajax_cancel()/ajax_tick() above.
+        if (!ImportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
         }
 
         // Ambiguous-match source_ids (see ImportManager::applyAmbiguousMatchDecisions())
@@ -307,6 +321,15 @@ class ImportAjax
         $job_id = sanitize_text_field($_POST['job_id'] ?? '');
         if (empty($job_id)) {
             wp_send_json_error(['message' => 'Missing job_id']);
+        }
+
+        // ImportManager::cancel() concatenates this straight into a filesystem
+        // path and hands it to a RECURSIVE delete with no other guard at all —
+        // see cancel()'s own comment. sanitize_text_field() does not strip
+        // '../', so this shape check is the only thing standing between a
+        // crafted job_id and an arbitrary directory being removed.
+        if (!ImportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
         }
 
         (new ImportManager())->cancel($job_id);

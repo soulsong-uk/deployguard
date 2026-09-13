@@ -197,7 +197,7 @@ class SqlImporter
             // When starting from the beginning (byte_offset=0), always drop and recreate
             // the tmp table so stale data from a previous failed import never blocks new rows.
             // On continuation ticks (byte_offset>0) just ensure the table exists.
-            if (!$this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0)) {
+            if (!$this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0, $sql_file_path)) {
                 fclose($handle);
                 $wpdb->suppress_errors($prev_suppress);
                 return [
@@ -749,7 +749,20 @@ class SqlImporter
      * same way as a failed CREATE, since either way there is nowhere for
      * this table's rows to land.
      */
-    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false): bool
+    /**
+     * @param string $sql_file_path Absolute path to this table's own exported .sql
+     *                               file — only needed for the fallback below (a table
+     *                               that doesn't exist on the destination at all yet,
+     *                               e.g. a Full Backup restoring a plugin's table onto
+     *                               a site that doesn't have that plugin installed).
+     *                               The fallback's captured CREATE TABLE statement is
+     *                               self-describing (its own table identifier is read
+     *                               straight back off the statement, see
+     *                               readCreateFromSqlFile()'s caller below), so unlike
+     *                               most of this class's other methods, no separate
+     *                               source-prefix parameter is needed here at all.
+     */
+    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false, string $sql_file_path = ''): bool
     {
         global $wpdb;
 
@@ -759,7 +772,41 @@ class SqlImporter
             return true; // continuation tick — keep existing data
         }
 
-        $create = $this->helper->getCreateStatement($wpdb->prefix . $source_table);
+        $live_table = $wpdb->prefix . $source_table;
+        $create     = $this->helper->getCreateStatement($live_table);
+        $create_source_name = $this->helper->backquote($live_table);
+
+        // Destination has no live copy of this table to clone a schema from at
+        // all — not necessarily an error: a Full Backup can legitimately carry
+        // a table belonging to a plugin that isn't installed on this
+        // destination yet (confirmed live: "Table 'x.wp_duplicator_packages'
+        // doesn't exist" when Duplicator isn't active here). SqlExporter
+        // already writes this exact table's own SHOW CREATE TABLE statement
+        // at the top of its .sql file (exportTableChunk(), offset 0) — read
+        // it back from there instead of giving up, so a brand-new table can
+        // still be created from the package's own captured schema. Only
+        // attempted when the live table is GENUINELY absent (not some other
+        // SHOW CREATE TABLE failure) so an existing table's real schema
+        // (collation, engine, any manual column changes) always wins when
+        // there's one to clone at all.
+        if (!$create && $sql_file_path !== '' && !$this->helper->tableExists($live_table)) {
+            $create             = $this->readCreateFromSqlFile($sql_file_path);
+            $create_source_name = null; // resolved per-statement below — the source's own prefix may differ from a guess
+            if ($create !== '') {
+                // The captured statement names the SOURCE-prefixed table
+                // (e.g. `wp_sbi_feeds` under the source's own prefix, which
+                // may differ from this destination's $wpdb->prefix) — find
+                // and replace whatever backquoted identifier immediately
+                // follows CREATE TABLE, rather than assuming a specific name,
+                // since the source prefix is only a best-effort guess here.
+                if (preg_match('/CREATE TABLE\s+`([^`]+)`/i', $create, $m)) {
+                    $create_source_name = $this->helper->backquote($m[1]);
+                } else {
+                    $create = ''; // unrecognized shape — don't attempt a blind replace
+                }
+            }
+        }
+
         if (!$create) {
             return false;
         }
@@ -769,10 +816,67 @@ class SqlImporter
         // (confirmed against WooCommerce's wp_wc_download_log), which
         // silently failed this CREATE with no error checked below it.
         $create_tmp = $this->helper->stripForeignKeyConstraints(str_replace(
-            $this->helper->backquote($wpdb->prefix . $source_table),
+            $create_source_name,
             $this->helper->backquote($tmp_table),
             $create
         ));
         return $wpdb->query($create_tmp) !== false;
+    }
+
+    /**
+     * Reads back the CREATE TABLE statement SqlExporter::exportTableChunk()
+     * writes at the very start of every full-backup table .sql file (as
+     * "/* TABLE: x *\/\nCREATE TABLE ...;\n\n") — the schema fallback
+     * ensureTempTable() needs when the destination has no live copy of this
+     * table to clone from at all. Bounded to the file's first ~64KB / 300
+     * lines so a malformed or unexpectedly huge file can't be read in full;
+     * any real CREATE TABLE statement is a tiny fraction of that. Returns ''
+     * (not an error — this is the expected, common case) for anything that
+     * doesn't start with a CREATE TABLE block, including every selective-
+     * export file and any full-backup file exported before this capture
+     * existed, both of which never carry one at all.
+     */
+    private function readCreateFromSqlFile(string $sql_file_path): string
+    {
+        $handle = @fopen($sql_file_path, 'r');
+        if (!$handle) {
+            return '';
+        }
+
+        $create      = '';
+        $found_start = false;
+        $lines_read  = 0;
+        $bytes_read  = 0;
+
+        while (!feof($handle) && $lines_read < 300 && $bytes_read < 65536) {
+            $line = fgets($handle);
+            if ($line === false) {
+                break;
+            }
+            $lines_read++;
+            $bytes_read += strlen($line);
+            $trimmed = rtrim($line);
+
+            if (!$found_start) {
+                if ($trimmed === '' || strncmp($trimmed, '/*', 2) === 0) {
+                    continue; // blank line or the "/* TABLE: x */" comment above it
+                }
+                if (strncasecmp($trimmed, 'CREATE TABLE', 12) !== 0) {
+                    break; // first real line isn't a CREATE — nothing to capture here
+                }
+                $found_start = true;
+            }
+
+            $create .= $trimmed . "\n";
+            if (substr($trimmed, -1) === ';') {
+                break;
+            }
+        }
+        fclose($handle);
+
+        if (!$found_start) {
+            return '';
+        }
+        return rtrim(rtrim($create), ';');
     }
 }

@@ -16,6 +16,7 @@ defined('ABSPATH') || exit;
 .deployguard-imp-status-superseded{background:#f0f0f1;color:#50575e}
 .deployguard-imp-status-restored{background:#e7f1fd;color:#0a4b78}
 .deployguard-imp-summary-toggle{background:none;border:none;padding:0;cursor:pointer;color:#2271b1;text-decoration:underline;font-size:inherit}
+.deployguard-imp-summary-toggle:focus-visible{outline:2px solid #2271b1;outline-offset:2px}
 .deployguard-imp-popup-overlay{display:none;position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.65);align-items:center;justify-content:center}
 .deployguard-imp-popup-overlay.deployguard-imp-popup-open{display:flex}
 .deployguard-imp-popup-dialog{background:#fff;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.35);width:480px;max-width:92vw;max-height:80vh;padding:20px 24px;display:flex;flex-direction:column;gap:10px}
@@ -31,7 +32,7 @@ defined('ABSPATH') || exit;
         <?php esc_html_e('A pending import\'s database changes can be accepted (finalized) or rolled back here. If left unresolved, it is automatically accepted after 24 hours. Rollback only reverts database tables/options — any files the import wrote to disk (media, plugin, or theme files) are not affected.', 'deployguard'); ?>
     </p>
 
-    <div id="deployguard-imp-loading">
+    <div id="deployguard-imp-loading" role="status" aria-live="polite">
         <p><?php esc_html_e('Loading imports…', 'deployguard'); ?></p>
     </div>
 
@@ -52,14 +53,14 @@ defined('ABSPATH') || exit;
                 </div>
                 <br class="clear">
             </div>
-            <div class="deployguard-list" id="deployguard-imports-table">
-                <div class="deployguard-list-header">
-                    <div class="deployguard-col deployguard-col-cb"></div>
-                    <div class="deployguard-col deployguard-col-created"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                    <div class="deployguard-col deployguard-col-type"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                    <div class="deployguard-col deployguard-col-summary"><?php esc_html_e('Summary', 'deployguard'); ?></div>
-                    <div class="deployguard-col deployguard-col-status"><?php esc_html_e('Status', 'deployguard'); ?></div>
-                    <div class="deployguard-col deployguard-col-resolution"><?php esc_html_e('Actions / Resolution', 'deployguard'); ?></div>
+            <div class="deployguard-list" id="deployguard-imports-table" role="table" aria-label="<?php esc_attr_e('Import History', 'deployguard'); ?>">
+                <div class="deployguard-list-header" role="row">
+                    <div class="deployguard-col deployguard-col-cb" role="columnheader"></div>
+                    <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'deployguard'); ?></div>
+                    <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'deployguard'); ?></div>
+                    <div class="deployguard-col deployguard-col-summary" role="columnheader"><?php esc_html_e('Summary', 'deployguard'); ?></div>
+                    <div class="deployguard-col deployguard-col-status" role="columnheader"><?php esc_html_e('Status', 'deployguard'); ?></div>
+                    <div class="deployguard-col deployguard-col-resolution" role="columnheader"><?php esc_html_e('Actions / Resolution', 'deployguard'); ?></div>
                 </div>
                 <div id="deployguard-imports-tbody"></div>
             </div>
@@ -70,16 +71,16 @@ defined('ABSPATH') || exit;
         <?php esc_html_e('No imports recorded yet.', 'deployguard'); ?>
     </p>
 
-    <div id="deployguard-imp-error" class="notice notice-error" style="display:none">
+    <div id="deployguard-imp-error" class="notice notice-error" role="alert" aria-live="assertive" tabindex="-1" style="display:none">
         <p id="deployguard-imp-error-msg"></p>
     </div>
 
-    <div id="deployguard-imp-notice" class="notice notice-success" style="display:none">
+    <div id="deployguard-imp-notice" class="notice notice-success" role="status" aria-live="polite" tabindex="-1" style="display:none">
         <p id="deployguard-imp-notice-msg"></p>
     </div>
 
     <div id="deployguard-imp-popup-overlay" class="deployguard-imp-popup-overlay">
-        <div class="deployguard-imp-popup-dialog">
+        <div class="deployguard-imp-popup-dialog" role="dialog" aria-modal="true" aria-labelledby="deployguard-imp-popup-title">
             <h2 id="deployguard-imp-popup-title"></h2>
             <div id="deployguard-imp-popup-body" class="deployguard-imp-popup-body"></div>
             <div class="deployguard-imp-popup-footer">

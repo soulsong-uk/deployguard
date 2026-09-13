@@ -99,14 +99,29 @@ class PluginOptionScanner
             }
             $literals = self::scanDirectory($dir);
             if (!empty($literals)) {
+                $theme = wp_get_theme(substr($key, strlen('theme:')));
                 $owners[$key] = [
                     'type'     => 'theme',
-                    'label'    => $key,
+                    // Human-readable display name (falls back to the internal
+                    // 'theme:{slug}' key if the theme's own Name header is
+                    // somehow empty) — used by DeployTracker's per-plugin
+                    // changed-settings breakdown; findOwner()'s 'key' below
+                    // remains the stable identifier for grouping/lookups.
+                    'label'    => ($theme->exists() && $theme->get('Name')) ? $theme->get('Name') : $key,
                     'literals' => $literals,
                     'prefixes' => self::derivePrefixes($literals),
                 ];
             }
         }
+
+        // get_plugins() isn't autoloaded outside wp-admin (this runs during a
+        // plain admin-ajax.php export tick), so it needs an explicit require —
+        // same guard pattern used elsewhere in this codebase wherever plugin
+        // header metadata is needed outside wp-admin proper.
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        $all_plugins = get_plugins();
 
         foreach (self::pluginDirectories() as $key => $dir) {
             if ((microtime(true) - $start) >= self::MAX_TOTAL_SCAN_SECONDS) {
@@ -116,7 +131,7 @@ class PluginOptionScanner
             if (!empty($literals)) {
                 $owners[$key] = [
                     'type'     => 'plugin',
-                    'label'    => $key,
+                    'label'    => $all_plugins[$key]['Name'] ?? $key,
                     'literals' => $literals,
                     'prefixes' => self::derivePrefixes($literals),
                 ];
@@ -131,19 +146,22 @@ class PluginOptionScanner
      * first across every owner, then Tier 2 derived-prefix match.
      *
      * @param array<string,array{type:string,label:string,literals:string[],prefixes:string[]}> $owners
-     * @return array{type:string,label:string}|null
+     * @return array{type:string,label:string,key:string,literals:string[],prefixes:string[]}|null
+     *         'key' is the stable owner_key (plugin file path or 'theme:{slug}')
+     *         the caller can use for grouping/lookups; 'label' is the
+     *         human-readable display name.
      */
     public static function findOwner(string $name, array $owners): ?array
     {
-        foreach ($owners as $owner) {
+        foreach ($owners as $key => $owner) {
             if (in_array($name, $owner['literals'], true)) {
-                return $owner;
+                return $owner + ['key' => $key];
             }
         }
-        foreach ($owners as $owner) {
+        foreach ($owners as $key => $owner) {
             foreach ($owner['prefixes'] as $prefix) {
                 if (strncmp($name, $prefix, strlen($prefix)) === 0) {
-                    return $owner;
+                    return $owner + ['key' => $key];
                 }
             }
         }
