@@ -42,8 +42,10 @@ class ThumbnailRegenAjax
         add_action('wp_ajax_deployguard_regen_thumbs_tick', [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_regen_thumbs_pause', [$this, 'ajax_pause']);
         add_action('wp_ajax_deployguard_regen_thumbs_cancel', [$this, 'ajax_cancel']);
+        add_action('wp_ajax_deployguard_regen_thumbs_dismiss', [$this, 'ajax_dismiss']);
         add_action('admin_bar_menu', [$this, 'maybeAddAdminBarNode'], 100);
         add_action('admin_enqueue_scripts', [$this, 'maybeEnqueueResumeScript']);
+        add_action('admin_enqueue_scripts', [$this, 'maybeEnqueueDismissScript']);
     }
 
     public function ajax_tick(): void
@@ -144,6 +146,19 @@ class ThumbnailRegenAjax
         $status['paused']        = false;
         $status['last_id']       = $next_last_id;
         $status['updated_at']    = time();
+        // Reported live: the admin-bar node used to just vanish the moment a
+        // run finished, whether the client that finally saw 'done' was the
+        // page that started it or regen-resume.js's own background recovery
+        // on some unrelated wp-admin page — "right now, it just vanishes
+        // with no way to see the result." Left set (not cleared by anything
+        // except ajax_dismiss() or a genuinely fresh start's own full
+        // $status reset above) so maybeAddAdminBarNode() keeps showing a
+        // completed summary — with a dismiss control — across page loads
+        // until the admin actually acknowledges it, not just until the tab
+        // that happened to see 'done' moves on.
+        if ($done) {
+            $status['completed_unseen'] = true;
+        }
         update_option(self::STATUS_OPTION, $status, false);
 
         $response = [
@@ -181,8 +196,19 @@ class ThumbnailRegenAjax
             // first tick without needing to already know the running total.
             // settings.js/import-wizard.js keep tracking their own client-side
             // totals as before; these are additive, not a behavior change.
+            // total_errors previously wasn't included even though $status
+            // itself already tracked it (line above) — regen-resume.js has
+            // no client-side error accumulation of its own (it only ever
+            // updates the admin-bar label's text from these same total_*
+            // fields), so its own completed-summary message needed this to
+            // exist at all. Also now the authoritative source the other two
+            // scripts' own completed-summary messages use, rather than each
+            // one's own separately-accumulated running tally, which two
+            // independent concurrent drivers (see maybeEnqueueResumeScript()'s
+            // own docblock on that exact scenario) could otherwise disagree on.
             'total_checked'          => $status['checked'],
             'total_regenerated'      => $status['regenerated'],
+            'total_errors'           => $status['errors'],
             'total_skipped'          => $status['skipped'],
             'total_unrepairable'     => $status['unrepairable'],
             'total_editor_incapable' => $status['editor_incapable'],
@@ -246,6 +272,26 @@ class ThumbnailRegenAjax
     }
 
     /**
+     * Clicking the "x" on the completed admin-bar node (see
+     * maybeAddAdminBarNode()'s own 'completed_unseen' branch and
+     * assets/js/regen-dismiss.js, which fires this) — the admin has seen
+     * the result, nothing left worth keeping. Deletes the persisted status
+     * outright rather than just clearing the one flag, matching
+     * ajax_cancel()'s own reasoning: a completed run's own counters have no
+     * further purpose once acknowledged, and leaving them around risks a
+     * future fresh start's own $status reset (the $last_id === 0 branch of
+     * ajax_tick()) being the only thing that ever actually clears them,
+     * which already works today regardless, so an explicit delete here is
+     * simpler than reasoning about a half-cleared status object.
+     */
+    public function ajax_dismiss(): void
+    {
+        AjaxGuard::verify();
+        delete_option(self::STATUS_OPTION);
+        wp_send_json_success(['dismissed' => true]);
+    }
+
+    /**
      * Cross-page admin-bar indicator for a regen still running in the
      * background — the manual button and the import-wizard's own live
      * progress text already cover the "I'm looking at the page that started
@@ -275,30 +321,69 @@ class ThumbnailRegenAjax
         }
 
         $status = (array) get_option(self::STATUS_OPTION, []);
-        if (empty($status['running'])) {
+        // Also renders once a run has finished but hasn't been dismissed yet
+        // (see ajax_tick()'s own comment on 'completed_unseen') — reported
+        // live: the node used to just vanish the moment a run finished, with
+        // no way to see the result afterward, whether or not the admin was
+        // even looking at the page that happened to see 'done' land.
+        if (empty($status['running']) && empty($status['completed_unseen'])) {
             return;
         }
 
         $checked     = (int) ($status['checked'] ?? 0);
         $regenerated = (int) ($status['regenerated'] ?? 0);
-        $label       = !empty($status['paused'])
-            ? sprintf(
-                /* translators: %1$d is the number of attachments checked so far, %2$d is the number regenerated so far. */
-                __('Image regeneration paused (%1$d checked, %2$d fixed)', 'deployguard'),
-                $checked,
-                $regenerated
-            )
-            : $this->formatBarLabel($checked, $regenerated);
 
+        if (!empty($status['completed_unseen'])) {
+            $label   = $this->formatCompletedBarLabel(
+                $regenerated,
+                (int) ($status['errors'] ?? 0),
+                (int) ($status['unrepairable'] ?? 0),
+                (int) ($status['editor_incapable'] ?? 0)
+            );
+            $icon    = 'dashicons-yes-alt';
+            $tooltip = __('Image regeneration finished — click the label to view on the Cleanup tab, or the × to dismiss this notice.', 'deployguard');
+        } else {
+            $label   = !empty($status['paused'])
+                ? sprintf(
+                    /* translators: %1$d is the number of attachments checked so far, %2$d is the number regenerated so far. */
+                    __('Image regeneration paused (%1$d checked, %2$d fixed)', 'deployguard'),
+                    $checked,
+                    $regenerated
+                )
+                : $this->formatBarLabel($checked, $regenerated);
+            $icon    = 'dashicons-format-image';
+            $tooltip = __('DeployGuard is regenerating missing image sizes in the background — click to view on the Cleanup tab.', 'deployguard');
+        }
+
+        // The dismiss "×" only ever does anything for the completed state
+        // (assets/js/regen-dismiss.js's delegated click handler targets
+        // .deployguard-regen-dismiss specifically) — rendered unconditionally
+        // here anyway, rather than only for $status['completed_unseen'],
+        // since a plain, inert <span> costs nothing and keeps this method's
+        // markup-building logic in one place instead of two near-duplicate
+        // 'title' strings. Deliberately a literal "×" TEXT character, not a
+        // dashicons icon-font glyph — reported live as an empty box, the
+        // classic missing-glyph symptom when an icon-font class doesn't
+        // resolve to a real codepoint in whatever cascade context this node
+        // happens to render in. A literal character has no
+        // font-loading/glyph-mapping dependency at all.
+        // Styled INLINE, not via assets/css/admin.css —
+        // that stylesheet is only enqueued on DeployGuard's own admin
+        // screens (AdminMenu::enqueueAssets()'s own $valid_hooks check),
+        // but this node (and therefore this dismiss control) can appear on
+        // ANY wp-admin page, matching the same inline-style approach
+        // already used for the node's own icon just before it.
+        $dismiss_style = 'display:inline-block;margin-left:8px;font-size:16px;line-height:32px;vertical-align:top;opacity:.65;cursor:pointer';
         $wp_admin_bar->add_node([
             'id'     => 'deployguard-thumbnail-regen',
             'parent' => 'top-secondary',
-            'title'  => '<span class="ab-icon dashicons dashicons-format-image" style="top:2px"></span><span class="ab-label">'
+            'title'  => '<span class="ab-icon dashicons ' . esc_attr($icon) . '" style="top:2px"></span><span class="ab-label">'
                 . esc_html($label)
-                . '</span>',
+                . '</span><span class="deployguard-regen-dismiss" style="' . esc_attr($dismiss_style) . '" role="button" tabindex="0" aria-label="'
+                . esc_attr__('Dismiss', 'deployguard') . '">&times;</span>',
             'href'   => admin_url('admin.php?page=deployguard-settings&tab=cleanup'),
             'meta'   => [
-                'title' => esc_attr__('DeployGuard is regenerating missing image sizes in the background — click to view on the Cleanup tab.', 'deployguard'),
+                'title' => esc_attr($tooltip),
             ],
         ]);
     }
@@ -317,6 +402,57 @@ class ThumbnailRegenAjax
             $checked,
             $regenerated
         );
+    }
+
+    /**
+     * Shared with import-wizard.js/settings.js/regen-resume.js (each
+     * duplicates this exact phrasing client-side, for the same reason
+     * formatBarLabel() above is duplicated there) — kept as one method so
+     * the PHP-rendered state (a fresh page load reached after the run
+     * already finished) and every JS-updated live state (whichever of the
+     * three scripts happened to see the final 'done' tick) can never drift
+     * apart in wording. $errors/$unrepairable/$editor_incapable are the
+     * SAME cumulative, server-authoritative totals ajax_tick() already
+     * persists and now also returns as total_errors/total_unrepairable/
+     * total_editor_incapable — deliberately not each caller's own
+     * independently-accumulated running tally, which two concurrent
+     * drivers (see maybeEnqueueResumeScript()'s own docblock) could
+     * otherwise disagree on.
+     */
+    private function formatCompletedBarLabel(int $regenerated, int $errors, int $unrepairable, int $editorIncapable): string
+    {
+        if ($regenerated === 0 && $errors === 0 && $editorIncapable === 0) {
+            return __('Image regeneration finished — nothing needed fixing.', 'deployguard');
+        }
+
+        $label = sprintf(
+            /* translators: %d is the number of attachments regenerated. */
+            __('Image regeneration finished — %d regenerated', 'deployguard'),
+            $regenerated
+        );
+        if ($errors > 0) {
+            $label .= ', ' . sprintf(
+                /* translators: %d is the number of attachments that could not be regenerated. */
+                __('%d could not be regenerated', 'deployguard'),
+                $errors
+            );
+            if ($unrepairable > 0) {
+                $label .= ' ' . sprintf(
+                    /* translators: %d is the number of attachments whose original file is missing, so they can never be fixed. */
+                    __('(%d permanently)', 'deployguard'),
+                    $unrepairable
+                );
+            }
+        }
+        if ($editorIncapable > 0) {
+            $label .= ', ' . sprintf(
+                /* translators: %d is the number of PDFs this server's image-editor setup can't generate a thumbnail for. */
+                __('%d PDF(s) need Ghostscript/a policy change', 'deployguard'),
+                $editorIncapable
+            );
+        }
+
+        return $label . '.';
     }
 
     /**
@@ -401,6 +537,38 @@ class ThumbnailRegenAjax
             'nonce'       => wp_create_nonce('deployguard_ajax'),
             'last_id'     => (int) ($status['last_id'] ?? 0),
             'label'       => $this->formatBarLabel((int) ($status['checked'] ?? 0), (int) ($status['regenerated'] ?? 0)),
+        ]);
+    }
+
+    /**
+     * Wires up the "×" dismiss control on the completed admin-bar node
+     * (see maybeAddAdminBarNode()'s own 'completed_unseen' branch) —
+     * unconditionally enqueued for every admin with the admin bar showing,
+     * not gated on the status option at all, unlike
+     * maybeEnqueueResumeScript() above: the completed node can appear on
+     * ANY wp-admin page at ANY time (whichever page happens to be open when
+     * the run that finishes it lands), so there's no single moment to
+     * decide "this page needs it" the way a stale-run check can for
+     * resuming. The script itself is tiny and does nothing at all unless a
+     * .deployguard-regen-dismiss element actually exists in the DOM to
+     * click, so enqueuing it unconditionally costs nothing in practice.
+     */
+    public function maybeEnqueueDismissScript(): void
+    {
+        if (!current_user_can('manage_options') || !is_admin_bar_showing()) {
+            return;
+        }
+
+        wp_enqueue_script(
+            'deployguard-regen-dismiss',
+            DEPLOYGUARD_PLUGIN_URL . 'assets/js/regen-dismiss.js',
+            [],
+            DEPLOYGUARD_VERSION,
+            true
+        );
+        wp_localize_script('deployguard-regen-dismiss', 'deployguardRegenDismiss', [
+            'ajax_url' => admin_url('admin-ajax.php'),
+            'nonce'    => wp_create_nonce('deployguard_ajax'),
         ]);
     }
 }

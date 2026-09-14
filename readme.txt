@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.67
+Stable tag: 1.8.68
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,10 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.68 =
+* Add: the "Regenerate Missing Image Sizes" admin-bar notice now stays visible with a summary and a dismiss "x" once a run finishes, instead of just vanishing
+* Fix: the admin-bar dismiss "x" showed as an empty box instead of an icon - it's now a plain text character with no icon-font dependency
 
 = 1.8.67 =
 * Add: an opt-in "Create or reset an admin account" step for Full Backup restores (Pro), on both the standalone installer and the in-admin Import Wizard, so you're never locked out after a restore replaces your user accounts

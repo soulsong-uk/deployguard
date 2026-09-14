@@ -877,10 +877,15 @@
                     showFileOnlyDoneScreen(S.coreRestoredTitle, S.coreRestoredText);
                 } else if (isMediaBackup) {
                     showFileOnlyDoneScreen(S.mediaFilesRestoredTitle, S.mediaFilesRestoredText);
-                    // See ImportManager::tickBackupRestore()'s 'done' case — set
-                    // when this package's "Include Generated Image Sizes" was
-                    // unchecked, so restored files need their thumbnails rebuilt.
-                    if (data.regen_thumbs) { pollThumbnailRegen(0); }
+                    // data.regen_thumbs (see ImportManager::tickBackupRestore()'s
+                    // 'done' case — set when this package's "Include Generated
+                    // Image Sizes" was unchecked, so restored files need their
+                    // thumbnails rebuilt) is picked up by the SHARED check below,
+                    // not here — reported live: this branch used to ALSO call
+                    // pollThumbnailRegen(0) directly, so a media-only-originals
+                    // import called it twice (once here, once from the shared
+                    // check), logging "This backup was made without generated
+                    // image sizes…" in the log twice for the same single run.
                 } else if (data.auto_applied) {
                     // Selective import with nothing staged in tmp tables (a files/settings-
                     // only package, or post types/menus both deselected) — tickSwapPreview()
@@ -894,14 +899,35 @@
                     renderPostImportWarnings(data.warnings);
                     document.getElementById('deployguard-done-title').textContent = S.importCompleteTitle;
                     if (data.options_changed) {
+                        // Reported live: "an import with no pages, just settings and
+                        // roles does not present an accept button - however, in
+                        // imports there is the possibility to accept and rollback."
+                        // A real pending decision genuinely exists here — swap()
+                        // (called internally by tickSwapPreview() for this exact
+                        // case) already ran the same TableSwapper::upsert()/
+                        // ImportHistory::record() pending-backup mechanism every
+                        // other import path uses, and ImportManager::accept() is
+                        // fully generic (keyed on that same persisted state, not on
+                        // how it got there) — so Accept works correctly here with
+                        // no backend change needed. Rollback was already
+                        // conditionally shown for this exact case; Accept, the
+                        // decision note (which explains the 24h auto-accept and the
+                        // Imports-page fallback), and pendingDecision (the
+                        // "leave without finishing" warning) were not — all three
+                        // now follow the same options_changed condition Rollback
+                        // already used, instead of being unconditionally suppressed
+                        // just below regardless of it.
+                        pendingDecision = true;
                         document.getElementById('deployguard-done-text').textContent = S.settingsAppliedDirectlyText;
                         document.getElementById('deployguard-btn-rollback').style.display = '';
+                        document.getElementById('deployguard-btn-accept').style.display   = '';
+                        document.getElementById('deployguard-done-decision-note').style.display = '';
                     } else {
                         document.getElementById('deployguard-done-text').textContent  = S.nothingToReviewText;
                         document.getElementById('deployguard-btn-rollback').style.display = 'none';
+                        document.getElementById('deployguard-btn-accept').style.display   = 'none';
+                        document.getElementById('deployguard-done-decision-note').style.display = 'none';
                     }
-                    document.getElementById('deployguard-btn-accept').style.display   = 'none';
-                    document.getElementById('deployguard-done-decision-note').style.display = 'none';
                 } else {
                     renderImportSummary(manifest, lastPreview);
                     updateProgress(100, S.completeLabel);
@@ -909,11 +935,15 @@
                 document.getElementById('deployguard-done-wrap').style.display = '';
                 maybeShowDiviCacheNote();
                 scrollToPanelTop();
-                // Covers the auto-applied path (tickSwapPreview() calling
-                // swap() internally when there's nothing to preview) — the
-                // two explicit "Confirm" button handlers below cover the
-                // interactive Preview -> Confirm & Apply path themselves,
-                // since that one never reaches this generic polling branch.
+                // The single, canonical place this whole 'done' branch kicks off
+                // a background regen — covers isMediaBackup and the auto-applied
+                // path (tickSwapPreview() calling swap() internally when there's
+                // nothing to preview) alike; a no-op for isPluginBackup/
+                // isThemeBackup/isCoreBackup, which never set data.regen_thumbs at
+                // all. The two explicit "Confirm" button handlers below cover the
+                // interactive Preview -> Confirm & Apply path themselves (each with
+                // their own single call, same reasoning), since that path never
+                // reaches this generic polling branch.
                 if (data.regen_thumbs) {
                     pollThumbnailRegen(0);
                 }
@@ -1371,9 +1401,82 @@
         parent.appendChild(li);
     }
 
-    function removeAdminBarNode() {
+    /**
+     * Reported live: "add some notification that the media regeneration
+     * has completed - a clearable message in the admin bar would be best
+     * if possible - right now, it just vanishes with no way to see the
+     * result." The node used to simply be removed outright the moment a
+     * run finished — this instead turns it into a completed summary with a
+     * dismiss "×", mirroring exactly what ThumbnailRegenAjax::
+     * maybeAddAdminBarNode()'s own 'completed_unseen' branch would render
+     * on a fresh page load (see that method's own docblock — the wording
+     * must stay in sync between PHP and every place this is duplicated in
+     * JS, same convention as upsertAdminBarNode()/formatBarLabel() above).
+     * The "×" itself is wired up by assets/js/regen-dismiss.js via event
+     * delegation, not here — this function only has to build the right
+     * markup, not know anything about how dismissal works.
+     */
+    function showCompletedAdminBarNode(label) {
         var li = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
-        if (li && li.parentNode) { li.parentNode.removeChild(li); }
+        if (!li) {
+            var parent = document.getElementById('wp-admin-bar-top-secondary');
+            if (!parent || typeof deployguard === 'undefined' || !deployguard.admin_url) { return; }
+            li = document.createElement('li');
+            li.id = 'wp-admin-bar-deployguard-thumbnail-regen';
+            var newA = document.createElement('a');
+            newA.className = 'ab-item';
+            newA.href = deployguard.admin_url + 'admin.php?page=deployguard-settings&tab=cleanup';
+            li.appendChild(newA);
+            parent.appendChild(li);
+        }
+        var a = li.querySelector('a');
+        if (!a) { return; }
+        a.innerHTML = '';
+        var icon = document.createElement('span');
+        icon.className = 'ab-icon dashicons dashicons-yes-alt';
+        icon.style.top = '2px';
+        var labelSpan = document.createElement('span');
+        labelSpan.className = 'ab-label';
+        labelSpan.textContent = label;
+        var dismiss = document.createElement('span');
+        dismiss.className = 'deployguard-regen-dismiss';
+        // A literal "×" TEXT character, not a dashicons glyph — reported
+        // live as an empty box (the classic missing-glyph symptom when an
+        // icon-font class doesn't resolve to a real codepoint in whatever
+        // cascade context this node happens to render in). A literal
+        // character has no font-loading/glyph-mapping dependency at all.
+        // Styled inline, not via admin.css — that stylesheet is only
+        // enqueued on DeployGuard's own screens, but this node can appear
+        // on any wp-admin page (see ThumbnailRegenAjax::
+        // maybeAddAdminBarNode()'s own matching comment).
+        dismiss.textContent = '×';
+        dismiss.style.cssText = 'display:inline-block;margin-left:8px;font-size:16px;line-height:32px;vertical-align:top;opacity:.65;cursor:pointer';
+        dismiss.setAttribute('role', 'button');
+        dismiss.setAttribute('tabindex', '0');
+        dismiss.setAttribute('aria-label', 'Dismiss');
+        a.appendChild(icon);
+        a.appendChild(labelSpan);
+        a.appendChild(dismiss);
+    }
+
+    /**
+     * Same wording as ThumbnailRegenAjax::formatCompletedBarLabel() — kept
+     * in sync by hand, same established convention as formatBarLabel()'s
+     * own JS duplicates.
+     */
+    function formatCompletedBarLabel(regenerated, errors, unrepairable, editorIncapable) {
+        if (regenerated === 0 && errors === 0 && editorIncapable === 0) {
+            return 'Image regeneration finished — nothing needed fixing.';
+        }
+        var label = 'Image regeneration finished — ' + regenerated + ' regenerated';
+        if (errors > 0) {
+            label += ', ' + errors + ' could not be regenerated';
+            if (unrepairable > 0) { label += ' (' + unrepairable + ' permanently)'; }
+        }
+        if (editorIncapable > 0) {
+            label += ', ' + editorIncapable + ' PDF(s) need Ghostscript/a policy change';
+        }
+        return label + '.';
     }
 
     function pollThumbnailRegen(lastId, totalChecked, totalRegenerated, totalErrors, totalSkipped, totalUnrepairable, totalEditorIncapable) {
@@ -1469,7 +1572,12 @@
                         statusEl.style.display = 'none';
                     }
                 }
-                removeAdminBarNode();
+                showCompletedAdminBarNode(formatCompletedBarLabel(
+                    data.total_regenerated || 0,
+                    data.total_errors || 0,
+                    data.total_unrepairable || 0,
+                    data.total_editor_incapable || 0
+                ));
                 return;
             }
             if (statusEl) { statusEl.textContent = S.regenThumbsProgress(totalChecked, totalRegenerated); }

@@ -1921,6 +1921,14 @@
     wirePackageNameField('deployguard-package-name-full', 'deployguard_pkgname_full', 'dg-' + deployguardDomainRoot + '-full-backup');
     wirePackageNameField('deployguard-package-name-plugin', 'deployguard_pkgname_plugin', 'dg-' + deployguardDomainRoot + '-plugin-backup');
     wirePackageNameField('deployguard-package-name-theme', 'deployguard_pkgname_theme', 'dg-' + deployguardDomainRoot + '-theme-backup');
+    // Media Backup's own package-name field existed in the markup (same
+    // shape as full/plugin/theme's) but was never actually wired up here —
+    // it sat with only a static grey placeholder, never a real, editable,
+    // domain-prefixed default value the way the other three already had.
+    // Reported live: "make it so that the default package name can be
+    // edited and it's automatically prefixed by the Domain root override
+    // in admin settings."
+    wirePackageNameField('deployguard-package-name-media', 'deployguard_pkgname_media', 'dg-' + deployguardDomainRoot + '-media-backup');
 
     // ── Ext-filter helpers ────────────────────────────────────────────
 

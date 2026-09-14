@@ -106,6 +106,85 @@
         if (li && li.parentNode) { li.parentNode.removeChild(li); }
     }
 
+    /**
+     * Reported live: "add some notification that the media regeneration
+     * has completed - a clearable message in the admin bar would be best
+     * if possible - right now, it just vanishes with no way to see the
+     * result." Used only for a genuinely successful 'done' below — Cancel
+     * and a failed tick response still call removeAdminBarNode() above
+     * outright (nothing worth showing a completed summary for in either
+     * case). Turns the node into a completed summary with a dismiss "×"
+     * instead of deleting it, mirroring exactly what ThumbnailRegenAjax::
+     * maybeAddAdminBarNode()'s own 'completed_unseen' branch would render
+     * on a fresh page load — the wording must stay in sync between PHP and
+     * every place this is duplicated in JS (import-wizard.js/regen-
+     * resume.js too), same established convention as upsertAdminBarNode()/
+     * formatBarLabel() above. The "×" itself is wired up by assets/js/
+     * regen-dismiss.js via event delegation, not here.
+     */
+    function showCompletedAdminBarNode(label) {
+        var li = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
+        if (!li) {
+            var parent = document.getElementById('wp-admin-bar-top-secondary');
+            if (!parent || typeof deployguard === 'undefined' || !deployguard.admin_url) { return; }
+            li = document.createElement('li');
+            li.id = 'wp-admin-bar-deployguard-thumbnail-regen';
+            var newA = document.createElement('a');
+            newA.className = 'ab-item';
+            newA.href = deployguard.admin_url + 'admin.php?page=deployguard-settings&tab=cleanup';
+            li.appendChild(newA);
+            parent.appendChild(li);
+        }
+        var a = li.querySelector('a');
+        if (!a) { return; }
+        a.innerHTML = '';
+        var icon = document.createElement('span');
+        icon.className = 'ab-icon dashicons dashicons-yes-alt';
+        icon.style.top = '2px';
+        var labelSpan = document.createElement('span');
+        labelSpan.className = 'ab-label';
+        labelSpan.textContent = label;
+        var dismiss = document.createElement('span');
+        dismiss.className = 'deployguard-regen-dismiss';
+        // A literal "×" TEXT character, not a dashicons glyph — reported
+        // live as an empty box (the classic missing-glyph symptom when an
+        // icon-font class doesn't resolve to a real codepoint in whatever
+        // cascade context this node happens to render in). A literal
+        // character has no font-loading/glyph-mapping dependency at all.
+        // Styled inline, not via admin.css — that stylesheet is only
+        // enqueued on DeployGuard's own screens, but this node can appear
+        // on any wp-admin page (see ThumbnailRegenAjax::
+        // maybeAddAdminBarNode()'s own matching comment).
+        dismiss.textContent = '×';
+        dismiss.style.cssText = 'display:inline-block;margin-left:8px;font-size:16px;line-height:32px;vertical-align:top;opacity:.65;cursor:pointer';
+        dismiss.setAttribute('role', 'button');
+        dismiss.setAttribute('tabindex', '0');
+        dismiss.setAttribute('aria-label', 'Dismiss');
+        a.appendChild(icon);
+        a.appendChild(labelSpan);
+        a.appendChild(dismiss);
+    }
+
+    /**
+     * Same wording as ThumbnailRegenAjax::formatCompletedBarLabel() — kept
+     * in sync by hand, same established convention as formatBarLabel()'s
+     * own JS duplicates.
+     */
+    function formatCompletedBarLabel(regenerated, errors, unrepairable, editorIncapable) {
+        if (regenerated === 0 && errors === 0 && editorIncapable === 0) {
+            return 'Image regeneration finished — nothing needed fixing.';
+        }
+        var label = 'Image regeneration finished — ' + regenerated + ' regenerated';
+        if (errors > 0) {
+            label += ', ' + errors + ' could not be regenerated';
+            if (unrepairable > 0) { label += ' (' + unrepairable + ' permanently)'; }
+        }
+        if (editorIncapable > 0) {
+            label += ', ' + editorIncapable + ' PDF(s) need Ghostscript/a policy change';
+        }
+        return label + '.';
+    }
+
     // Renders as one line per array entry (real <br> line breaks, not just
     // spaces) — each of these is its own distinct piece of information
     // (the headline count, then separately whatever went wrong and why),
@@ -223,7 +302,12 @@
                     running = false;
                     setUiState('idle');
                     setStatusLines(finalMessageLines());
-                    removeAdminBarNode();
+                    showCompletedAdminBarNode(formatCompletedBarLabel(
+                        data.total_regenerated || 0,
+                        data.total_errors || 0,
+                        data.total_unrepairable || 0,
+                        data.total_editor_incapable || 0
+                    ));
                     return;
                 }
 
