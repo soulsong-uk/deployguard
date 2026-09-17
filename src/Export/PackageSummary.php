@@ -58,6 +58,12 @@ class PackageSummary
     private static function pluginsCategory(array $manifest): ?array
     {
         $items = [];
+        // Only the selective branch below sets this — plugin_backup/
+        // full_backup packages exist specifically to bundle plugins, so a
+        // genuinely empty list there is still worth surfacing as-is. See
+        // the empty-check just below the branches for why selective mode
+        // needs different treatment.
+        $selective_branch = false;
 
         if (isset($manifest['plugin_backup']) && is_array($manifest['plugin_backup'])) {
             $section  = $manifest['plugin_backup'];
@@ -118,6 +124,7 @@ class PackageSummary
             // name/version (unlike a bare bundled slug, which has neither),
             // use those when available rather than falling back to the slug
             // for every item unconditionally as before.
+            $selective_branch = true;
             $repo_map = (array) ($manifest['content']['plugins_from_repo'] ?? []);
             $slugs = array_unique(array_merge(
                 array_map('strval', (array) $manifest['content']['plugin_slugs']),
@@ -133,6 +140,16 @@ class PackageSummary
                 ];
             }
         } else {
+            return null;
+        }
+
+        // Selective mode always writes content.plugin_slugs (even as []) —
+        // ManifestBuilder writes it unconditionally, so its mere presence
+        // isn't evidence the user selected anything plugin-related. Reported
+        // live: a Navigation Menus-only selective export showed a phantom
+        // "0 plugins (0 bundled, 0 from WordPress.org)" row for exactly this
+        // reason. plugin_backup/full_backup packages don't hit this branch.
+        if ($selective_branch && $items === []) {
             return null;
         }
 
@@ -159,6 +176,9 @@ class PackageSummary
     private static function themesCategory(array $manifest): ?array
     {
         $items = [];
+        // Only the selective branch below sets this — see pluginsCategory()'s
+        // identical flag for why theme_backup keeps showing even when empty.
+        $selective_branch = false;
 
         if (isset($manifest['theme_backup']) && is_array($manifest['theme_backup'])) {
             foreach ((array) ($manifest['theme_backup']['themes'] ?? []) as $t) {
@@ -174,11 +194,18 @@ class PackageSummary
                 ];
             }
         } elseif (isset($manifest['content']) && is_array($manifest['content']) && array_key_exists('theme_slugs', $manifest['content'])) {
+            $selective_branch = true;
             foreach ((array) $manifest['content']['theme_slugs'] as $slug) {
                 $slug    = (string) $slug;
                 $items[] = ['slug' => $slug, 'name' => $slug, 'version' => null, 'source' => 'bundled'];
             }
         } else {
+            return null;
+        }
+
+        // Same reasoning as pluginsCategory()'s identical check — selective
+        // mode always writes content.theme_slugs, even as [].
+        if ($selective_branch && $items === []) {
             return null;
         }
 
@@ -193,6 +220,19 @@ class PackageSummary
      * without a ManifestBuilder schema change (recording post_ids grouped
      * by type at export time) — out of scope here. Same honesty for
      * term_ids/attachment_ids: real IDs, no titles/filenames recorded.
+     *
+     * include_menus/menu_location_count are carried through so the client
+     * can tell a menus-only job (content.post_types === [] and
+     * content.include_menus === true — ExportManager::tickSqlPosts() only
+     * ever exports nav_menu_item/wp_navigation in that shape, and
+     * tickSqlTerms()'s 'menu' stage only ever exports nav_menu terms) from
+     * a genuine posts/pages export, and render "N navigation menus (M menu
+     * items)" instead of the generic "N posts/page(s)/item(s)" + "N terms
+     * (menus, categories, tags, etc.)" wording. Reported live: a Navigation
+     * Menus-only selective export's "View Contents" told the user it
+     * contained 104 posts and 7 taxonomy terms — every one of those rows
+     * was in fact a nav_menu_item/wp_navigation post or a nav_menu term
+     * (confirmed against a real exported package), just mislabeled.
      */
     private static function postsCategory(array $manifest): ?array
     {
@@ -214,13 +254,15 @@ class PackageSummary
         $attachment_ids = array_values((array) ($content['attachment_ids'] ?? []));
 
         return [
-            'post_count'       => count($post_ids),
-            'post_types'       => $post_types,
-            'post_ids'         => $post_ids,
-            'term_count'       => count($term_ids),
-            'term_ids'         => $term_ids,
-            'attachment_count' => count($attachment_ids),
-            'attachment_ids'   => $attachment_ids,
+            'post_count'          => count($post_ids),
+            'post_types'          => $post_types,
+            'post_ids'            => $post_ids,
+            'term_count'          => count($term_ids),
+            'term_ids'            => $term_ids,
+            'attachment_count'    => count($attachment_ids),
+            'attachment_ids'      => $attachment_ids,
+            'include_menus'       => !empty($content['include_menus']),
+            'menu_location_count' => count((array) ($content['menu_locations'] ?? [])),
         ];
     }
 
@@ -307,6 +349,12 @@ class PackageSummary
             return null;
         }
         $keys = array_values((array) $manifest['options_keys']);
+        // ManifestBuilder writes options_keys unconditionally in selective
+        // mode, even as [] — same reasoning as pluginsCategory()/
+        // themesCategory()'s selective-branch empty check.
+        if ($keys === []) {
+            return null;
+        }
 
         return ['count' => count($keys), 'items' => $keys];
     }

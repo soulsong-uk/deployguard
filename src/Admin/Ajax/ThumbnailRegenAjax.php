@@ -334,14 +334,17 @@ class ThumbnailRegenAjax
         $regenerated = (int) ($status['regenerated'] ?? 0);
 
         if (!empty($status['completed_unseen'])) {
-            $label   = $this->formatCompletedBarLabel(
-                $regenerated,
-                (int) ($status['errors'] ?? 0),
-                (int) ($status['unrepairable'] ?? 0),
-                (int) ($status['editor_incapable'] ?? 0)
-            );
+            // Reported live: the full breakdown (regenerated/errors/
+            // unrepairable/editor-incapable counts) made this admin-bar
+            // message too long. Now a fixed, short label — the actual
+            // detail moved to the Cleanup tab instead (see
+            // AdminMenu::enqueueAssets()'s regen_status localization and
+            // settings.js's initFromPersistedStatus(), which restores the
+            // same detail — with its own dismiss "x" — from this exact
+            // $status data on a fresh page load).
+            $label   = __('Regeneration Finished', 'deployguard');
             $icon    = 'dashicons-yes-alt';
-            $tooltip = __('Image regeneration finished — click the label to view on the Cleanup tab, or the × to dismiss this notice.', 'deployguard');
+            $tooltip = __('Image regeneration finished — click the label for details on the Cleanup tab, or the × to dismiss this notice.', 'deployguard');
         } else {
             $label   = !empty($status['paused'])
                 ? sprintf(
@@ -402,57 +405,6 @@ class ThumbnailRegenAjax
             $checked,
             $regenerated
         );
-    }
-
-    /**
-     * Shared with import-wizard.js/settings.js/regen-resume.js (each
-     * duplicates this exact phrasing client-side, for the same reason
-     * formatBarLabel() above is duplicated there) — kept as one method so
-     * the PHP-rendered state (a fresh page load reached after the run
-     * already finished) and every JS-updated live state (whichever of the
-     * three scripts happened to see the final 'done' tick) can never drift
-     * apart in wording. $errors/$unrepairable/$editor_incapable are the
-     * SAME cumulative, server-authoritative totals ajax_tick() already
-     * persists and now also returns as total_errors/total_unrepairable/
-     * total_editor_incapable — deliberately not each caller's own
-     * independently-accumulated running tally, which two concurrent
-     * drivers (see maybeEnqueueResumeScript()'s own docblock) could
-     * otherwise disagree on.
-     */
-    private function formatCompletedBarLabel(int $regenerated, int $errors, int $unrepairable, int $editorIncapable): string
-    {
-        if ($regenerated === 0 && $errors === 0 && $editorIncapable === 0) {
-            return __('Image regeneration finished — nothing needed fixing.', 'deployguard');
-        }
-
-        $label = sprintf(
-            /* translators: %d is the number of attachments regenerated. */
-            __('Image regeneration finished — %d regenerated', 'deployguard'),
-            $regenerated
-        );
-        if ($errors > 0) {
-            $label .= ', ' . sprintf(
-                /* translators: %d is the number of attachments that could not be regenerated. */
-                __('%d could not be regenerated', 'deployguard'),
-                $errors
-            );
-            if ($unrepairable > 0) {
-                $label .= ' ' . sprintf(
-                    /* translators: %d is the number of attachments whose original file is missing, so they can never be fixed. */
-                    __('(%d permanently)', 'deployguard'),
-                    $unrepairable
-                );
-            }
-        }
-        if ($editorIncapable > 0) {
-            $label .= ', ' . sprintf(
-                /* translators: %d is the number of PDFs this server's image-editor setup can't generate a thumbnail for. */
-                __('%d PDF(s) need Ghostscript/a policy change', 'deployguard'),
-                $editorIncapable
-            );
-        }
-
-        return $label . '.';
     }
 
     /**

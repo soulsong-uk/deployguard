@@ -135,9 +135,26 @@
         }
         if (key === 'posts') {
             var html = '';
-            if (cat.post_types.length) { html += '<p>' + escHtml(S.postTypesLine(cat.post_types)) + '</p>'; }
-            html += renderIdList(cat.post_ids);
-            if (cat.term_count) { html += '<p>' + escHtml(S.termCountLine(cat.term_count)) + '</p>' + renderIdList(cat.term_ids); }
+            // Menus-only shape (see PackageSummary::postsCategory()'s own
+            // docblock) — every post/term here is menu-related, so label
+            // them as such instead of the generic post/term wording (which
+            // reported live left a bare, unlabeled list of 104 IDs with no
+            // indication they were menu items at all).
+            if (cat.include_menus && !cat.post_types.length) {
+                html += '<p>' + escHtml(S.menuCountLabel(cat.term_count)) + '</p>' + renderIdList(cat.term_ids);
+                html += '<p>' + escHtml(S.menuItemCountLabel(cat.post_count)) + '</p>' + renderIdList(cat.post_ids);
+                if (cat.menu_location_count) { html += '<p>' + escHtml(S.menuLocationCountLine(cat.menu_location_count)) + '</p>'; }
+            } else {
+                if (cat.post_types.length) { html += '<p>' + escHtml(S.postTypesLine(cat.post_types)) + '</p>'; }
+                html += renderIdList(cat.post_ids);
+                if (cat.term_count) { html += '<p>' + escHtml(S.termCountLine(cat.term_count)) + '</p>' + renderIdList(cat.term_ids); }
+                // Mixed case: menus included alongside real post types — the
+                // totals above already fold in menu items/nav_menu terms
+                // (see PackageSummary::postsCategory()'s docblock on why
+                // there's no per-ID type mapping to split them cleanly), so
+                // just note it rather than re-framing the whole section.
+                if (cat.include_menus) { html += '<p class="description">' + escHtml(S.menuMixedNote) + '</p>'; }
+            }
             if (cat.attachment_count) { html += '<p>' + escHtml(S.attachmentCountLine(cat.attachment_count)) + '</p>' + renderIdList(cat.attachment_ids); }
             return html;
         }

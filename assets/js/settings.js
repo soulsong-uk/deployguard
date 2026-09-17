@@ -9,6 +9,8 @@
     var cancelBtn = document.getElementById('deployguard-regen-thumbs-cancel-btn');
     var statusEl = document.getElementById('deployguard-regen-thumbs-status');
     var noteEl = document.getElementById('deployguard-regen-thumbs-note');
+    var resultsEl = document.getElementById('deployguard-regen-thumbs-results');
+    var resultsTextEl = document.getElementById('deployguard-regen-thumbs-results-text');
     var totalRegenerated = 0;
     var totalChecked = 0;
     var totalErrors = 0;
@@ -165,24 +167,36 @@
         a.appendChild(dismiss);
     }
 
-    /**
-     * Same wording as ThumbnailRegenAjax::formatCompletedBarLabel() — kept
-     * in sync by hand, same established convention as formatBarLabel()'s
-     * own JS duplicates.
-     */
-    function formatCompletedBarLabel(regenerated, errors, unrepairable, editorIncapable) {
-        if (regenerated === 0 && errors === 0 && editorIncapable === 0) {
-            return 'Image regeneration finished — nothing needed fixing.';
-        }
-        var label = 'Image regeneration finished — ' + regenerated + ' regenerated';
-        if (errors > 0) {
-            label += ', ' + errors + ' could not be regenerated';
-            if (unrepairable > 0) { label += ' (' + unrepairable + ' permanently)'; }
-        }
-        if (editorIncapable > 0) {
-            label += ', ' + editorIncapable + ' PDF(s) need Ghostscript/a policy change';
-        }
-        return label + '.';
+    // Reported live: the admin-bar's completed message ("Image regeneration
+    // finished — N regenerated, N could not be regenerated (N permanently),
+    // N PDF(s) need Ghostscript/a policy change.") was too long. The bar now
+    // shows a fixed "Regeneration Finished" label (see the 'done' branch of
+    // tick() below and ThumbnailRegenAjax::maybeAddAdminBarNode()'s own
+    // matching change) — this exact breakdown moved here instead, into its
+    // own dismissible box, driven by finalMessageLines() (already existed,
+    // previously only ever shown transiently in statusEl while this same
+    // page happened to be the one driving the run to completion).
+    function showResults(lines) {
+        if (!resultsEl || !resultsTextEl) { return; }
+        resultsTextEl.textContent = '';
+        lines.forEach(function (line, i) {
+            if (i > 0) { resultsTextEl.appendChild(document.createElement('br')); }
+            resultsTextEl.appendChild(document.createTextNode(line));
+        });
+        resultsEl.style.display = '';
+    }
+
+    // Called both by the results box's own dismiss "×" (via
+    // assets/js/regen-dismiss.js's shared delegated handler — see the
+    // template's own comment on why that one script covers both the
+    // admin-bar node's "×" and this one) and by the "Regenerate Missing
+    // Image Sizes" button's click handler, so a stale prior run's results
+    // never linger once a new pass actually starts ("Auto clear it if there
+    // is another Regenerate run").
+    function hideResults() {
+        if (!resultsEl || !resultsTextEl) { return; }
+        resultsEl.style.display = 'none';
+        resultsTextEl.textContent = '';
     }
 
     // Renders as one line per array entry (real <br> line breaks, not just
@@ -301,13 +315,12 @@
                 if (data.done) {
                     running = false;
                     setUiState('idle');
-                    setStatusLines(finalMessageLines());
-                    showCompletedAdminBarNode(formatCompletedBarLabel(
-                        data.total_regenerated || 0,
-                        data.total_errors || 0,
-                        data.total_unrepairable || 0,
-                        data.total_editor_incapable || 0
-                    ));
+                    // Live progress text is no longer needed once finished —
+                    // the actual breakdown now lives in the results box
+                    // below (see showResults()'s own comment on why).
+                    statusEl.textContent = '';
+                    showResults(finalMessageLines());
+                    showCompletedAdminBarNode('Regeneration Finished');
                     return;
                 }
 
@@ -350,6 +363,7 @@
         setUiState('running');
         statusEl.textContent = 'Starting…';
         if (noteEl) { noteEl.style.display = 'none'; }
+        hideResults(); // a previous run's results, if any, are stale the moment a new pass starts
         upsertAdminBarNode('Regenerating images… (starting)');
         tick(0);
     });
@@ -425,7 +439,27 @@
     // ajax_cancel() own, read once at page-render time (see AdminMenu.php).
     (function initFromPersistedStatus() {
         var s = (typeof deployguard !== 'undefined') ? deployguard.regen_status : null;
-        if (!s || !s.running) { return; }
+        if (!s) { return; }
+
+        if (!s.running) {
+            // Not running, but a completed run's results haven't been
+            // dismissed yet — restore the SAME results box a same-page
+            // completion would have shown (see tick()'s own 'done' branch),
+            // so this detail is genuinely available on the Cleanup tab
+            // regardless of which script (this page, regen-resume.js, or
+            // the Import Wizard's own post-restore poll) happened to be the
+            // one to see the run finish.
+            if (s.completed_unseen) {
+                totalChecked = s.checked;
+                totalRegenerated = s.regenerated;
+                totalErrors = s.errors;
+                totalSkipped = s.skipped;
+                totalUnrepairable = s.unrepairable;
+                totalEditorIncapable = s.editor_incapable;
+                showResults(finalMessageLines());
+            }
+            return;
+        }
 
         // A page load found a run already in progress — from here on this
         // page's own tally can no longer be trusted as the complete picture

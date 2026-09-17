@@ -62,33 +62,25 @@
                     // where the admin already navigated away from whatever
                     // page started the run, so it landing on 'done' here
                     // and just deleting the node used to make the result
-                    // genuinely vanish with nobody watching. Same wording as
-                    // ThumbnailRegenAjax::formatCompletedBarLabel() — kept
-                    // in sync by hand, same established convention as
-                    // formatBarLabel()'s own JS duplicates above. The "×"
+                    // genuinely vanish with nobody watching.
+                    //
+                    // Follow-up, reported live: the full breakdown (counts
+                    // for regenerated/errors/unrepairable/editor-incapable)
+                    // made this label too long. Now a fixed, short label —
+                    // same wording as ThumbnailRegenAjax::
+                    // maybeAddAdminBarNode()'s own completed-state branch,
+                    // kept in sync by hand, same established convention as
+                    // formatBarLabel()'s own JS duplicates above. The actual
+                    // breakdown lives on the Cleanup tab instead now (see
+                    // settings.js's showResults()/initFromPersistedStatus(),
+                    // reading the same persisted status this run just wrote
+                    // — no separate plumbing needed here for that). The "×"
                     // dismiss control is wired up by assets/js/
                     // regen-dismiss.js via event delegation, not here.
                     var node = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
                     var a = node ? node.querySelector('a') : null;
                     if (a) {
-                        var regenerated = data.total_regenerated || 0;
-                        var errors = data.total_errors || 0;
-                        var unrepairable = data.total_unrepairable || 0;
-                        var editorIncapable = data.total_editor_incapable || 0;
-                        var label;
-                        if (regenerated === 0 && errors === 0 && editorIncapable === 0) {
-                            label = 'Image regeneration finished — nothing needed fixing.';
-                        } else {
-                            label = 'Image regeneration finished — ' + regenerated + ' regenerated';
-                            if (errors > 0) {
-                                label += ', ' + errors + ' could not be regenerated';
-                                if (unrepairable > 0) { label += ' (' + unrepairable + ' permanently)'; }
-                            }
-                            if (editorIncapable > 0) {
-                                label += ', ' + editorIncapable + ' PDF(s) need Ghostscript/a policy change';
-                            }
-                            label += '.';
-                        }
+                        var label = 'Regeneration Finished';
                         a.innerHTML = '';
                         var icon = document.createElement('span');
                         icon.className = 'ab-icon dashicons dashicons-yes-alt';

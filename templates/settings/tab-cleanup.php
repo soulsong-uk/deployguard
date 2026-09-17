@@ -28,6 +28,22 @@ defined('ABSPATH') || exit;
      #deployguard-regen-thumbs-status, so a new pass's normal "Checking…"
      text doesn't immediately overwrite/hide it. -->
 <p id="deployguard-regen-thumbs-note" class="notice notice-warning inline" role="alert" style="display:none;margin-left:0"></p>
+<!-- The detailed regenerated/errors/unrepairable/editor-incapable breakdown
+     used to be crammed into the admin-bar's completed message, which made
+     it too long — it now lives here instead (settings.js's own
+     showResults()/initFromPersistedStatus(), populated from the same
+     persisted status the admin bar reads), with its own dismiss "×"
+     (deployguard-regen-dismiss — the SAME class/delegated click handler
+     assets/js/regen-dismiss.js already wires up for the admin-bar node's
+     own "×", so one click here clears both). Auto-cleared client-side the
+     moment a new pass is started (see the "Regenerate Missing Image Sizes"
+     button's own click handler). -->
+<div id="deployguard-regen-thumbs-results" class="notice notice-success inline" role="status" style="display:none;margin-left:0">
+    <p>
+        <span id="deployguard-regen-thumbs-results-text"></span>
+        <span class="deployguard-regen-dismiss" style="display:inline-block;margin-left:8px;font-size:16px;line-height:1;vertical-align:middle;opacity:.65;cursor:pointer" role="button" tabindex="0" aria-label="<?php esc_attr_e('Clear', 'deployguard'); ?>">&times;</span>
+    </p>
+</div>
 </div>
 
 <?php if (!empty($deployguard_leftover_items)) : ?>

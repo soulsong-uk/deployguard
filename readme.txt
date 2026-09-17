@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.68
+Stable tag: 1.8.72
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,23 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.72 =
+* Fix: navigation menu items could lose their position under a submenu (e.g. "Courses") after import if the submenu's own item happened to collide with unrelated content on the destination and get reassigned a new ID - the item's children now correctly follow it to its new position instead of falling to the top level
+
+= 1.8.71 =
+* Add: the "Also include newly added media files" checkbox on the Selective Deploy changes banner now works on its own, in its own section, instead of only taking effect after clicking "Select these"
+* Add: the image-regeneration admin-bar message is now short ("Regeneration Finished") with the full breakdown moved to a dismissible box on the Cleanup tab instead, which clears itself automatically when a new pass starts
+* Fix: the Export Wizard's "Step-by-step wizard" toggle button no longer stays visible on every step - only on the first step, where switching to single-page view doesn't lose any step-specific choices already made
+* Fix: a Selective Deploy import could leave a just-created navigation menu invisible on sites with a persistent object cache, since the raw database merge never told WordPress's own menu/post caches to refresh
+* Add: a post-import warning now appears if a resolved navigation menu can't actually be found on the site right after import, for any reason, instead of failing silently
+
+= 1.8.70 =
+* Fix: a menus-only Selective Deploy import's ambiguous-match screen could offer to overwrite unrelated WordPress revision rows on the destination with menu-item data - it now only asks about genuine page/post ID collisions
+
+= 1.8.69 =
+* Add: Confirm Full Restore now shows a spinner and elapsed-time note while a large database is being restored, with a longer timeout so it isn't mistaken for a hang
+* Fix: a Selective Deploy export containing only Navigation Menus showed "posts" and "taxonomies" in the Packages page's View Contents popup instead of menus - the exported data was always correct, only the display was wrong
 
 = 1.8.68 =
 * Add: the "Regenerate Missing Image Sizes" admin-bar notice now stays visible with a summary and a dismiss "x" once a run finishes, instead of just vanishing

@@ -53,6 +53,48 @@ defined('ABSPATH') || exit;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.PHP.DevelopmentFunctions.error_log_error_log
 class ConflictResolver
 {
+    /**
+     * Post types whose ID collision must still be resolved (fresh ID
+     * assigned, never a silent overwrite — see overwriteBySlug()'s own
+     * id_in_live branch) but must NEVER be offered to the user as an
+     * "ambiguous match" decision. Checked against BOTH sides of a collision:
+     *
+     * - the INCOMING post's own type — a nav_menu_item/wp_navigation post's
+     *   ID is pure internal WordPress plumbing with no portable meaning
+     *   across sites (the menu it belongs to is what matters, and that's
+     *   recovered separately via term_relationships remapping), so there is
+     *   no real question to ask about it at all;
+     * - the LIVE post's type at that colliding ID — a `revision` is never a
+     *   meaningful "update in place" target, and (this is the actual shape
+     *   reported live) a revision row carries its PARENT's post_title, so
+     *   showing it here makes an incoming nav_menu_item look like it's
+     *   offering to overwrite a named real page ("Home", "My Late
+     *   Diagnosis") when it would really overwrite an orphaned revision row.
+     *
+     * Reported live: a Navigation Menus-only Selective Deploy import onto a
+     * real production site presented ~12 rows on the "ambiguous match"
+     * screen, one per colliding nav_menu_item post, each showing a real
+     * page's title next to a revision's slug ("Home (ID 18370, slug:
+     * 9326-revision-v1)") — confirmed via Opus-orchestrated investigation:
+     * every source ID was genuinely a nav_menu_item (some with literal
+     * `<img>` HTML typed into the Navigation Label field, explaining the
+     * images the user saw), colliding purely by coincidental raw numeric ID
+     * with WordPress-native revision rows already on the destination
+     * (`{parent_ID}-revision-v{n}` is core's own revision slug format, not
+     * anything DeployGuard generates). "Update ... in place" would have
+     * blindly REPLACE INTO'd that revision row (and wiped/replaced its
+     * postmeta) with the menu item's data — a real, one-click data-loss risk
+     * with no type check anywhere in the apply path, confirmed end-to-end
+     * through TableSwapper::mergeIntoLive()'s default branch. The fresh-ID
+     * reassignment `overwriteBySlug()` already does for this case is the
+     * correct, safe outcome — only the user-facing PROMPT was wrong. Also
+     * worth noting: TableSwapper::clearStaleMenus() already deletes every
+     * live nav_menu_item before the merge loop runs on a menus import, so a
+     * nav_menu_item's live-ID "collision" was never a real merge target to
+     * begin with.
+     */
+    private const NON_DECIDABLE_POST_TYPES = ['nav_menu_item', 'wp_navigation', 'revision'];
+
     private string $strategy;
 
     // Cache live post slugs to avoid repeated queries: [post_type => [slug => ID]]
@@ -462,6 +504,15 @@ class ConflictResolver
             'live_title'    => $live_info['post_title'] ?? '',
             'live_slug'     => $live_info['post_name'] ?? '',
             'live_post_type' => $live_info['post_type'] ?? '',
+            // Whether this collision is actually worth asking the user
+            // about — id_collision above stays true regardless (it's still
+            // the signal that drives the fresh-ID reassignment/console
+            // diagnostic), this is purely about whether ImportManager
+            // should surface it on the Preview screen at all. See
+            // NON_DECIDABLE_POST_TYPES's own docblock.
+            'decidable' => $id_in_live
+                && !in_array($post_type, self::NON_DECIDABLE_POST_TYPES, true)
+                && !in_array($live_info['post_type'] ?? '', self::NON_DECIDABLE_POST_TYPES, true),
         ];
         return $row;
     }

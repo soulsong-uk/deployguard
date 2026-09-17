@@ -230,6 +230,26 @@
 
     // ── Wizard mode ──────────────────────────────────────────────────
 
+    /**
+     * Two independent reasons the toggle can be hidden, both checked here so
+     * neither call site has to duplicate the other's condition:
+     *   - a dedicated mode (Full/Plugin/Theme/Media Backup, Tracking Deploy)
+     *     has no step wizard at all — see syncModePanels()'s own comment.
+     *   - mid-wizard, past the first step. Reported live: switching to
+     *     single-page view after choices have already been made on later
+     *     steps was confusing (single-page view doesn't re-show anything
+     *     distinct per step, so it read as if those choices had vanished) —
+     *     only offered on the wizard's first step (before any step-specific
+     *     choice exists yet) or already in single-page view itself.
+     */
+    function updateWizardToggleVisibility() {
+        var mode = getMode();
+        var dedicated = mode === 'full_backup' || mode === 'plugin_backup' || mode === 'theme_backup'
+            || mode === 'media_backup' || mode === 'tracking';
+        var btn = document.getElementById('deployguard-btn-toggle-wizard');
+        btn.style.display = (dedicated || (wizardMode && wizardStep !== 0)) ? 'none' : '';
+    }
+
     function enterWizardMode() {
         wizardMode = true;
         document.getElementById('deployguard-app').classList.add('deployguard-wizard');
@@ -264,6 +284,7 @@
         document.getElementById('deployguard-wizard-prev').style.display = isFirst  ? 'none' : '';
         document.getElementById('deployguard-wizard-next').style.display = isReview ? 'none' : '';
         document.getElementById('deployguard-wizard-scan').style.display = isReview ? ''     : 'none';
+        updateWizardToggleVisibility();
 
         // Render progress dots
         renderWizardDots();
@@ -1280,12 +1301,29 @@
             ? '<label style="font-weight:normal;display:block;margin-top:6px"><input type="checkbox" id="deployguard-changes-include-related-media" checked /> ' + escHtml(S.includeRelatedMediaLabel) + '</label>'
             : '';
 
-        // Separate signal from the related-media checkbox above — a fresh
-        // upload may not be referenced by any selected post at all, so
-        // there's otherwise no way to actually target it (see
-        // applyChangesSelection()'s matching block for how this is applied).
+        // Its own separate notice box, deliberately NOT nested inside the
+        // "Select these" banner below (unlike relatedMediaCbHtml, which
+        // genuinely only matters once post types are actually selected —
+        // see its own comment above). Reported live: "The Also include the
+        // X newly added media files is checked, but no files were exported.
+        // this seems to be dependent on the Select These being triggered.
+        // This should be independent of Select These and in its own
+        // section." Confirmed — gatherJob() used to read media_ids from a
+        // one-shot snapshot ONLY populated inside applyChangesSelection()
+        // (the "Select these" click handler), so this checkbox had zero
+        // effect on its own. Now read LIVE at submit time instead (see
+        // gatherJob()'s own comment) — this box's placement/wording no
+        // longer implies any dependency on "Select these" either, since
+        // there genuinely isn't one: a fresh, unattached upload has no
+        // relation to post-type selection at all, which is exactly why a
+        // menus-only (or any other narrowly-scoped) export would want this
+        // checked without wanting "Select these"'s broader auto-selection.
+        // A heading (rather than an explanatory note under the checkbox)
+        // is what makes that independence clear at a glance.
         var newMediaCbHtml = changes.media_count > 0
-            ? '<label style="font-weight:normal;display:block;margin-top:6px"><input type="checkbox" id="deployguard-changes-include-new-media" checked /> ' + escHtml(S.includeNewMediaLabel(changes.media_count)) + '</label>'
+            ? '<div class="notice notice-info inline"><p style="margin-bottom:4px"><strong>' + escHtml(S.includeNewMediaHeading) + '</strong></p>'
+                + '<p><label style="font-weight:normal"><input type="checkbox" id="deployguard-changes-include-new-media" checked /> '
+                + escHtml(S.includeNewMediaLabel(changes.media_count)) + '</label></p></div>'
             : '';
 
         // Plugin Settings' own per-plugin breakdown does NOT render here — it
@@ -1294,18 +1332,19 @@
         // actually clicked (see applyChangesSelection(), which populates
         // #deployguard-plugin-settings-owners).
 
-        // relatedMediaCbHtml/newMediaCbHtml/undoHtml are each their own
-        // block-level element (one per line, after the "Select these"
-        // button) — closed out of the intro <p> here rather than nested
-        // inside it, since a <p> can't validly contain block children.
+        // relatedMediaCbHtml/undoHtml stay inside the main banner box (each
+        // its own block-level element, closed out of the intro <p> here
+        // rather than nested inside it, since a <p> can't validly contain
+        // block children) — newMediaCbHtml is appended as a separate
+        // sibling box below, see its own comment above.
         target.innerHTML = '<div class="notice notice-info inline"><p><strong>' + escHtml(S.changesSinceLastDeploy) + '</strong> '
             + escHtml(parts.join(' · ')) + '. '
             + '<button type="button" id="deployguard-select-changes" class="button button-small">' + escHtml(S.selectTheseChanges) + '</button>'
             + '</p>'
             + relatedMediaCbHtml
-            + newMediaCbHtml
             + undoHtml
-            + '</div>';
+            + '</div>'
+            + newMediaCbHtml;
 
         document.getElementById('deployguard-select-changes').addEventListener('click', function () {
             applyChangesSelection(changes);
@@ -1720,7 +1759,7 @@
         // for backups, and Tracking Deploy is deliberately a single flat screen).
         if (dedicated && wizardMode) { exitWizardMode(); }
 
-        document.getElementById('deployguard-btn-toggle-wizard').style.display = dedicated ? 'none' : '';
+        updateWizardToggleVisibility();
 
         document.getElementById('deployguard-selective-opts').style.display   = !dedicated ? '' : 'none';
         document.getElementById('deployguard-full-opts').style.display        = full   ? '' : 'none';
@@ -2387,6 +2426,34 @@
         var types        = Array.from(document.querySelectorAll('.deployguard-post-type:checked')).map(function (el) { return el.value; });
         var mediaChecked = document.getElementById('deployguard-include-media').checked;
 
+        // "Also include the N newly added media files" — read LIVE here,
+        // same established pattern as pluginOwnerNames below (see its own
+        // comment), NOT just deployguardNarrowMediaIds's one-shot "Select
+        // these" snapshot. Reported live: checking this box without
+        // clicking "Select these" exported nothing — media_ids stayed []
+        // regardless of this checkbox's state, since it was only ever read
+        // inside applyChangesSelection(). The whole point of this checkbox
+        // is to let brand-new, unattached uploads travel alongside an
+        // export that has nothing to do with post-type changes (e.g. "menus
+        // + new media") — which is exactly the case where a user would NOT
+        // want to click "Select these" at all, since that button also
+        // auto-selects every changed post type/setting, not just media.
+        // Forces include_media on too — ExportManager's own tick sequencing
+        // skips the whole media-scan step whenever include_media is false,
+        // regardless of what media_ids contains (see tickCurrent()/
+        // nextAfterOptions()'s "return $job->include_media ? 'media_scan' :
+        // 'manifest'" gate) — so media_ids alone, without this, would still
+        // silently export nothing.
+        var finalMediaIds     = deployguardNarrowMediaIds;
+        var forceIncludeMedia = false;
+        var newMediaCbLive    = document.getElementById('deployguard-changes-include-new-media');
+        var changesForMedia   = (window.deployguard && deployguard.deploy_changes) || null;
+        if (newMediaCbLive && newMediaCbLive.checked && changesForMedia && changesForMedia.media_items && changesForMedia.media_items.length) {
+            var liveNewMediaIds = changesForMedia.media_items.map(function (item) { return item.id; });
+            finalMediaIds = finalMediaIds.concat(liveNewMediaIds.filter(function (id) { return finalMediaIds.indexOf(id) === -1; }));
+            forceIncludeMedia = true;
+        }
+
         // Plugin Settings' own per-plugin owner checkboxes (rendered under
         // its checkbox in the Options & Settings step only after "Select
         // these" has been clicked — see applyChangesSelection()) are read
@@ -2430,9 +2497,12 @@
             include_menus:      document.getElementById('deployguard-include-menus').checked   ? '1' : '',
             // "related" is the only mode Selective Deploy supports now — a
             // whole-library export is the dedicated Media Files export type.
-            include_media:      mediaChecked ? '1' : '',
+            // forceIncludeMedia: see finalMediaIds's own comment above — the
+            // "Also include newly added media" checkbox must be able to turn
+            // this on by itself, independent of the main media checkbox.
+            include_media:      (mediaChecked || forceIncludeMedia) ? '1' : '',
             media_mode:         'related',
-            media_ids:          deployguardNarrowMediaIds,
+            media_ids:          finalMediaIds,
             include_plugins:    document.getElementById('deployguard-include-plugins').checked ? '1' : '',
             // Shared include_plugin_files field/polarity with Full/Plugin Backup
             // (unchecked by default there too) — no plugin_backup_version_mode

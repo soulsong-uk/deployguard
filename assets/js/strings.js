@@ -106,6 +106,34 @@ window.DeployGuardStrings = {
         termCountLine: function (count) {
             return count + ' term' + (count === 1 ? '' : 's') + ' (menus, categories, tags, etc.)';
         },
+        // Menus-only selective export (content.post_types === [], .include_menus
+        // === true — see PackageSummary::postsCategory()'s own docblock for why
+        // this shape guarantees every post/term here is menu-related, never
+        // real page/post content). categorySummaryLine()'s own 'posts' case
+        // below inlines the equivalent top-line wording directly (rather than
+        // calling one of these) since nothing else in this file relies on
+        // cross-referencing a sibling key from inside a value function; these
+        // remaining helpers are used by packages.js's detail-view renderer,
+        // in place of the generic "N posts/page(s)/item(s)" + termCountLine
+        // wording that reported live told a user their Navigation Menus-only
+        // export contained "104 posts" and "7 terms (menus, categories,
+        // tags, etc.)".
+        menuCountLabel: function (count) {
+            return count + ' navigation menu' + (count === 1 ? '' : 's') + ':';
+        },
+        menuItemCountLabel: function (count) {
+            return count + ' menu item' + (count === 1 ? '' : 's') + ':';
+        },
+        menuLocationCountLine: function (count) {
+            return count + ' menu location' + (count === 1 ? '' : 's') + ' assigned.';
+        },
+        // Mixed case: menus included ALONGSIDE real post types selected.
+        // Every ID is still a real ID either way — there's no per-ID
+        // type mapping in the manifest to split them cleanly (see
+        // PackageSummary::postsCategory()'s own docblock) — so this is a
+        // note appended to the existing generic wording rather than a
+        // full re-framing like the menus-only case above.
+        menuMixedNote: 'This also includes the navigation menu items and menu definitions for the menus selected below, counted in the totals above.',
         attachmentCountLine: function (count) {
             return count + ' media attachment' + (count === 1 ? '' : 's');
         },
@@ -126,6 +154,19 @@ window.DeployGuardStrings = {
                 case 'themes':
                     return cat.count + ' theme' + (cat.count === 1 ? '' : 's') + ' (bundled)';
                 case 'posts':
+                    // Menus-only shape — see menuSummaryLine()'s own comment.
+                    // Mixed (menus + real post types) keeps the generic
+                    // wording below; menuMixedNote in the detail view covers
+                    // that case instead. Not calling this.menuSummaryLine()/
+                    // a sibling-key reference here — nothing else in this
+                    // file relies on `this` binding inside a value function,
+                    // so this stays consistent with the rest of the file
+                    // rather than depending on always being invoked as
+                    // S.categorySummaryLine(...).
+                    if (cat.include_menus && !cat.post_types.length) {
+                        return cat.term_count + ' navigation menu' + (cat.term_count === 1 ? '' : 's')
+                            + ' (' + cat.post_count + ' menu item' + (cat.post_count === 1 ? '' : 's') + ')';
+                    }
                     return cat.post_count + ' post' + (cat.post_count === 1 ? '' : 's') + '/page(s)/item(s)';
                 case 'files':
                     return cat.count + ' file' + (cat.count === 1 ? '' : 's') + ' in package';
@@ -316,6 +357,13 @@ window.DeployGuardStrings = {
         untitled: '(untitled)',
         createAsNewPage: 'Create as new page',
         updateInPlace: function (title) { return 'Update "' + title + '" in place'; },
+        // ConflictResolver already filters out the non-decidable cases this
+        // screen used to show (see ConflictResolver::NON_DECIDABLE_POST_TYPES's
+        // own docblock) — this is just transparency for whatever genuinely
+        // ambiguous row remains, so a real cross-type collision (were one ever
+        // to reach this screen) is visible rather than silently looking like a
+        // same-type rename.
+        postTypeNote: function (type) { return type ? ' (' + type + ')' : ''; },
 
         stagedTables: function (count) {
             return 'Staged: <strong>' + count + ' tables</strong> ready to replace live data.';
@@ -334,6 +382,14 @@ window.DeployGuardStrings = {
         deployedLabel: 'Deployed!',
         confirmFullRestore: 'Are you absolutely sure? This will replace ALL database tables and files on the live site.',
         restoreCompleteLabel: 'Restore complete!',
+        restoringInProgress: 'Applying the full restore… this can take a while on a large database. Please don\'t close this page.',
+        // Appended to restoringInProgress once a second while the swap
+        // request is in flight — mirrors exportWizard's scanningElapsedSuffix
+        // below for the same reason: a full-table-swap AJAX call is a single
+        // blocking request with no tick loop to report real progress from,
+        // so a ticking elapsed-time count is the only concrete feedback
+        // available for a large database that can genuinely take minutes.
+        restoringElapsedSuffix: function (seconds) { return ' (' + seconds + 's)'; },
         regenThumbsStarted: 'This backup was made without generated image sizes — DeployGuard is regenerating them in the background now. You can leave this page; a notice in the admin toolbar will show while it\'s still running.',
         regenThumbsProgress: function (checked, regenerated) { return 'Regenerating missing image sizes… (' + checked + ' checked, ' + regenerated + ' regenerated so far)'; },
         regenThumbsSkippedNote: function (skipped) { return skipped + ' attachment(s) needed more than one attempt to reach within a server time limit, but were caught before this run finished.'; },
@@ -520,6 +576,7 @@ window.DeployGuardStrings = {
         otherPluginSettingsLabel: 'Other',
         pluginSettingCount: function (n) { return n + ' setting' + (n === 1 ? '' : 's'); },
         includeRelatedMediaLabel: 'Also include related media',
+        includeNewMediaHeading: 'Newly Added Media',
         includeNewMediaLabel: function (n) { return 'Also include the ' + n + ' newly added media file' + (n === 1 ? '' : 's'); },
         selectTheseChanges: 'Select these',
         undoTrackingUpdate: 'Undo last tracking update',

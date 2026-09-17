@@ -1383,9 +1383,19 @@ class ImportManager
             // decision (see buildSelectivePreview()/applyAmbiguousMatchDecisions()). A
             // plain list, not keyed — order doesn't matter for correctness here, only for
             // id_remap's integer-key preservation above.
+            //
+            // Filtered on 'decidable', not the broader 'id_collision' — every id_collision
+            // row still gets its fresh-ID reassignment regardless (that's
+            // ConflictResolver::overwriteBySlug()'s job, unaffected by this filter), but
+            // ConflictResolver::NON_DECIDABLE_POST_TYPES (nav_menu_item/wp_navigation/
+            // revision, on either side of the collision) is never worth putting in front of
+            // the user — reported live: a Navigation Menus-only import presented ~12 real
+            // menu items as if they were page-vs-page decisions, one radio away from
+            // silently overwriting unrelated WordPress revision rows on a live production
+            // site. See NON_DECIDABLE_POST_TYPES's own docblock for the full incident.
             $ambiguous = array_values(array_filter(
                 $importer->getNewPosts(),
-                fn(array $p): bool => !empty($p['id_collision'])
+                fn(array $p): bool => !empty($p['decidable'])
             ));
             if (!empty($ambiguous)) {
                 $state_patch['ambiguous_matches'] = array_merge($data['ambiguous_matches'] ?? [], $ambiguous);
@@ -2176,11 +2186,28 @@ class ImportManager
      * resolveTerm(), which is the more complete source for this than $data['term_id_remap'],
      * since that array only gets an entry when the ID actually CHANGED).
      *
+     * Also checks — before anything else below — that every one of those menus actually
+     * EXISTS live at all. Root-caused via two separate Opus-orchestrated live investigations
+     * into a real report ("the menus export ... imports to create Main Menu ... but only if
+     * it is imported twice! ... intermittant" — and later "I am now completely unable to add
+     * the Main menu"): TableSwapper::mergeIntoLive() only ever checks $wpdb->query() !== false,
+     * never the actual row count landed, so a merge that silently wrote fewer rows than
+     * staged still reports success with nothing downstream ever noticing. The investigation's
+     * own live testing found the plugin's merge logic itself provably correct every time (12+
+     * live reproduction imports, all succeeding) — the actual live incident turned out to be
+     * WordPress's own wp_delete_nav_menu() removing the menu again from OUTSIDE this plugin,
+     * sometime after a genuinely successful import — but that distinction was only reachable
+     * after two expensive live investigations, precisely because nothing on screen ever said
+     * "the menu this import just resolved doesn't actually exist here any more." This check
+     * closes that gap for ANY cause (a genuine merge failure, or something external removing
+     * it moments later) rather than requiring a live DB investigation to even notice.
+     *
      * @return string[] Human-readable warning messages, empty if nothing looks broken.
      */
     private function checkMenuItemReferences(array $data): array
     {
-        $menu_term_ids = array_values($data['term_slug_map']['nav_menu'] ?? []);
+        $slug_to_id    = $data['term_slug_map']['nav_menu'] ?? [];
+        $menu_term_ids = array_values($slug_to_id);
         if (empty($menu_term_ids)) {
             return [];
         }
@@ -2188,12 +2215,31 @@ class ImportManager
         global $wpdb;
         $tid_placeholders = implode(',', array_fill(0, count($menu_term_ids), '%d'));
 
-        $tt_ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = 'nav_menu' AND term_id IN ({$tid_placeholders})",
+        $tt_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT term_id, term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = 'nav_menu' AND term_id IN ({$tid_placeholders})",
             ...$menu_term_ids
-        ));
+        ), ARRAY_A);
+
+        $warnings = [];
+
+        $found_term_ids = array_map('intval', array_column((array) $tt_rows, 'term_id'));
+        $missing_slugs  = [];
+        foreach ($slug_to_id as $slug => $term_id) {
+            if (!in_array((int) $term_id, $found_term_ids, true)) {
+                $missing_slugs[] = $slug;
+            }
+        }
+        if (!empty($missing_slugs)) {
+            $warnings[] = sprintf(
+                /* translators: %s is a comma-separated list of navigation menu slugs. */
+                __('The following imported menu(s) could not be found on the destination right after the import finished and may not have applied: %s. If this keeps happening, try the import again; if it persists, something else (another plugin, or a manual "Delete Menu" action) may be removing the menu immediately after each import.', 'deployguard'),
+                implode(', ', $missing_slugs)
+            );
+        }
+
+        $tt_ids = array_map('intval', array_column((array) $tt_rows, 'term_taxonomy_id'));
         if (empty($tt_ids)) {
-            return [];
+            return $warnings;
         }
         $tt_placeholders = implode(',', array_fill(0, count($tt_ids), '%d'));
 
@@ -2202,7 +2248,7 @@ class ImportManager
             ...array_map('intval', $tt_ids)
         ));
         if (empty($item_ids)) {
-            return [];
+            return $warnings;
         }
         $item_placeholders = implode(',', array_fill(0, count($item_ids), '%d'));
 
@@ -2221,7 +2267,8 @@ class ImportManager
             $items[$row['post_id']][$row['meta_key']] = $row['meta_value'];
         }
 
-        $warnings = [];
+        // Appended to, not reassigned — $warnings may already hold the
+        // missing-menu warning collected above.
         foreach ($items as $item) {
             $type = $item['_menu_item_type'] ?? '';
             $object = $item['_menu_item_object'] ?? '';
@@ -2460,6 +2507,7 @@ class ImportManager
 
             if (!$job->full_restore) {
                 $this->restoreMenuSettings($data);
+                $this->invalidateTermPostCaches($data);
             }
 
             $state->update(['next_tick' => 'done', 'progress' => 100]);
@@ -2777,6 +2825,65 @@ class ImportManager
         }
     }
 
+    /**
+     * TableSwapper::upsert() merges terms/term_taxonomy/term_relationships/
+     * posts into live via raw `REPLACE INTO ... SELECT * FROM tmp` SQL —
+     * never wp_insert_term()/wp_set_object_terms()/wp_insert_post(), so none
+     * of WordPress's own cache invalidation for those (clean_term_cache(),
+     * the 'terms'/'posts' groups' 'last_changed' cache key) ever runs.
+     *
+     * Root-caused via an Opus-orchestrated live investigation into a real
+     * report: "the menus export ... imports to create Main Menu on the mem
+     * website but only if it is imported twice! it seem intermittant as to
+     * whether a menu is created or not!" 12 live reproduction imports on
+     * the same site all merged completely correctly on the FIRST try — the
+     * DB was always right — but confirmed live, in the SAME request right
+     * after a fully successful swap: raw SQL showed the new nav_menu term
+     * present, while wp_get_nav_menus() (WordPress's own cached term query)
+     * still returned the OLD list without it. On a site with no real
+     * persistent object cache this self-corrects on the very next request
+     * (which is why this specific investigation's own dozen imports never
+     * reproduced anything looking broken) — but on a site with a genuine
+     * persistent cache (Redis/Memcached/etc — confirmed present on the
+     * user's own production site elsewhere in this codebase's notes), the
+     * 'terms' group's 'last_changed' key never advances on its own, so
+     * get_terms()/wp_get_nav_menus() keep serving the pre-import list
+     * indefinitely — until something else (e.g. a second import, or
+     * literally anything that happens to touch that cache key) incidentally
+     * busts it. That's an exact match for "only works if imported twice /
+     * intermittent".
+     *
+     * Deliberately targeted, not a blanket wp_cache_flush() — see
+     * ImportAjax::ajax_swap()'s own docblock for why a flush right after a
+     * swap risks triggering other plugins' hooks against tables mid-request.
+     * clean_term_cache() is scoped to exactly the term IDs term_slug_map
+     * already tracks (every taxonomy this import actually resolved terms
+     * for, not just nav_menu) using the same data restoreMenuSettings()
+     * itself reads. The direct wp_cache_set('last_changed', ...) calls
+     * (rather than the wp_cache_set_terms_last_changed()/
+     * wp_cache_set_posts_last_changed() wrapper functions) are deliberate —
+     * those wrappers were only added in WP 6.3, and this plugin's own
+     * "Requires at least" is 6.2; the raw cache-group key they wrap has
+     * existed since long before either version.
+     */
+    private function invalidateTermPostCaches(array $data): void
+    {
+        foreach ((array) ($data['term_slug_map'] ?? []) as $taxonomy => $slug_to_id) {
+            $ids = array_map('intval', array_values((array) $slug_to_id));
+            if (!empty($ids)) {
+                clean_term_cache($ids, (string) $taxonomy);
+            }
+        }
+        if (!empty($data['term_slug_map'])) {
+            wp_cache_set('last_changed', microtime(), 'terms');
+        }
+        // The posts table is part of the same raw-SQL merge regardless of
+        // whether this specific import touched any terms — covers
+        // nav_menu_item/wp_navigation posts (this bug's own trigger) and
+        // any other post type a selective import might include.
+        wp_cache_set('last_changed', microtime(), 'posts');
+    }
+
     public function rollback(): array
     {
         // Bracketed to THIS request only (see MaintenanceMode's docblock) —
@@ -2809,7 +2916,20 @@ class ImportManager
             $this->rollbackCustomCss();
 
             $swapper = new TableSwapper();
-            return $swapper->rollback();
+            $result  = $swapper->rollback();
+
+            // TableSwapper::rollback() restores backed-up rows via the same
+            // kind of raw SQL as upsert()'s own merge — same cache-staleness
+            // risk, same fix (see invalidateTermPostCaches()'s own docblock
+            // for the live-confirmed root cause). No term_slug_map here to
+            // scope a targeted clean_term_cache() call to (a rollback
+            // restores PREVIOUS state from a backup, not this import's own
+            // newly-resolved term IDs) — a blanket last_changed bump for
+            // both groups is the correct, still-cheap fix for this path.
+            wp_cache_set('last_changed', microtime(), 'terms');
+            wp_cache_set('last_changed', microtime(), 'posts');
+
+            return $result;
         } finally {
             MaintenanceMode::disable();
             // rollback() always means the restore lifecycle is over — clear
@@ -3330,7 +3450,8 @@ class ImportManager
     }
 
     /**
-     * Fix up nav menu items' link targets (_menu_item_object_id postmeta) after a remap.
+     * Fix up nav menu items' link targets (_menu_item_object_id postmeta) AND their
+     * position in the menu's hierarchy (_menu_item_menu_item_parent postmeta) after a remap.
      *
      * A menu item's target is stored as postmeta, not a foreign key: _menu_item_object_id
      * holds the target's ID, and a SIBLING row _menu_item_type says what kind of ID it is —
@@ -3342,6 +3463,26 @@ class ImportManager
      * content and got a fresh ID via ConflictResolver would keep pointing at the old,
      * no-longer-correct (or now unrelated) ID — exactly the "menu doesn't match the imported
      * pages" symptom from a renamed-page-with-unchanged-ID re-sync.
+     *
+     * _menu_item_menu_item_parent is a SEPARATE reference, on the CHILD item, holding its
+     * PARENT item's own post ID — this is how WordPress builds a dropdown/nested menu at
+     * all (Walker_Nav_Menu matches this value against other items' actual post IDs; no
+     * match means "top-level", not an error). It's a post ID reference regardless of the
+     * CHILD's own _menu_item_type (a 'custom' child can still be nested under a 'post_type'
+     * parent, or vice versa), so — unlike _menu_item_object_id above — it's remapped via
+     * $id_remap unconditionally, with no type-based branching. Reported live: "some of the
+     * new items added under Courses lost their position in the menu ... the page links
+     * ended up outside of the courses menu level" — root-caused against the real reported
+     * package: it has TWO separate "Courses" parent items (both type=post_type, targeting
+     * the same page, a leftover WordPress duplicate from menu editing on the source site,
+     * confirmed harmless in itself), each with its own distinct set of children. Whichever
+     * one's OWN post ID happened to collide with unrelated content on the destination (far
+     * more likely on a real, long-established production site than on a small test site —
+     * exactly why this surfaced on a live Hostinger import, not earlier NAS testing) got
+     * silently reassigned a fresh ID by ConflictResolver — and since nothing remapped its
+     * children's _menu_item_menu_item_parent value to match, every one of THOSE children
+     * lost their parent link and fell to the top level, while the OTHER "Courses" item's
+     * children (whose parent's ID never changed) stayed correctly nested throughout.
      *
      * Must run after BOTH $id_remap (from posts) and $flat_term_id_remap (from terms) are
      * fully populated — the tick sequence resolves terms/term_taxonomy/termmeta AFTER
@@ -3389,6 +3530,46 @@ class ImportManager
 
         $this->remapMenuItemObjectIdsForMap($tmp_table, $post_type_item_ids, $id_remap);
         $this->remapMenuItemObjectIdsForMap($tmp_table, $taxonomy_item_ids, $flat_term_id_remap);
+        $this->remapMenuItemParentIds($tmp_table, $id_remap);
+    }
+
+    /**
+     * Remap _menu_item_menu_item_parent — see remapMenuItemObjectReferences()'s own
+     * docblock for the full incident this fixes. Not scoped to a specific subset of item
+     * post_ids the way remapMenuItemObjectIdsForMap() is for _menu_item_object_id (that
+     * scoping exists there only to keep post-ID-space and term-ID-space remaps from
+     * colliding on the same meta_key) — every row using THIS meta_key is, by WordPress's
+     * own convention, always a nav menu item's parent reference, in the post ID space,
+     * regardless of the child's own _menu_item_type.
+     */
+    private function remapMenuItemParentIds(string $tmp_table, array $id_remap): void
+    {
+        if (empty($id_remap)) {
+            return;
+        }
+        global $wpdb;
+
+        // Same two-phase remap via negative placeholders as remapMenuItemObjectIdsForMap()
+        // — see that method's own docblock for why a single sequential pass is unsafe when
+        // remap entries chain (one entry's dest_id equal to a different entry's source_id).
+        $placeholder    = 0;
+        $placeholder_of = [];
+        foreach ($id_remap as $source_id => $dest_id) {
+            $placeholder--;
+            $placeholder_of[$source_id] = $placeholder;
+            $wpdb->query($wpdb->prepare(
+                "UPDATE `{$tmp_table}` SET meta_value = %d
+                 WHERE meta_key = '_menu_item_menu_item_parent' AND meta_value = %s",
+                $placeholder, (string) $source_id
+            ));
+        }
+        foreach ($id_remap as $source_id => $dest_id) {
+            $wpdb->query($wpdb->prepare(
+                "UPDATE `{$tmp_table}` SET meta_value = %d
+                 WHERE meta_key = '_menu_item_menu_item_parent' AND meta_value = %s",
+                (int) $dest_id, (string) $placeholder_of[$source_id]
+            ));
+        }
     }
 
     /**

@@ -92,6 +92,48 @@
         return [S.suggestionContactHost, S.suggestionRetry];
     }
 
+    // Reported live: on a large database, Confirm Full Restore's swap AJAX
+    // call had a big, silent delay with no visible feedback at all — the
+    // button just sat disabled, indistinguishable from a genuinely hung
+    // request. Same shape as export-wizard.js's showScanningIndicator()/
+    // hideScanningIndicator() (a single blocking request with no tick loop
+    // to report real progress from, so visible motion + a ticking elapsed
+    // count is the only feedback available) — this is a direct port of that
+    // pattern for the one other place this codebase has an equivalent
+    // single-long-request call. Inserted right after the button — the last
+    // thing in #deployguard-full-preview-wrap (templates/import/wizard.php),
+    // so this is already effectively "at the bottom of the page" for this step.
+    function showRestoringIndicator(btn) {
+        if (!btn || !btn.parentNode) { return null; }
+        var note = document.createElement('span');
+        note.className = 'description deployguard-restoring-note';
+        note.style.marginLeft = '8px';
+
+        var spinner = document.createElement('span');
+        spinner.className = 'deployguard-spinner';
+        note.appendChild(spinner);
+
+        var text = document.createElement('span');
+        text.textContent = S.restoringInProgress;
+        note.appendChild(text);
+
+        btn.parentNode.insertBefore(note, btn.nextSibling);
+
+        var startedAt = Date.now();
+        var timer = setInterval(function () {
+            var seconds = Math.round((Date.now() - startedAt) / 1000);
+            text.textContent = S.restoringInProgress + S.restoringElapsedSuffix(seconds);
+        }, 1000);
+
+        return { note: note, timer: timer };
+    }
+
+    function hideRestoringIndicator(handle) {
+        if (!handle) { return; }
+        clearInterval(handle.timer);
+        if (handle.note && handle.note.parentNode) { handle.note.parentNode.removeChild(handle.note); }
+    }
+
     // "Show detailed log" toggle for THIS job only (see SettingsAdmin::
     // ajaxToggleVerbose()) — a temporary override stored in this job's own
     // ImportState, never the persisted Verbose Logging setting. Lives in the
@@ -1029,9 +1071,9 @@
         matches.forEach(function (m, i) {
             var name = 'deployguard-ambig-' + m.source_id;
             html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
-                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong><span class="description">' + escHtml(S.postTypeNote(m.type)) + '</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnCurrentlyOnSite) + '">' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
-                + ', slug: ' + escHtml(m.live_slug || '') + ')</span></div>'
+                + ', slug: ' + escHtml(m.live_slug || '') + escHtml(S.postTypeNote(m.live_post_type)) + ')</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnChoice) + '">'
                 + '<div role="radiogroup" aria-label="' + escHtml(S.columnChoice) + ': ' + escHtml(m.source_title || S.untitled) + '">'
                 + '<label><input type="radio" name="' + name + '" value="new" checked> ' + S.createAsNewPage + '</label><br>'
@@ -1459,26 +1501,6 @@
         a.appendChild(dismiss);
     }
 
-    /**
-     * Same wording as ThumbnailRegenAjax::formatCompletedBarLabel() — kept
-     * in sync by hand, same established convention as formatBarLabel()'s
-     * own JS duplicates.
-     */
-    function formatCompletedBarLabel(regenerated, errors, unrepairable, editorIncapable) {
-        if (regenerated === 0 && errors === 0 && editorIncapable === 0) {
-            return 'Image regeneration finished — nothing needed fixing.';
-        }
-        var label = 'Image regeneration finished — ' + regenerated + ' regenerated';
-        if (errors > 0) {
-            label += ', ' + errors + ' could not be regenerated';
-            if (unrepairable > 0) { label += ' (' + unrepairable + ' permanently)'; }
-        }
-        if (editorIncapable > 0) {
-            label += ', ' + editorIncapable + ' PDF(s) need Ghostscript/a policy change';
-        }
-        return label + '.';
-    }
-
     function pollThumbnailRegen(lastId, totalChecked, totalRegenerated, totalErrors, totalSkipped, totalUnrepairable, totalEditorIncapable) {
         totalChecked = totalChecked || 0;
         totalRegenerated = totalRegenerated || 0;
@@ -1572,12 +1594,11 @@
                         statusEl.style.display = 'none';
                     }
                 }
-                showCompletedAdminBarNode(formatCompletedBarLabel(
-                    data.total_regenerated || 0,
-                    data.total_errors || 0,
-                    data.total_unrepairable || 0,
-                    data.total_editor_incapable || 0
-                ));
+                // A fixed, short label — the full breakdown used to make
+                // this admin-bar message too long; it now lives on the
+                // Cleanup tab instead (see ThumbnailRegenAjax::
+                // maybeAddAdminBarNode()'s own matching comment).
+                showCompletedAdminBarNode('Regeneration Finished');
                 return;
             }
             if (statusEl) { statusEl.textContent = S.regenThumbsProgress(totalChecked, totalRegenerated); }
@@ -1595,12 +1616,14 @@
         if (!confirm(S.confirmFullRestore)) { return; }
         var btn = this;
         btn.disabled = true;
+        var restoringNote = showRestoringIndicator(btn);
         var adminAccount = gatherFullRestoreAdminAccount();
         ajax('deployguard_import_swap', {
             job_id: jobId,
             plugins_to_disable: gatherFullRestorePluginsToDisable(),
             admin_account: adminAccount ? JSON.stringify(adminAccount) : ''
         }, function (data) {
+            hideRestoringIndicator(restoringNote);
             pendingDecision = true;
             document.getElementById('deployguard-full-preview-wrap').style.display = 'none';
             document.getElementById('deployguard-done-wrap').style.display = '';
@@ -1636,8 +1659,19 @@
             // server's execution-time limit) doesn't leave this button
             // permanently stuck — the only way forward before this fix was
             // reloading the whole wizard from scratch.
+            hideRestoringIndicator(restoringNote);
             btn.disabled = false;
-            showError(err);
+            showError(err, buildErrorSuggestions(err));
+        }, {
+            // 330s — comfortably past TableSwapper's own ServerLimits::
+            // raiseTimeLimit(300) (see its own docblock), so a genuinely
+            // slow-but-working large-database swap isn't preempted by our
+            // own client-side timeout before the server gets the chance to
+            // finish (or before its own 300s limit, or an even shorter
+            // reverse-proxy timeout, produces a real error we can surface
+            // properly instead). Same reasoning as export-wizard.js's
+            // doScan() 240000ms timeout for its own single-long-request call.
+            timeoutMs: 330000
         });
     });
 

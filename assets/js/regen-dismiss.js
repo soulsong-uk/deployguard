@@ -1,6 +1,11 @@
 /*
  * DeployGuard — dismiss control for the "Regenerate Missing Image Sizes"
- * admin-bar node's completed state. Only enqueued (see
+ * admin-bar node's completed state, AND for the Cleanup tab's own results
+ * box (settings.js's showResults()) — both share the SAME
+ * .deployguard-regen-dismiss class/persisted status, so one shared script
+ * clears whichever of the two is actually present on the current page (the
+ * admin-bar node can appear on any wp-admin page; the results box only on
+ * the Cleanup tab). Only enqueued (see
  * ThumbnailRegenAjax::maybeEnqueueDismissScript()) for a manage_options
  * user with the admin bar showing — unconditionally, unlike regen-resume.js,
  * since the completed node (ThumbnailRegenAjax::maybeAddAdminBarNode()'s
@@ -48,6 +53,15 @@
         // than not clicking dismiss at all.
         var li = document.getElementById('wp-admin-bar-deployguard-thumbnail-regen');
         if (li && li.parentNode) { li.parentNode.removeChild(li); }
+
+        // The Cleanup tab's own results box (settings.js's showResults()/
+        // initFromPersistedStatus()) shares this exact dismiss control —
+        // one click clears both, since they're driven by the same
+        // persisted status this AJAX call clears server-side below. A
+        // no-op when this page isn't the Cleanup tab (the element simply
+        // doesn't exist there).
+        var results = document.getElementById('deployguard-regen-thumbs-results');
+        if (results) { results.style.display = 'none'; }
 
         var body = new URLSearchParams();
         body.append('action', 'deployguard_regen_thumbs_dismiss');

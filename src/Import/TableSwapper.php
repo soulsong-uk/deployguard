@@ -1263,12 +1263,32 @@ class TableSwapper
         return ['ok' => true];
     }
 
+    /**
+     * Every deployguard_last_backup_* pointer, in one place — matches
+     * uninstall.php's own reasoning for switching to a prefix match there
+     * (its own comment: this list "had already silently missed
+     * has_stale_menus ... and would otherwise need editing again each time
+     * a new one is added"). has_stale_menus is ALSO already cleared by
+     * dropStaleMenuBackups()/restoreStaleMenus() on every call site that
+     * reaches them before calling this method — this is deliberate belt-
+     * and-suspenders, not a sign those two don't already do their job: a
+     * future call site that reaches clearBackupOptions() WITHOUT going
+     * through either of those first (found as a latent, currently-harmless
+     * gap — dropStaleMenuBackups()/restoreStaleMenus() both already gate on
+     * tableExists() before touching anything, so a stale flag alone can't
+     * cause damage — during the same live investigation that found and
+     * fixed the term/post cache-invalidation bug elsewhere in this
+     * session's ImportManager.php changes) would otherwise leave this one
+     * flag behind indefinitely, pointing at a timestamp that's no longer
+     * meaningful.
+     */
     private function clearBackupOptions(): void
     {
         delete_option('deployguard_last_backup_timestamp');
         delete_option('deployguard_last_backup_tables');
         delete_option('deployguard_last_backup_mode');
         delete_option('deployguard_last_backup_staging_intact');
+        delete_option('deployguard_last_backup_has_stale_menus');
     }
 
     /**

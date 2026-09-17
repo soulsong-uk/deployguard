@@ -168,6 +168,12 @@ class AdminMenu
                 'regen_status' => [
                     'running'          => !empty($regen_status['running']),
                     'paused'           => !empty($regen_status['paused']),
+                    // Drives settings.js's own initFromPersistedStatus() restoring
+                    // the completed-results box (with its own dismiss "x") on a
+                    // fresh page load — see that function's own comment for why
+                    // the detail once shown only in the (too-long) admin-bar
+                    // message now lives here instead.
+                    'completed_unseen' => !empty($regen_status['completed_unseen']),
                     'last_id'          => (int) ($regen_status['last_id'] ?? 0),
                     'checked'          => (int) ($regen_status['checked'] ?? 0),
                     'regenerated'      => (int) ($regen_status['regenerated'] ?? 0),
