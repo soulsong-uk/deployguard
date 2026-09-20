@@ -58,6 +58,17 @@ class ThumbnailRegenerator
     // less redundantly than one that constantly overruns.
     const MAX_MISSING_PER_SCAN = 8;
 
+    // Scoped regeneration (after an import that brought in only a few media
+    // files): at most this many attachment IDs are scoped; above that the
+    // caller falls back to the full-library scan.
+    const SCOPED_MAX_IDS   = 1000;
+    // At most this many ZIP media entries are enumerated to derive that ID list.
+    const SCOPED_MAX_PATHS = 5000;
+    // Non-autoloaded option holding the current scope (ids/total/created_at).
+    const SCOPE_OPTION     = 'deployguard_thumbnail_regen_scope';
+    // A scope older than this (seconds) is ignored as stale.
+    const SCOPE_MAX_AGE    = 3600;
+
     /**
      * Resumable, budget-bounded scan for attachments with at least one
      * missing generated-size file, walking attachment posts newest-ID
@@ -74,9 +85,10 @@ class ThumbnailRegenerator
      *
      * @param int   $after_id Resume point — only attachments with ID < this are checked; 0 (the default, and every genuine "start fresh" call) means start from the highest ID.
      * @param float $maxSeconds
+     * @param int[]|null $only_ids When given, only these attachment IDs (sorted DESC) are considered instead of the whole library, and `done` means the scoped list is exhausted.
      * @return array{done: bool, last_id: int, missing_ids: int[], checked: int, editor_incapable: int}
      */
-    public function scanForMissing(int $after_id = 0, float $maxSeconds = self::SCAN_MAX_SECONDS): array
+    public function scanForMissing(int $after_id = 0, float $maxSeconds = self::SCAN_MAX_SECONDS, ?array $only_ids = null): array
     {
         global $wpdb;
 
@@ -93,20 +105,20 @@ class ThumbnailRegenerator
         // whole media library's IDs into memory up front — mirrors this
         // codebase's other resumable-scan conventions (FileExporter::scanChunk()).
         while ((microtime(true) - $start) < $maxSeconds) {
-            // $last_id === 0 only ever means "genuinely starting fresh" (see
-            // the docblock above) — PHP_INT_MAX as the upper bound then
-            // matches every real attachment ID, i.e. no bound at all.
-            $cursor = $last_id > 0 ? $last_id : PHP_INT_MAX;
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT ID FROM `{$wpdb->posts}`
-                 WHERE post_type = 'attachment' AND ID < %d
-                 ORDER BY ID DESC LIMIT 200",
-                $cursor
-            ));
+            $page = $this->fetchScanPage($last_id, $only_ids);
 
-            if (empty($rows)) {
+            if ($page['exhausted']) {
                 return ['done' => true, 'last_id' => $last_id, 'missing_ids' => $missing_ids, 'checked' => $checked, 'editor_incapable' => $editor_incapable];
             }
+
+            // Scoped page whose candidate IDs no longer exist as attachments:
+            // still advance the cursor past them, or the scan never ends.
+            if (empty($page['ids'])) {
+                $last_id = $page['cursor_floor'];
+                continue;
+            }
+
+            $rows = array_map(static fn($id): object => (object) ['ID' => $id], $page['ids']);
 
             // Primes the post-meta cache for this page in one query instead of
             // one per attachment inside hasMissingSize()'s wp_get_attachment_metadata()
@@ -142,6 +154,133 @@ class ThumbnailRegenerator
         }
 
         return ['done' => false, 'last_id' => $last_id, 'missing_ids' => $missing_ids, 'checked' => $checked, 'editor_incapable' => $editor_incapable];
+    }
+
+    /**
+     * One page of attachment IDs to examine, newest first.
+     *
+     * @param int[]|null $only_ids Scoped ID list (sorted DESC), or null for the whole library.
+     * @return array{ids: int[], exhausted: bool, cursor_floor: int}
+     */
+    private function fetchScanPage(int $last_id, ?array $only_ids): array
+    {
+        global $wpdb;
+
+        if ($only_ids === null) {
+            // $last_id === 0 only ever means "genuinely starting fresh" (see
+            // scanForMissing()'s docblock) — PHP_INT_MAX as the upper bound then
+            // matches every real attachment ID, i.e. no bound at all.
+            $cursor = $last_id > 0 ? $last_id : PHP_INT_MAX;
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT ID FROM `{$wpdb->posts}`
+                 WHERE post_type = 'attachment' AND ID < %d
+                 ORDER BY ID DESC LIMIT 200",
+                $cursor
+            ));
+
+            return [
+                'ids'          => array_map(static fn($r): int => (int) $r->ID, (array) $rows),
+                'exhausted'    => empty($rows),
+                'cursor_floor' => 0,
+            ];
+        }
+
+        $candidates = [];
+        foreach ($only_ids as $id) {
+            $id = (int) $id;
+            if ($last_id > 0 && $id >= $last_id) {
+                continue;
+            }
+            $candidates[] = $id;
+            if (count($candidates) >= 200) {
+                break;
+            }
+        }
+
+        if (empty($candidates)) {
+            return ['ids' => [], 'exhausted' => true, 'cursor_floor' => 0];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($candidates), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = 'attachment' AND ID IN ({$placeholders}) ORDER BY ID DESC",
+            $candidates
+        ));
+
+        return [
+            'ids'          => array_map(static fn($r): int => (int) $r->ID, (array) $rows),
+            'exhausted'    => false,
+            'cursor_floor' => min($candidates),
+        ];
+    }
+
+    /**
+     * Maps relative upload paths (as found in an import package) to attachment
+     * IDs via _wp_attached_file. A generated-size filename
+     * ("photo-150x150.jpg") also maps to its original ("photo.jpg").
+     *
+     * @param string[] $rel_paths
+     * @return int[] Unique IDs, sorted DESC.
+     */
+    public function resolveAttachmentIdsByRelPaths(array $rel_paths): array
+    {
+        global $wpdb;
+
+        $candidates = [];
+        foreach ($rel_paths as $path) {
+            $path = (string) $path;
+            if ($path === '') {
+                continue;
+            }
+            $candidates[$path] = true;
+            if (preg_match('/^(.+)-\d+x\d+(\.[A-Za-z0-9]+)$/', $path, $m)) {
+                $candidates[$m[1] . $m[2]] = true;
+            }
+        }
+        $candidates = array_map('strval', array_keys($candidates));
+
+        $ids = [];
+        foreach (array_chunk($candidates, 200) as $batch) {
+            $placeholders = implode(',', array_fill(0, count($batch), '%s'));
+            $found = $wpdb->get_col($wpdb->prepare(
+                "SELECT post_id FROM %i WHERE meta_key = %s AND meta_value IN ({$placeholders})",
+                array_merge([$wpdb->postmeta, '_wp_attached_file'], $batch)
+            ));
+            foreach ((array) $found as $id) {
+                $ids[(int) $id] = true;
+            }
+        }
+
+        $ids = array_keys($ids);
+        rsort($ids);
+        return array_values($ids);
+    }
+
+    /** Persists the scoped ID list for the regen ticks that follow an import (autoload off). */
+    public static function storeScope(array $ids): void
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        rsort($ids);
+        update_option(self::SCOPE_OPTION, ['ids' => $ids, 'total' => count($ids), 'created_at' => time()], false);
+    }
+
+    /** @return int[]|null Null when absent, empty, or stale. */
+    public static function loadScopeIds(): ?array
+    {
+        $scope = get_option(self::SCOPE_OPTION, null);
+        if (!is_array($scope) || empty($scope['ids']) || !is_array($scope['ids'])) {
+            return null;
+        }
+        if ((time() - (int) ($scope['created_at'] ?? 0)) > self::SCOPE_MAX_AGE) {
+            delete_option(self::SCOPE_OPTION);
+            return null;
+        }
+        return array_map('intval', $scope['ids']);
+    }
+
+    public static function clearScope(): void
+    {
+        delete_option(self::SCOPE_OPTION);
     }
 
     /**

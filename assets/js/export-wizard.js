@@ -164,8 +164,10 @@
             // (there's no "Chunked Build" checkbox left to suggest enabling),
             // so a timeout here just gets the same two suggestions as any
             // other full-backup phase.
-            suggestions = [S.suggestionDatabaseOnly, S.suggestionExcludeFolders];
-        } else if (mode === 'plugin_backup' || mode === 'theme_backup' || mode === 'media_backup') {
+            suggestions = [S.suggestionDatabaseOnly, S.suggestionExcludeFolders, S.suggestionIncludePluginFiles];
+        } else if (mode === 'plugin_backup') {
+            suggestions = [S.suggestionIncludePluginFiles, S.suggestionFewerBackupItems];
+        } else if (mode === 'theme_backup' || mode === 'media_backup') {
             suggestions = [S.suggestionFewerBackupItems];
         } else {
             // Selective Deploy and Tracking Deploy share the same options.
@@ -2157,6 +2159,8 @@
         // deployguard-folder default on a completely fresh session.
         function isChecked(path) {
             if (hasSaved) { return saved.indexOf(path) !== -1; }
+            // Fresh session: every "other root folder" starts ticked too.
+            if (rootDirs.some(function (d) { return d.path === path; })) { return true; }
             return DEFAULT_CHECKED_FOLDERS.some(function (pattern) { return folderPatternMatches(path, pattern); });
         }
 
@@ -2520,6 +2524,109 @@
         };
     }
 
+    // ── Build summary (shown under "Building package…") ───────────────
+
+    // Display name for a slug: the picker checkbox's own aria-label when one
+    // exists (all four plugin/theme pickers set it), else the raw slug.
+    function summaryNameFor(selector, slug) {
+        var cbs = document.querySelectorAll(selector);
+        for (var i = 0; i < cbs.length; i++) {
+            if (cbs[i].value === slug && cbs[i].getAttribute('aria-label')) { return cbs[i].getAttribute('aria-label'); }
+        }
+        return slug;
+    }
+
+    function summaryPostTitle(type, id) {
+        var st = deployguardPickerState[type];
+        if (st && st.ids && st.ids[id]) { return st.ids[id]; }
+        var changes = (window.deployguard && deployguard.deploy_changes) || null;
+        if (changes && changes.content) {
+            for (var i = 0; i < changes.content.length; i++) {
+                var c = changes.content[i];
+                if (c.type !== type) { continue; }
+                var hit = (c.items || []).filter(function (item) { return String(item.id) === String(id); })[0];
+                if (hit && hit.title) { return hit.title; }
+            }
+        }
+        return '#' + id;
+    }
+
+    function summaryBlock(label, summaryText, names) {
+        var head = '<strong>' + escHtml(label) + ':</strong> ' + escHtml(summaryText);
+        if (!names || !names.length) { return '<p style="margin:4px 0">' + head + '</p>'; }
+        return '<details style="margin:4px 0"><summary style="cursor:pointer">' + head + '</summary>'
+            + '<ul style="margin:6px 0 6px 20px;list-style:disc">'
+            + names.map(function (n) { return '<li>' + escHtml(n) + '</li>'; }).join('')
+            + '</ul></details>';
+    }
+
+    // Recaps what THIS build was started with, straight from the job object
+    // about to be submitted — a pure display of already-gathered state.
+    function renderBuildSummary(job) {
+        var el = document.getElementById('deployguard-build-summary');
+        if (!el) { return; }
+        var html = '';
+
+        // Posts (selective / tracking)
+        var types = job.post_types || [];
+        if (types.length) {
+            var narrow = {};
+            try { narrow = JSON.parse(job.narrow_post_ids_json || '{}') || {}; } catch (e) {}
+            var names = [], total = 0, allOfType = [];
+            types.forEach(function (t) {
+                if (Array.isArray(narrow[t]) && narrow[t].length) {
+                    total += narrow[t].length;
+                    narrow[t].forEach(function (id) { names.push(t + ': ' + summaryPostTitle(t, id)); });
+                } else {
+                    allOfType.push(t);
+                    names.push(t + ': ' + S.allItemsValue);
+                }
+            });
+            var text = total ? S.buildSummaryCount(total, 'item') : '';
+            if (allOfType.length) { text += (text ? ' + ' : '') + 'all of ' + allOfType.join(', '); }
+            html += summaryBlock(S.buildSummaryPosts, text, names);
+        }
+
+        // Plugins
+        var pluginSlugs = job.plugin_backup_slugs || job.plugin_slugs || [];
+        pluginSlugs = pluginSlugs.map(function (p) { return typeof p === 'string' ? p : (p.slug || p.name || ''); }).filter(Boolean);
+        if (job.plugin_backup || job.include_plugins) {
+            var pn = pluginSlugs.map(function (s) {
+                return summaryNameFor('.deployguard-plugin-slug, .deployguard-plugin-file-slug', s);
+            });
+            html += summaryBlock(S.buildSummaryPlugins, pn.length ? S.buildSummaryCount(pn.length, 'plugin') : 'settings only', pn);
+        }
+
+        // Themes
+        var themeSlugs = job.theme_backup_slugs || job.theme_slugs || [];
+        themeSlugs = themeSlugs.map(function (t) { return typeof t === 'string' ? t : (t.slug || t.name || ''); }).filter(Boolean);
+        if (job.theme_backup || job.include_themes) {
+            var tn = themeSlugs.map(function (s) {
+                return summaryNameFor('.deployguard-theme-slug, .deployguard-theme-backup-slug', s);
+            });
+            html += summaryBlock(S.buildSummaryThemes, tn.length ? S.buildSummaryCount(tn.length, 'theme') : 'settings only', tn);
+        }
+
+        // Full Backup: what was left out
+        if (job.full_backup && job.exclude_folders && job.exclude_folders.length) {
+            html += summaryBlock(S.buildSummaryExcludedFolders, S.buildSummaryCount(job.exclude_folders.length, 'folder'), job.exclude_folders);
+        }
+
+        // Everything else, one line
+        var other = [];
+        if (job.include_menus)  { other.push('navigation menus'); }
+        if (job.include_media || job.media_backup) { other.push('media'); }
+        if (job.full_backup) {
+            other.push(job.database_only ? 'database only' : 'database + files');
+            if (job.include_core) { other.push('WordPress core'); }
+        }
+        if (job.option_groups && job.option_groups.length) { other.push('settings: ' + job.option_groups.join(', ')); }
+        if (other.length) { html += summaryBlock(S.buildSummaryOther, other.join(', '), null); }
+
+        el.innerHTML = html;
+        el.style.display = html ? '' : 'none';
+    }
+
     // ── Scan (all three buttons share this flow) ──────────────────────
 
     function setScanButtonsDisabled(disabled) {
@@ -2696,11 +2803,20 @@
         var html = '';
 
         if (data.mode === 'plugin_backup' || data.mode === 'theme_backup' || data.mode === 'core_backup' || data.mode === 'media_backup') {
+            // What was ticked in the picker, from the same live DOM state gatherJob() reads.
+            if (data.mode === 'plugin_backup') {
+                var pbNames = gatherPluginSlugs().map(function (s) { return summaryNameFor('.deployguard-plugin-slug', s); });
+                html += summaryBlock(S.buildSummaryPlugins, S.buildSummaryCount(pbNames.length, 'plugin'), pbNames);
+            } else if (data.mode === 'theme_backup') {
+                var tbNames = gatherThemeBackupSlugs().map(function (s) { return summaryNameFor('.deployguard-theme-backup-slug', s); });
+                html += summaryBlock(S.buildSummaryThemes, S.buildSummaryCount(tbNames.length, 'theme'), tbNames);
+            }
             if (data.content_size) {
                 html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
         } else if (data.mode === 'full_backup') {
-            html += '<h4>' + S.whatWillBeExportedHeading + '</h4>' + renderFullBackupSummary();
+            // No heading of its own — the results panel's title already says "What will be exported".
+            html += renderFullBackupSummary();
             if (data.table_counts) {
                 html += '<table class="widefat"><thead><tr><th>' + S.columnTable + '</th><th>' + S.columnRows + '</th></tr></thead><tbody>';
                 for (var t in data.table_counts) {
@@ -2714,7 +2830,7 @@
                 html += '<p>' + S.filesApprox(formatBytes(data.content_size)) + '</p>';
             }
         } else {
-            html += '<h4>' + S.whatWillBeExportedHeading + '</h4>' + renderSelectiveSummary();
+            html += renderSelectiveSummary();
             html += '<table class="widefat"><thead><tr><th>' + S.columnPostType + '</th><th>' + S.columnCount + '</th></tr></thead><tbody>';
             for (var type in data.post_counts) {
                 html += '<tr><td>' + escHtml(type) + '</td><td>' + data.post_counts[type] + '</td></tr>';
@@ -2800,6 +2916,7 @@
         }
         buildBtn.disabled = true;
         setModeRadiosDisabled(true);
+        renderBuildSummary(job);
         showProgress();
         // Fresh run — don't let a previous run's stall-watchdog state (or
         // leftover Check Status/Cancel Export buttons) leak into this one.

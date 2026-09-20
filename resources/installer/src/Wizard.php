@@ -141,6 +141,7 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
 <h1>DeployGuard — Installer <small>v<?php echo DEPLOYGUARD_INSTALLER_VERSION; ?></small>
   <button id="theme-toggle" type="button" class="btn-sec" aria-label="Toggle dark mode" title="Toggle dark mode">&#9790; Dark mode</button>
 </h1>
+<p id="pkg-name" style="display:none;margin:0 0 12px"></p>
 
 <!-- Step 1 -->
 <div id="step-1" class="step active">

@@ -117,7 +117,7 @@ class Strings
         // (this is the one thing this mode's own panel never states
         // elsewhere, unlike Plugin Backup which has a whole separate
         // "Version to Fetch" section).
-        'selective_include_plugin_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during import if not included. Always fetches the exact version currently installed on this site. Custom, commercial, or unarchived plugins are always included as real files regardless of this checkbox.',
+        'selective_include_plugin_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during import if not included. Always fetches the exact version currently installed on this site. Custom, commercial, or unarchived plugins are always included as real files regardless of this checkbox. On a slow server or NAS, ticking this is faster and more reliable: it skips the WordPress.org lookup, which can time out.',
         'theme_settings_label' => 'Theme Settings',
         'plugin_settings_label' => 'Plugin Settings',
 
@@ -150,7 +150,7 @@ class Strings
         // Same field, same wording pattern as include_plugin_files_desc below
         // (Full Backup) — trimmed of the "themes/must-use plugins" sentence
         // since Plugin Backup mode never touches those at all.
-        'plugin_backup_include_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during install if not included, with a warning shown here if any plugin\'s exact version is no longer archived there. Custom, commercial, or unarchived plugins are always included as real files regardless of this checkbox.',
+        'plugin_backup_include_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during install if not included, with a warning shown here if any plugin\'s exact version is no longer archived there. Custom, commercial, or unarchived plugins are always included as real files regardless of this checkbox. On a slow server or NAS, ticking this is faster and more reliable: it skips the WordPress.org lookup, which can time out.',
         'plugin_backup_version_mode_label' => 'Version To Fetch',
         'plugin_backup_version_installed_desc' => 'Currently installed version (recommended) — restoring this package reinstalls exactly what was running when it was backed up.',
         'plugin_backup_version_latest_desc' => 'Latest available version — always fetches whatever WordPress.org currently serves as newest, regardless of what\'s installed here. This is useful for making a default plugin install for a WordPress site.',
@@ -175,7 +175,7 @@ class Strings
         // (themes and mu-plugins are genuinely in scope here, unlike Plugin
         // Backup/Selective/Tracking Deploy, which each have their own
         // separate Theme Files checkbox and never touch mu-plugins at all).
-        'include_plugin_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during install if not included, with a warning shown here if any plugin\'s exact version is no longer archived there. Themes, must-use plugins, and any plugin not found on WordPress.org are always included as real files regardless of this checkbox.',
+        'include_plugin_files_desc' => 'Include plugin files (can be large). Plugins confirmed available on WordPress.org are re-downloaded during install if not included, with a warning shown here if any plugin\'s exact version is no longer archived there. Themes, must-use plugins, and any plugin not found on WordPress.org are always included as real files regardless of this checkbox. On a slow server or NAS, ticking this is faster and more reliable: it skips the WordPress.org lookup, which can time out.',
         'include_image_sizes_label' => 'Include Generated Image Sizes',
         'include_image_sizes_desc' => 'Include every generated thumbnail/medium/large image size (can be large). When unchecked, only the original upload is backed up and the other sizes are regenerated automatically during restore — a manual "Regenerate Missing Image Sizes" option is also available on the Settings page if that doesn\'t complete on its own.',
         // Shown next to every "Include Plugin Files"/"Include Generated Image

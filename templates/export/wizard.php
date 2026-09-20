@@ -489,6 +489,8 @@ $deployguard_tooltip = function (string $full): string {
         <!-- ── Progress panel ───────────────────────────────────────── -->
         <div class="deployguard-progress-panel" id="deployguard-progress-panel" style="display:none">
             <p class="deployguard-panel-title"><?php echo esc_html(Strings::get('building_package_title')); ?></p>
+            <!-- Filled by export-wizard.js's renderBuildSummary() when a build starts. -->
+            <div id="deployguard-build-summary" class="deployguard-build-summary" style="display:none"></div>
             <div class="deployguard-progress-wrap">
                 <progress id="deployguard-progress" value="0" max="100" style="width:100%;height:24px"></progress>
                 <div style="display:flex;align-items:center;margin:4px 0 0">

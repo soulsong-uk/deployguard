@@ -318,9 +318,11 @@ class ExportManager
      * PluginVersionResolver — the "exact version no longer archived" case is
      * handled in exactly one place, not reimplemented per caller.
      *
-     * One blocking HTTP call per installed plugin (api.wordpress.org) — real
-     * wall-clock cost for a large plugin count. plugins_api() has no caching
-     * of its own, so the result is cached here in a short-lived transient:
+     * One request per installed plugin (api.wordpress.org), sent in parallel
+     * batches and cached per plugin by PluginRepoLookup — still a real
+     * wall-clock cost on a slow server, which is why the UI suggests
+     * ticking "Include Plugin Files" there. On top of that per-plugin cache
+     * the whole-site result is cached here in a short-lived transient:
      * scan() (the Export Wizard's preview) and init() (when the export
      * actually starts) both call this method, and without caching, a normal
      * "scan, then click start" flow would pay this network cost TWICE in a
@@ -360,10 +362,6 @@ class ExportManager
             }
         }
 
-        if (!function_exists('plugins_api')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin-install.php';
-        }
-
         $all = PluginDirs::all();
         if (!empty($only_slugs)) {
             $all = array_intersect_key($all, array_flip($only_slugs));
@@ -372,14 +370,18 @@ class ExportManager
         $fetchable = [];
         $warnings  = [];
 
+        // One parallel, per-plugin-cached pass instead of a blocking
+        // plugins_api() call per plugin — see PluginRepoLookup's docblock for
+        // why (a 47-plugin site took longer than a 60s gateway timeout).
+        $installed_versions = [];
+        foreach ($all as $slug => $info) {
+            $installed_versions[$slug] = $info['version'];
+        }
+        $lookups = PluginRepoLookup::resolveAll($installed_versions, $version_mode);
+
         foreach ($all as $slug => $info) {
             $installed_version = $info['version'];
-            $plugin_info = plugins_api('plugin_information', [
-                'slug'   => $slug,
-                'fields' => PluginVersionResolver::trimmedFields(),
-            ]);
-
-            $resolved = PluginVersionResolver::resolveDownloadUrl($plugin_info, $installed_version, $version_mode);
+            $resolved = $lookups[$slug] ?? ['on_repo' => false, 'download_url' => null, 'version' => null];
             if ($resolved['download_url'] !== null) {
                 $fetchable[$slug] = [
                     'version'      => $resolved['version'] ?? $installed_version,

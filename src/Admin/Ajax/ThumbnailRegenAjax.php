@@ -53,9 +53,20 @@ class ThumbnailRegenAjax
         AjaxGuard::verify();
 
         $last_id     = isset($_POST['last_id']) ? (int) $_POST['last_id'] : 0;
+        // Only import-wizard.js's automatic post-import poll ever sends
+        // `scope` (on its own first tick) — the Cleanup tab's manual button
+        // and regen-resume.js never do, so they stay full-library scans.
+        $use_scope   = !empty($_POST['scope']);
         $regenerator = new ThumbnailRegenerator();
 
-        $scan  = $regenerator->scanForMissing($last_id);
+        // A fresh start that didn't ask for scope must not inherit a leftover
+        // one; resumes (last_id > 0) always keep whatever scope is stored.
+        if ($last_id === 0 && !$use_scope) {
+            ThumbnailRegenerator::clearScope();
+        }
+        $scope = ThumbnailRegenerator::loadScopeIds();
+
+        $scan  = $regenerator->scanForMissing($last_id, ThumbnailRegenerator::SCAN_MAX_SECONDS, $scope);
         $regen = ['regenerated' => 0, 'errors' => [], 'skipped' => 0, 'unreached_ids' => [], 'unrepairable' => 0];
         if (!empty($scan['missing_ids'])) {
             $regen = $regenerator->regenerateBatch($scan['missing_ids']);
@@ -145,6 +156,7 @@ class ThumbnailRegenAjax
         // ajax_pause() ever sets this true.
         $status['paused']        = false;
         $status['last_id']       = $next_last_id;
+        $status['scoped']        = $scope !== null;
         $status['updated_at']    = time();
         // Reported live: the admin-bar node used to just vanish the moment a
         // run finished, whether the client that finally saw 'done' was the
@@ -159,10 +171,16 @@ class ThumbnailRegenAjax
         if ($done) {
             $status['completed_unseen'] = true;
         }
+        // A finished run's scope is spent — never leave it for a later fresh start.
+        if ($done) {
+            ThumbnailRegenerator::clearScope();
+        }
         update_option(self::STATUS_OPTION, $status, false);
 
         $response = [
             'done'        => $done,
+            'scoped'      => $scope !== null,
+            'scope_total' => $scope !== null ? count($scope) : 0,
             'last_id'     => $next_last_id,
             'checked'     => $scan['checked'],
             'regenerated' => $regen['regenerated'],
@@ -268,6 +286,7 @@ class ThumbnailRegenAjax
     {
         AjaxGuard::verify();
         delete_option(self::STATUS_OPTION);
+        ThumbnailRegenerator::clearScope();
         wp_send_json_success(['cancelled' => true]);
     }
 
@@ -288,6 +307,7 @@ class ThumbnailRegenAjax
     {
         AjaxGuard::verify();
         delete_option(self::STATUS_OPTION);
+        ThumbnailRegenerator::clearScope();
         wp_send_json_success(['dismissed' => true]);
     }
 

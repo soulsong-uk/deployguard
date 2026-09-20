@@ -81,6 +81,56 @@ class FileImporter
     }
 
     /**
+     * Lists the normalised relative paths of every file entry under $zip_prefix,
+     * without writing anything — used to work out which files a restore brought
+     * in (see ImportManager::resolveRegenScopeIds()).
+     *
+     * @return array{paths: string[], capped: bool} capped=true means "unknown /
+     *         too many" (ZipArchive unavailable, ZIP unreadable, or more than
+     *         $max entries) — callers must not scope on a capped result.
+     */
+    public function listRelPaths(string $zip_path, string $zip_prefix, int $max): array
+    {
+        if (!class_exists('ZipArchive')) {
+            return ['paths' => [], 'capped' => true];
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zip_path) !== true) {
+            return ['paths' => [], 'capped' => true];
+        }
+
+        $paths      = [];
+        $prefix_len = strlen($zip_prefix);
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = $zip->getNameIndex($i);
+            if ($name === false) {
+                continue;
+            }
+            if (strncmp($name, $zip_prefix, $prefix_len) !== 0) {
+                continue;
+            }
+            $rel = substr($name, $prefix_len);
+            if (empty($rel) || substr($rel, -1) === '/') {
+                continue; // skip directories
+            }
+            $rel = ltrim(str_replace(["\0", '\\'], ['', '/'], $rel), '/');
+            if ($rel === '' || in_array('..', explode('/', $rel), true)) {
+                continue;
+            }
+            $paths[] = $rel;
+            if (count($paths) > $max) {
+                $zip->close();
+                return ['paths' => [], 'capped' => true];
+            }
+        }
+
+        $zip->close();
+        return ['paths' => $paths, 'capped' => false];
+    }
+
+    /**
      * Extract one batch of files.
      *
      * @param string $zip_path    Absolute path to the .deployguard.zip package.

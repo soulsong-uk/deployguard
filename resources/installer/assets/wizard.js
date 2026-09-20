@@ -233,11 +233,25 @@ ajax('scan', {}, function (d) {
         sel.appendChild(o);
         zipModes[z.path] = z.mode || 'unknown';
     });
+    // File name of the selected package, shown at the top of every step.
+    function showPkgName() {
+        var el = document.getElementById('pkg-name');
+        var opt = sel.options[sel.selectedIndex];
+        if (!el || !opt) { return; }
+        var full = opt.textContent || '';
+        el.textContent = '';
+        var b = document.createElement('strong');
+        b.textContent = 'Import file: ';
+        el.appendChild(b);
+        el.appendChild(document.createTextNode(full.replace(/\s+\([^()]*\)\s*$/, '')));
+        el.style.display = '';
+    }
     zipPath = sel.value;
-    if (zipPath) { updateModeUI(zipModes[zipPath] || 'unknown'); }
+    if (zipPath) { updateModeUI(zipModes[zipPath] || 'unknown'); showPkgName(); }
     sel.addEventListener('change', function () {
         zipPath = this.value;
         updateModeUI(zipModes[zipPath] || 'unknown');
+        showPkgName();
     });
 
     if (d.wp_config_exists) {

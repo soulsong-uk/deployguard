@@ -269,6 +269,7 @@ window.DeployGuardStrings = {
         restoringFromNote: function (filename) {
             return 'Restoring from: ' + filename;
         },
+        importFileLabel: 'Import file:',
         pleaseSelectFile: 'Please select a file.',
 
         labelSourceSite: 'Source Site',
@@ -391,6 +392,7 @@ window.DeployGuardStrings = {
         // available for a large database that can genuinely take minutes.
         restoringElapsedSuffix: function (seconds) { return ' (' + seconds + 's)'; },
         regenThumbsStarted: 'This backup was made without generated image sizes — DeployGuard is regenerating them in the background now. You can leave this page; a notice in the admin toolbar will show while it\'s still running.',
+        regenThumbsStartedScoped: function (n) { return 'Regenerating image sizes for the ' + n + ' media file(s) this import added… You can leave this page; a notice in the admin toolbar will show while it\'s still running.'; },
         regenThumbsProgress: function (checked, regenerated) { return 'Regenerating missing image sizes… (' + checked + ' checked, ' + regenerated + ' regenerated so far)'; },
         regenThumbsSkippedNote: function (skipped) { return skipped + ' attachment(s) needed more than one attempt to reach within a server time limit, but were caught before this run finished.'; },
         fullRestorePluginsLockedNotice: 'Disabling plugins immediately after a Full Restore is a DeployGuard Pro feature — this package was created by a free-tier site.',
@@ -477,6 +479,15 @@ window.DeployGuardStrings = {
     },
 
     exportWizard: {
+        allItemsValue: 'all items',
+        buildSummaryPosts: 'Posts',
+        buildSummaryPlugins: 'Plugins',
+        buildSummaryThemes: 'Themes',
+        buildSummaryExcludedFolders: 'Excluded folders',
+        buildSummaryOther: 'Also included',
+        buildSummaryCount: function (n, singular, plural) {
+            return n + ' ' + (n === 1 ? singular : (plural || singular + 's'));
+        },
         errorUnknown: 'Unknown error',
         errorNetwork: 'Network error',
         errorGatewayTimeout: function (status) { return 'The server timed out (HTTP ' + status + ') before this step could finish.'; },
@@ -507,6 +518,7 @@ window.DeployGuardStrings = {
         suggestionExcludeFolders: 'Exclude large folders (e.g. uploads, cache, node_modules) using Exclude Folders below, then try again.',
         suggestionFewerPostTypes: 'Select fewer post types, or narrow down to specific pages.',
         suggestionUncheckFiles: 'Uncheck Media, Theme Files, or Plugin Files below if they\'re not needed for this deploy.',
+        suggestionIncludePluginFiles: 'On a slow server or NAS, tick "Include Plugin Files" — it skips the WordPress.org plugin lookup, which is the slowest part and can time out.',
         suggestionFewerBackupItems: 'Back up fewer plugins or themes at once, or run separate backups for each.',
         suggestionContactHost: 'If this keeps happening, your hosting provider may have a strict execution time limit on requests — ask them to raise it, or try again during lower server load.',
         suggestionRetry: 'A slow server or momentary network issue can sometimes succeed on a second attempt — it may be worth trying again.',
@@ -643,7 +655,6 @@ window.DeployGuardStrings = {
         selectThemeToBackup: 'Please select at least one theme to back up.',
 
         filesApprox: function (bytesFormatted) { return 'Files: ~<strong>' + bytesFormatted + '</strong>'; },
-        whatWillBeExportedHeading: 'What will be exported',
         columnTable: 'Table',
         columnRows: 'Rows',
         columnPostType: 'Post Type',

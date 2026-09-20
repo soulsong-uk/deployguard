@@ -12,6 +12,9 @@ defined('ABSPATH') || exit; ?>
 <div class="wrap deployguard-wrap">
     <h1><?php esc_html_e('DeployGuard — Import', 'deployguard'); ?></h1>
 
+    <!-- Name of the package being imported; filled by import-wizard.js once a file is chosen/uploaded or ?restore= is used. -->
+    <p id="deployguard-import-filename" style="display:none;margin:0 0 12px;font-size:14px"></p>
+
     <!-- Populated by JS when navigating here from the Packages page via ?restore= -->
     <div id="deployguard-restore-from-note" class="notice notice-info inline" style="display:none;margin-bottom:16px"></div>
 

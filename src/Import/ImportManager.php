@@ -4,6 +4,7 @@ namespace DeployGuard\Import;
 
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Licensing\Tier;
+use DeployGuard\Media\ThumbnailRegenerator;
 use DeployGuard\Sql\TableHelper;
 
 defined('ABSPATH') || exit;
@@ -385,6 +386,13 @@ class ImportManager
             case 'restore_plugin_repo_download': return $this->tickRestorePluginRepoDownload($state, $data, $mode);
             case 'done':
                 $this->recordBackupRestoreHistory($data, $mode);
+                // Resolved BEFORE tickDone(), which may delete a temporary
+                // uploaded package — the ZIP listing needs it to still exist.
+                $want_regen  = $mode === 'media_backup' && empty($data['manifest']['media_backup']['include_image_sizes']);
+                $regen_scope = null;
+                if ($want_regen) {
+                    $regen_scope = $this->resolveRegenScopeIds((string) ($data['job']['package_path'] ?? ''), 'uploads/');
+                }
                 $response = $this->tickDone($state, $state->id(), $job);
                 // No database restore in this mode to wait for (files-only,
                 // like every other backup-restore mode) — safe to signal the
@@ -392,12 +400,49 @@ class ImportManager
                 // immediately, unlike full_restore/selective which must wait
                 // for $swapper->swap()/upsert() to finish first (see swap()'s
                 // own comment on this).
-                if ($mode === 'media_backup' && empty($data['manifest']['media_backup']['include_image_sizes'])) {
+                if ($want_regen && $regen_scope !== []) {
                     $response['regen_thumbs'] = true;
+                    if ($regen_scope !== null) {
+                        ThumbnailRegenerator::storeScope($regen_scope);
+                        $response['regen_thumbs_scoped'] = true;
+                        $response['regen_thumbs_count']  = count($regen_scope);
+                    }
                 }
                 return $response;
         }
         return ['error' => 'Unknown backup restore tick: ' . $tick, 'done' => true];
+    }
+
+    /**
+     * Works out which attachments a media restore brought in, so thumbnail
+     * regeneration can be scoped to just those instead of scanning the whole
+     * library. Returns null = fall back to the full-library scan (ZIP
+     * unavailable/too large, or more than SCOPED_MAX_IDS attachments); []
+     * = files were restored but none map to attachment rows, so nothing any
+     * scan could fix — skip regeneration.
+     *
+     * Enumerates the package ZIP's own media entries once, here, rather than
+     * tracking paths during extraction: the system-unzip fast path
+     * (FileImporter::extractAllViaExec()) only returns a file count, never
+     * the individual paths that were written.
+     */
+    private function resolveRegenScopeIds(string $zip_path, string $zip_prefix): ?array
+    {
+        if ($zip_path === '' || !file_exists($zip_path)) {
+            return null;
+        }
+
+        $listing = (new FileImporter())->listRelPaths($zip_path, $zip_prefix, ThumbnailRegenerator::SCOPED_MAX_PATHS);
+        if ($listing['capped']) {
+            return null;
+        }
+
+        $ids = (new ThumbnailRegenerator())->resolveAttachmentIdsByRelPaths($listing['paths']);
+        if (count($ids) > ThumbnailRegenerator::SCOPED_MAX_IDS) {
+            return null;
+        }
+
+        return $ids;
     }
 
     /**
@@ -2510,6 +2555,14 @@ class ImportManager
                 $this->invalidateTermPostCaches($data);
             }
 
+            // Scope for post-import thumbnail regeneration — resolved here
+            // (after upsert() so attachment rows exist, before the package
+            // file is deleted below, since it reads the package ZIP).
+            $regen_scope = null;
+            if (!$job->full_restore && !empty($data['has_media'])) {
+                $regen_scope = $this->resolveRegenScopeIds((string) ($data['job']['package_path'] ?? ''), 'files/wp-content/uploads/');
+            }
+
             $state->update(['next_tick' => 'done', 'progress' => 100]);
 
             $tmp_dir = $this->tmpDir($job_id);
@@ -2566,8 +2619,24 @@ class ImportManager
             // all; running a full-library scan after every one of those would
             // be pure overhead for no benefit.
             $full_restore_included_files = $job->full_restore && !empty($data['manifest']['full_backup']['include_files']);
-            if ($full_restore_included_files || !empty($data['has_media'])) {
+            //
+            // A Selective Deploy's regeneration is scoped to just the
+            // attachments this import's package brought in (capped, see
+            // resolveRegenScopeIds()); null falls back to the full-library
+            // scan, and [] (files restored but none map to attachment rows)
+            // skips regeneration since no scan could fix anything. Deliberate
+            // behaviour change: a media-only restore no longer incidentally
+            // rescans the whole library — the Cleanup tab's manual button
+            // remains for that.
+            if ($full_restore_included_files) {
+                $response['regen_thumbs'] = true; // always full-library, never scoped
+            } elseif (!empty($data['has_media']) && $regen_scope !== []) {
                 $response['regen_thumbs'] = true;
+                if ($regen_scope !== null) {
+                    ThumbnailRegenerator::storeScope($regen_scope);
+                    $response['regen_thumbs_scoped'] = true;
+                    $response['regen_thumbs_count']  = count($regen_scope);
+                }
             }
 
             // Post-import sanity check, run here (not tickDone()) since this is the actual

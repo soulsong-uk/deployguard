@@ -3,7 +3,7 @@
  * Plugin Name: DeployGuard
  * Plugin URI:  https://github.com/deployguard/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Every update backs up automatically and can be restored even if wp-admin won't load.
- * Version:     1.8.72
+ * Version:     1.8.74
  * Requires at least: 6.2
  * Requires PHP: 8.2
  * Author:      James Harvey
@@ -23,7 +23,7 @@ defined('ABSPATH') || exit;
  * from Plugin::boot(), not from this file.
  */
 
-define('DEPLOYGUARD_VERSION',   '1.8.72');
+define('DEPLOYGUARD_VERSION',   '1.8.74');
 // Bump after manually verifying Safe Update / Reinstall / Auto-backup against
 // a new WordPress major release (see CLAUDE.md "Forward-compatibility watch list").
 define('DEPLOYGUARD_TESTED_UP_TO', '7.1');

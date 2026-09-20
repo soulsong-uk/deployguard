@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.72
+Stable tag: 1.8.74
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,18 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.74 =
+* Fix: Plugin Backup / Full Backup timed out on slow servers (e.g. a NAS) while checking plugins on WordPress.org - lookups now run in parallel batches and are cached per plugin
+* Add: suggest ticking 'Include Plugin Files' on slow servers, in the option descriptions and in timeout error hints
+* Fix: Export results page no longer shows the 'What will be exported' heading twice
+* Add: Plugin Backup and Theme Backup results page lists the selected plugins/themes
+
+= 1.8.73 =
+* Add: Import wizard and standalone installer show the package file name at the top of the page
+* Add: Export 'Building package' panel shows a summarised recap of selected posts, plugins and themes with expandable details
+* Change: Full Backup 'other root folders' start ticked (excluded) on a fresh session
+* Change: Post-import image-size regeneration is scoped to just the imported media files (up to 1000 attachments, otherwise the full-library scan)
 
 = 1.8.72 =
 * Fix: navigation menu items could lose their position under a submenu (e.g. "Courses") after import if the submenu's own item happened to collide with unrelated content on the destination and get reassigned a new ID - the item's children now correctly follow it to its new position instead of falling to the top level

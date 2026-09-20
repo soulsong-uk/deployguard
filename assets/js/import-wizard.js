@@ -30,6 +30,10 @@
     var scrollToPanelTop              = window.DeployGuardUtil.scrollToPanelTop;
     var classifyHttpError             = window.DeployGuardUtil.classifyHttpError;
     var looksLikeServerOrTimeoutError = window.DeployGuardUtil.looksLikeServerOrTimeoutError;
+    // Set from the swap/done response just before pollThumbnailRegen(0): true
+    // when the server scoped regeneration to this import's own media files.
+    var regenScoped                   = false;
+    var regenScopedCount              = 0;
 
     var packagePath     = null;
     var packageName     = '';   // filename only — set when restoring from packages page
@@ -175,8 +179,21 @@
         scrollToPanelTop();
     }
 
+    // Shows the package's file name at the top of the page (textContent, never innerHTML).
+    function showImportFilename(name) {
+        var el = document.getElementById('deployguard-import-filename');
+        if (!el || !name) { return; }
+        el.textContent = '';
+        var strong = document.createElement('strong');
+        strong.textContent = S.importFileLabel + ' ';
+        el.appendChild(strong);
+        el.appendChild(document.createTextNode(name));
+        el.style.display = '';
+    }
+
     // ---- Restore-from-package mode (arrived via ?restore= from packages page) ----
     if (restoreFilename) {
+        showImportFilename(restoreFilename);
         packageName = restoreFilename;
         var note = document.getElementById('deployguard-restore-from-note');
         if (note) { note.textContent = S.restoringFromNote(restoreFilename); note.style.display = ''; }
@@ -193,6 +210,7 @@
         var file = document.getElementById('deployguard-file-input').files[0];
         if (!file) { showError(S.pleaseSelectFile); return; }
         this.disabled = true;
+        showImportFilename(file.name);
         document.getElementById('deployguard-upload-progress').style.display = '';
         ajaxFile('deployguard_import_upload', file, function (data) {
             packagePath = data.package_path;
@@ -987,6 +1005,7 @@
                 // their own single call, same reasoning), since that path never
                 // reaches this generic polling branch.
                 if (data.regen_thumbs) {
+                    regenScoped = !!(data && data.regen_thumbs_scoped); regenScopedCount = (data && data.regen_thumbs_count) || 0;
                     pollThumbnailRegen(0);
                 }
             } else {
@@ -1390,6 +1409,7 @@
             maybeShowDiviCacheNote();
             updateProgress(100, S.deployedLabel);
             if (data && data.regen_thumbs) {
+                regenScoped = !!(data && data.regen_thumbs_scoped); regenScopedCount = (data && data.regen_thumbs_count) || 0;
                 pollThumbnailRegen(0);
             }
         }, function (err) { showError(err); });
@@ -1519,7 +1539,7 @@
         // line per tick would flood the log the same way this codebase
         // already avoids elsewhere for exactly this reason).
         if (lastId === 0) {
-            updateProgress(100, S.regenThumbsStarted);
+            updateProgress(100, regenScoped ? S.regenThumbsStartedScoped(regenScopedCount) : S.regenThumbsStarted);
             if (statusEl) {
                 statusEl.textContent = S.regenThumbsProgress(0, 0);
                 statusEl.style.display = '';
@@ -1527,7 +1547,10 @@
             upsertAdminBarNode('Regenerating images… (starting)');
         }
 
-        ajax('deployguard_regen_thumbs_tick', { last_id: lastId }, function (data) {
+        var payload = { last_id: lastId };
+        if (lastId === 0 && regenScoped) { payload.scope = 1; }
+
+        ajax('deployguard_regen_thumbs_tick', payload, function (data) {
             totalChecked += data.checked || 0;
             totalRegenerated += data.regenerated || 0;
             totalErrors += (data.errors && data.errors.length) || 0;
@@ -1652,6 +1675,7 @@
             // selective path's post-import warnings already are.
             renderPostImportWarnings(data && data.warnings);
             if (data && data.regen_thumbs) {
+                regenScoped = !!(data && data.regen_thumbs_scoped); regenScopedCount = (data && data.regen_thumbs_count) || 0;
                 pollThumbnailRegen(0);
             }
         }, function (err) {
