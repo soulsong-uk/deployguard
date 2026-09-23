@@ -95,6 +95,11 @@ class ConflictResolver
      */
     private const NON_DECIDABLE_POST_TYPES = ['nav_menu_item', 'wp_navigation', 'revision'];
 
+    /** WordPress core's trashed-post slug suffix — wp_add_trashed_suffix_to_post_name_for_post(), wp-includes/post.php. */
+    private const TRASHED_SLUG_SUFFIX = '__trashed';
+    /** Core truncates the base slug to this before appending the suffix (same function). */
+    private const TRASHED_SLUG_BASE_MAX = 191;
+
     private string $strategy;
 
     // Cache live post slugs to avoid repeated queries: [post_type => [slug => ID]]
@@ -411,6 +416,39 @@ class ConflictResolver
         return $this->tt_id_remap;
     }
 
+    /**
+     * True when $live_slug is exactly $incoming_slug with WordPress core's own
+     * trashed-post suffix appended (wp_add_trashed_suffix_to_post_name_for_post(),
+     * wp-includes/post.php: "{slug}__trashed", or "{slug truncated to 191
+     * chars}__trashed" once the base would otherwise exceed core's own
+     * _truncate_post_slug(191) limit). Public and static deliberately — this is
+     * exercised directly by a standing regression test, not just indirectly via
+     * overwriteBySlug().
+     *
+     * Only ever answers the trashed case: a live slug with no "__trashed" suffix
+     * at all is out of scope for this helper and returns false, same as any other
+     * genuine mismatch.
+     */
+    public static function isSameSlugIgnoringTrashSuffix(string $live_slug, string $incoming_slug): bool
+    {
+        if ($incoming_slug === '') {
+            return false;
+        }
+        if (substr($live_slug, -strlen(self::TRASHED_SLUG_SUFFIX)) !== self::TRASHED_SLUG_SUFFIX) {
+            return false;
+        }
+        $base = substr($live_slug, 0, -strlen(self::TRASHED_SLUG_SUFFIX));
+        if ($base === $incoming_slug) {
+            return true;
+        }
+        if (strlen($incoming_slug) > self::TRASHED_SLUG_BASE_MAX
+            && $base === substr($incoming_slug, 0, self::TRASHED_SLUG_BASE_MAX)
+        ) {
+            return true;
+        }
+        return false;
+    }
+
     private function overwriteBySlug(array $row): array
     {
         $post_type = $row['post_type'] ?? 'post';
@@ -454,6 +492,20 @@ class ConflictResolver
         $live_info = null;
         if ($id_in_live) {
             $live_info = $this->getLiveRowInfo($source_id);
+
+            // The destination's row at this exact ID is the SAME object, just sitting in the
+            // Trash: WordPress rewrites a trashed post's post_name to "{slug}__trashed"
+            // (wp_add_trashed_suffix_to_post_name_for_post()), which is why loadSlugs()'s
+            // slug match above couldn't find it — the trash filter hides it AND the stored
+            // slug no longer equals the incoming one. Same ID + same post_type + same base
+            // slug is conclusive, so update in place rather than flagging a spurious
+            // collision. Confirmed live: 12 Divi Theme Builder posts trashed on a deploy
+            // target, each carrying core's own _wp_desired_post_slug proof of identity.
+            if (($live_info['post_type'] ?? '') === $post_type
+                && self::isSameSlugIgnoringTrashSuffix($live_info['post_name'] ?? '', $slug)
+            ) {
+                return $row; // keep source_id — REPLACE INTO updates (and un-trashes) the correct row
+            }
 
             // The other half of the "duplicated then renamed" scenario above: this row's own
             // ID already exists live, and its own slug no longer matches anything live — but
@@ -504,6 +556,7 @@ class ConflictResolver
             'live_title'    => $live_info['post_title'] ?? '',
             'live_slug'     => $live_info['post_name'] ?? '',
             'live_post_type' => $live_info['post_type'] ?? '',
+            'live_post_status' => $live_info['post_status'] ?? '',
             // Whether this collision is actually worth asking the user
             // about — id_collision above stays true regardless (it's still
             // the signal that drives the fresh-ID reassignment/console
@@ -523,7 +576,7 @@ class ConflictResolver
      * once per row (no repeat-query risk, but cheap insurance against a pathological package
      * with duplicate source IDs).
      *
-     * @return array{post_title:string,post_name:string,post_type:string}|null
+     * @return array{post_title:string,post_name:string,post_type:string,post_status:string}|null
      */
     private function getLiveRowInfo(int $id): ?array
     {
@@ -533,7 +586,7 @@ class ConflictResolver
         global $wpdb;
         $row = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT post_title, post_name, post_type FROM `{$wpdb->posts}` WHERE ID = %d",
+                "SELECT post_title, post_name, post_type, post_status FROM `{$wpdb->posts}` WHERE ID = %d",
                 $id
             ),
             ARRAY_A

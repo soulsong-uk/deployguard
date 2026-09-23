@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.74
+Stable tag: 1.8.75
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,10 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.75 =
+* Fix: a re-deployed post whose destination copy was in the Trash was wrongly flagged as an ID conflict (WordPress renames a trashed post's slug) - now recognised and updated in place
+* Fix: Selective Deploy's Import Wizard plugin restore picker only listed bundled plugin files, hiding any plugins fetched from WordPress.org instead - both are now shown and can be individually excluded
 
 = 1.8.74 =
 * Fix: Plugin Backup / Full Backup timed out on slow servers (e.g. a NAS) while checking plugins on WordPress.org - lookups now run in parallel batches and are cached per plugin

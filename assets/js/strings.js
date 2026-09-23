@@ -327,6 +327,12 @@ window.DeployGuardStrings = {
         columnPlugin: 'Plugin',
         columnInstalledImport: 'Installed → Import',
         selectAll: 'Select all',
+        // Same wording as the Packages page's own bundledBadge/downloadBadge
+        // (packages.js) — kept as a separate copy in this namespace rather
+        // than cross-referenced, matching this file's existing convention of
+        // not reaching into a sibling top-level key from inside a value.
+        bundledBadge: 'Bundled',
+        downloadBadge: 'From WordPress.org',
         themesWillBeRestored: 'The following themes will be restored:',
         columnTheme: 'Theme',
         noThemeInfo: 'No theme information found in this package.',
@@ -365,6 +371,12 @@ window.DeployGuardStrings = {
         // to reach this screen) is visible rather than silently looking like a
         // same-type rename.
         postTypeNote: function (type) { return type ? ' (' + type + ')' : ''; },
+        // Transparency for the "currently on site" column when the live row
+        // happens to be trashed — most trashed same-object matches never reach
+        // this screen at all (ConflictResolver::isSameSlugIgnoringTrashSuffix()
+        // resolves them in place), but a genuinely ambiguous row (e.g. a
+        // post_type mismatch) can still legitimately be trashed.
+        trashNote: function (status) { return status === 'trash' ? ' (in trash)' : ''; },
 
         stagedTables: function (count) {
             return 'Staged: <strong>' + count + ' tables</strong> ready to replace live data.';

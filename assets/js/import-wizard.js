@@ -417,17 +417,29 @@
         btnStart.style.display     = isFileOnlyRestore ? 'none' : '';
         btnStart.disabled          = hasRoles;   // re-enabled by the roles-confirm checkbox below
 
-        // Plugin/theme files restore picker — only meaningful for a selective package
-        // that actually bundled plugin/theme files (manifest.content.plugin_slugs/
-        // theme_slugs, populated by ExportManager from what was actually zipped).
+        // Plugin/theme files restore picker — for a selective package with plugins
+        // included (hasPluginFiles = manifest.content.include_plugins). Themes have
+        // no repo-download mechanism at all (confirmed via repo-wide search — see
+        // PackageSummary.php's own comment on this), so theme_slugs alone is still
+        // the full picture there; plugins do (content.plugins_from_repo — the same
+        // "Include Plugin Files" unchecked mechanism plugin_backup/full_backup use,
+        // see ExportManager::applyPluginRepoAvailability()), and previously only
+        // content.plugin_slugs (bundled FILES) was ever shown here — a package with
+        // e.g. 1 bundled plugin and 24 more fetched from WordPress.org at restore
+        // time showed only that 1, silently leaving the other 24 with no picker
+        // entry and no way to exclude them. Both lists now render into the same
+        // checkbox group (renderPluginFileRestorePicker()) and are unioned so
+        // Select All / the submit handler's filtering (below) covers both.
         var pluginRestoreWrap = document.getElementById('deployguard-plugin-files-restore-wrap');
         var themeRestoreWrap  = document.getElementById('deployguard-theme-files-restore-wrap');
         if (!isFileOnlyRestore) {
             var pluginFileSlugs = hasPluginFiles ? (m.content.plugin_slugs || []) : [];
+            var pluginRepoEntries = hasPluginFiles ? (m.content.plugins_from_repo || {}) : {};
             var themeFileSlugs  = hasThemeFiles  ? (m.content.theme_slugs  || []) : [];
-            pluginRestoreWrap.style.display = pluginFileSlugs.length ? '' : 'none';
+            var hasAnyPluginItem = pluginFileSlugs.length > 0 || Object.keys(pluginRepoEntries).length > 0;
+            pluginRestoreWrap.style.display = hasAnyPluginItem ? '' : 'none';
             themeRestoreWrap.style.display  = themeFileSlugs.length  ? '' : 'none';
-            renderSlugRestoreList('deployguard-plugin-files-restore-list', 'deployguard-plugin-file-cb', 'deployguard-plugin-file-cb-all', pluginFileSlugs);
+            renderPluginFileRestorePicker('deployguard-plugin-files-restore-list', 'deployguard-plugin-file-cb', 'deployguard-plugin-file-cb-all', pluginFileSlugs, pluginRepoEntries);
             renderSlugRestoreList('deployguard-theme-files-restore-list', 'deployguard-theme-file-cb', 'deployguard-theme-file-cb-all', themeFileSlugs);
         }
         btnConfigure.style.display = isFileOnlyRestore ? ''     : 'none';
@@ -517,6 +529,53 @@
             + '<div style="display:flex;flex-wrap:wrap;gap:4px 20px">';
         slugs.forEach(function (slug) {
             html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> ' + escHtml(slug) + '</label>';
+        });
+        html += '</div>';
+        el.innerHTML = html;
+
+        var allCb = document.getElementById(allCbId);
+        function syncSelectAll() {
+            var boxes = el.querySelectorAll('.' + cbClass);
+            var all   = Array.prototype.every.call(boxes, function (b) { return b.checked; });
+            allCb.checked       = all;
+            allCb.indeterminate = !all && Array.prototype.some.call(boxes, function (b) { return b.checked; });
+        }
+        allCb.addEventListener('change', function () {
+            el.querySelectorAll('.' + cbClass).forEach(function (b) { b.checked = allCb.checked; });
+        });
+        el.querySelectorAll('.' + cbClass).forEach(function (b) {
+            b.addEventListener('change', syncSelectAll);
+        });
+    }
+
+    /**
+     * Plugin-specific version of renderSlugRestoreList() above: unions bundled
+     * plugin files (bare slugs, content.plugin_slugs) with plugins fetched from
+     * WordPress.org instead (content.plugins_from_repo — a slug-keyed map of
+     * {name, version}, only present at all when the source export had
+     * "Include Plugin Files" unchecked). Both share one checkbox class/Select
+     * All, so gatherCheckedSlugs() and the submit handler's filtering need no
+     * changes to cover either kind. Themes have no repo-download equivalent —
+     * renderSlugRestoreList() alone still covers theme_slugs.
+     */
+    function renderPluginFileRestorePicker(containerId, cbClass, allCbId, bundledSlugs, repoEntries) {
+        var el = document.getElementById(containerId);
+        if (!el) { return; }
+        var repoSlugs = Object.keys(repoEntries || {});
+        if (!bundledSlugs.length && !repoSlugs.length) {
+            el.innerHTML = '';
+            return;
+        }
+        var html = '<p style="margin:0 0 6px"><label><input type="checkbox" id="' + allCbId + '" checked /> <strong>' + S.selectAll + '</strong></label></p>'
+            + '<div style="display:flex;flex-wrap:wrap;gap:4px 20px">';
+        bundledSlugs.forEach(function (slug) {
+            html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> '
+                + escHtml(slug) + ' <span class="description">(' + escHtml(S.bundledBadge) + ')</span></label>';
+        });
+        repoSlugs.forEach(function (slug) {
+            var name = (repoEntries[slug] && repoEntries[slug].name) || slug;
+            html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> '
+                + escHtml(name) + ' <span class="description">(' + escHtml(S.downloadBadge) + ')</span></label>';
         });
         html += '</div>';
         el.innerHTML = html;
@@ -684,7 +743,23 @@
         var filteredManifest = JSON.parse(JSON.stringify(manifest));
         if (filteredManifest.content) {
             if (document.getElementById('deployguard-plugin-files-restore-wrap').style.display !== 'none') {
-                filteredManifest.content.plugin_slugs = gatherCheckedSlugs('deployguard-plugin-file-cb');
+                var checkedPluginSlugs = gatherCheckedSlugs('deployguard-plugin-file-cb');
+                filteredManifest.content.plugin_slugs = checkedPluginSlugs;
+                // plugins_from_repo (plugins fetched from WordPress.org instead of
+                // bundled — see renderPluginFileRestorePicker()'s own docblock)
+                // previously had no filter applied here at all: afterSelectivePluginFiles()
+                // reads manifest.content.plugins_from_repo directly, so every one of
+                // these was downloaded regardless of this picker even existing for
+                // them. Same fix already applied to plugin_backup's own restore above.
+                if (filteredManifest.content.plugins_from_repo) {
+                    var filteredFromRepo = {};
+                    Object.keys(filteredManifest.content.plugins_from_repo).forEach(function (slug) {
+                        if (checkedPluginSlugs.indexOf(slug) !== -1) {
+                            filteredFromRepo[slug] = filteredManifest.content.plugins_from_repo[slug];
+                        }
+                    });
+                    filteredManifest.content.plugins_from_repo = filteredFromRepo;
+                }
             }
             if (document.getElementById('deployguard-theme-files-restore-wrap').style.display !== 'none') {
                 filteredManifest.content.theme_slugs = gatherCheckedSlugs('deployguard-theme-file-cb');
@@ -1092,7 +1167,7 @@
             html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong><span class="description">' + escHtml(S.postTypeNote(m.type)) + '</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnCurrentlyOnSite) + '">' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
-                + ', slug: ' + escHtml(m.live_slug || '') + escHtml(S.postTypeNote(m.live_post_type)) + ')</span></div>'
+                + ', slug: ' + escHtml(m.live_slug || '') + escHtml(S.postTypeNote(m.live_post_type)) + ')' + escHtml(S.trashNote(m.live_post_status)) + '</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnChoice) + '">'
                 + '<div role="radiogroup" aria-label="' + escHtml(S.columnChoice) + ': ' + escHtml(m.source_title || S.untitled) + '">'
                 + '<label><input type="radio" name="' + name + '" value="new" checked> ' + S.createAsNewPage + '</label><br>'

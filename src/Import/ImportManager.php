@@ -1643,9 +1643,13 @@ class ImportManager
      * package left any confirmed-WordPress.org-fetchable plugins out of the
      * ZIP (manifest.content.plugins_from_repo — see ExportManager::init()'s
      * Selective Deploy mirror of plugin_backup's own "Include Plugin Files"
-     * flag) — those were never real files in the package to begin with,
-     * regardless of what's checked in the Import Wizard's restore picker,
-     * same as plugin_backup's own restore already does unconditionally.
+     * flag) — those were never real files in the package to begin with. The
+     * Import Wizard's restore picker now lists these alongside bundled plugin
+     * files and narrows manifest.content.plugins_from_repo to whatever's still
+     * checked (renderPluginFileRestorePicker()/the Step 3 submit handler in
+     * import-wizard.js), same as plugin_backup's own restore already does —
+     * so only the checked subset is read here; an unchecked repo plugin is
+     * simply absent from the map this method reads, not downloaded at all.
      * $current is passed straight through to selectiveNextTick() unchanged
      * so the no-repo-download case behaves exactly as it did before this
      * existed.
