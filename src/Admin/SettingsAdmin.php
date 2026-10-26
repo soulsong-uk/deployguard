@@ -337,9 +337,11 @@ class SettingsAdmin
 
         update_option('deployguard_features', [
             'safe_update' => !empty($_POST['deployguard_feature_safe_update']),
-            // Unlike a checkbox, the radio pair backing this always submits an
-            // explicit '1' or '0', so !empty() correctly reads the literal
-            // string '0' as false — no absent-key-means-default ambiguity.
+            // A plain checkbox now (was a radio pair) — matches the "Bundle
+            // plugin files" checkbox it sets the default for, on the Plugins/
+            // Updates screens (see tab-features.php). Unchecked means the key
+            // is simply absent from $_POST, which !empty() already reads as
+            // false correctly.
             'safe_update_bundle_files' => !empty($_POST['deployguard_feature_safe_update_bundle_files']),
             'reinstall'   => !empty($_POST['deployguard_feature_reinstall']),
         ]);
@@ -588,6 +590,9 @@ class SettingsAdmin
         update_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, [
             'enabled'          => !empty($_POST['deployguard_plugin_integrity_enabled']),
             'email'            => is_email($email) ? $email : '',
+            'on_detect'        => ($_POST['deployguard_plugin_integrity_on_detect'] ?? '') === \DeployGuard\Notifications\PluginIntegrityHooks::ON_DETECT_QUARANTINE
+                ? \DeployGuard\Notifications\PluginIntegrityHooks::ON_DETECT_QUARANTINE
+                : \DeployGuard\Notifications\PluginIntegrityHooks::ON_DETECT_ALERT,
             'last_alert_hash'  => $existing['last_alert_hash'] ?? '',
             'last_alert_time'  => $existing['last_alert_time'] ?? 0,
         ]);

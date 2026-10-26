@@ -2,6 +2,7 @@
 
 namespace DeployGuard\Import;
 
+use DeployGuard\Export\DeployTracker;
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Media\ThumbnailRegenerator;
@@ -62,6 +63,13 @@ class ImportManager
         'termmeta'            => ['sql/termmeta.sql',           'termmeta'],
         'options'             => ['sql/options.sql',            'options'],
     ];
+
+    /**
+     * Post types that land in a selective package's flat post_ids list but are never DeployTracker
+     * content categories of their own: attachments are the separate media category, menu items are
+     * the separate menu category (bool, no per-ID tracking), revisions are never tracked at all.
+     */
+    private const UNTRACKED_IMPORTED_POST_TYPES = ['revision', 'nav_menu_item', 'wp_navigation'];
 
     private TableHelper $helper;
 
@@ -386,6 +394,7 @@ class ImportManager
             case 'restore_plugin_repo_download': return $this->tickRestorePluginRepoDownload($state, $data, $mode);
             case 'done':
                 $this->recordBackupRestoreHistory($data, $mode);
+                $this->baselineDeployTrackerAfterBackupRestore($data, $mode);
                 // Resolved BEFORE tickDone(), which may delete a temporary
                 // uploaded package — the ZIP listing needs it to still exist.
                 $want_regen  = $mode === 'media_backup' && empty($data['manifest']['media_backup']['include_image_sizes']);
@@ -2559,6 +2568,15 @@ class ImportManager
                 $this->invalidateTermPostCaches($data);
             }
 
+            // DeployTracker baselining — covers BOTH the full_restore branch
+            // (resets the whole tracker) and the selective branch (precise
+            // per-item baseline) internally, see baselineDeployTracker()'s
+            // own docblock. Must run after $id_remap is fully accumulated
+            // (it is, by this point — the merge above is complete) and only
+            // once the merge has genuinely succeeded (the early return on
+            // $result['error'] above already guarantees that).
+            $this->baselineDeployTracker($job, $data);
+
             // Scope for post-import thumbnail regeneration — resolved here
             // (after upsert() so attachment rows exist, before the package
             // file is deleted below, since it reads the package ZIP).
@@ -2695,6 +2713,161 @@ class ImportManager
             // continuous front-end flag here too.
             MaintenanceMode::endRestore();
         }
+    }
+
+    /**
+     * Splits a flat list of SOURCE post IDs (manifest.content.post_ids ∪
+     * manifest.content.attachment_ids — both present in a selective package,
+     * neither broken down by type) into DESTINATION IDs grouped by post_type,
+     * for DeployTracker::baselineAfterImport(). One grouped, id_remap-resolved,
+     * chunked query rather than per-ID get_post_type() calls.
+     *
+     * @param int[]          $source_ids SOURCE post IDs from the package manifest
+     * @param array<int,int> $id_remap   source_id => dest_id (accumulated during the merge)
+     * @return array{content: array<string,int[]>, media: int[]}
+     */
+    private function resolveImportedPostIdsByType(array $source_ids, array $id_remap): array
+    {
+        $live_ids = array_values(array_unique(array_filter(array_map(
+            static fn($id) => (int) ($id_remap[(int) $id] ?? $id),
+            $source_ids
+        ))));
+
+        if (empty($live_ids)) {
+            return ['content' => [], 'media' => []];
+        }
+
+        global $wpdb;
+        $content = [];
+        $media   = [];
+
+        // Chunked the same way snapshotOptions() chunks a large IN() list
+        // (see its own comment) — a large selective package can carry
+        // thousands of post/attachment IDs, well past a safe single IN()
+        // clause.
+        foreach (array_chunk($live_ids, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
+            $rows = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT ID, post_type FROM `{$wpdb->posts}` WHERE ID IN ({$placeholders})",
+                    ...$chunk
+                ),
+                ARRAY_A
+            );
+            foreach ((array) $rows as $row) {
+                $id        = (int) $row['ID'];
+                $post_type = (string) $row['post_type'];
+                if ($post_type === 'attachment') {
+                    $media[] = $id;
+                } elseif (!in_array($post_type, self::UNTRACKED_IMPORTED_POST_TYPES, true)) {
+                    $content[$post_type][] = $id;
+                }
+            }
+        }
+
+        return ['content' => $content, 'media' => $media];
+    }
+
+    /**
+     * DeployTracker baselining for a Selective/Tracking Deploy import and for
+     * a Full Restore — called from swap() once the merge has genuinely
+     * succeeded (see that method's own call site). A Full Restore resets the
+     * WHOLE tracker to "everything baseline, right now" (it replaces
+     * wp_options — including this destination's own tracker option — and
+     * every other table wholesale, so there is no meaningful "just what was
+     * imported" distinction to make); a Selective/Tracking import instead
+     * baselines only the specific rows it actually merged, via
+     * DeployTracker::baselineAfterImport() — see that method's own docblock
+     * for why this is always precise, never whole-category.
+     */
+    private function baselineDeployTracker(ImportJob $job, array $data): void
+    {
+        $tracker = new DeployTracker();
+        if (!$tracker->isEnabled()) {
+            return;
+        }
+
+        if ($job->full_restore) {
+            $tracker->resetAll();
+            return;
+        }
+
+        $content    = $data['manifest']['content'] ?? [];
+        $source_ids = array_merge(
+            (array) ($content['post_ids'] ?? []),
+            (array) ($content['attachment_ids'] ?? [])
+        );
+        $id_remap = (array) ($data['id_remap'] ?? []);
+        $split    = $this->resolveImportedPostIdsByType($source_ids, $id_remap);
+
+        // Cheap insurance against a stale in-request cache: get_plugins()/
+        // wp_get_themes()/filemtime() are all memoised, and this tick could
+        // theoretically share a request with an earlier plugin/theme file
+        // write (e.g. a plugin-file restore ticked earlier in the same job).
+        wp_cache_delete('plugins', 'plugins');
+        wp_clean_themes_cache(false);
+        clearstatcache();
+
+        $plugin_slugs = array_values(array_unique(array_merge(
+            $this->sanitizeSlugs((array) ($content['plugin_slugs'] ?? [])),
+            $this->sanitizeSlugs(array_keys((array) ($content['plugins_from_repo'] ?? [])))
+        )));
+        $theme_slugs = $this->sanitizeSlugs((array) ($content['theme_slugs'] ?? []));
+
+        $tracker->baselineAfterImport([
+            'post_ids_by_type' => $split['content'],
+            'media_ids'        => $split['media'],
+            'menu'             => !empty($content['include_menus']),
+            // Top-level manifest key (ManifestBuilder::build() writes
+            // $manifest['options_keys'] directly, NOT nested under 'content')
+            // — confirmed against the real source.
+            'option_names'     => array_values((array) ($data['manifest']['options_keys'] ?? [])),
+            'plugin_slugs'     => $plugin_slugs,
+            'theme_slugs'      => $theme_slugs,
+        ]);
+    }
+
+    /**
+     * DeployTracker baselining for a Plugin/Theme Backup restore — called
+     * from tickBackupRestore()'s 'done' case. core_backup and media_backup
+     * are deliberately excluded: core files have no DeployTracker category
+     * at all, and media_backup is a pure file restore (uploads/ copied
+     * verbatim) with no attachment POST rows written — nothing either mode
+     * could ever baseline.
+     */
+    private function baselineDeployTrackerAfterBackupRestore(array $data, string $mode): void
+    {
+        if ($mode !== 'plugin_backup' && $mode !== 'theme_backup') {
+            // core_backup: core files aren't a DeployTracker category.
+            // media_backup: a pure files-only restore — no attachment post
+            // rows are written, so there is nothing here for the tracker to
+            // baseline either.
+            return;
+        }
+
+        $tracker = new DeployTracker();
+        if (!$tracker->isEnabled()) {
+            return;
+        }
+
+        // Same stale-cache insurance as baselineDeployTracker() above.
+        wp_cache_delete('plugins', 'plugins');
+        wp_clean_themes_cache(false);
+        clearstatcache();
+
+        if ($mode === 'plugin_backup') {
+            $manifest = $data['manifest']['plugin_backup'] ?? [];
+            $plugin_slugs = array_values(array_unique(array_merge(
+                $this->sanitizeSlugs(array_column((array) ($manifest['plugins'] ?? []), 'slug')),
+                $this->sanitizeSlugs(array_keys((array) ($manifest['plugins_from_repo'] ?? [])))
+            )));
+            $tracker->baselineAfterImport(['plugin_slugs' => $plugin_slugs]);
+            return;
+        }
+
+        $manifest    = $data['manifest']['theme_backup'] ?? [];
+        $theme_slugs = $this->sanitizeSlugs(array_column((array) ($manifest['themes'] ?? []), 'slug'));
+        $tracker->baselineAfterImport(['theme_slugs' => $theme_slugs]);
     }
 
     /**

@@ -348,8 +348,16 @@
 
         if (isFullBackup) {
             html += '<div class="notice notice-error"><p>' + S.fullBackupNotice + '</p></div>';
-            html += renderCompatibility(data.compatibility || []);
         }
+
+        // WordPress/PHP/DeployGuard version checks now run for every mode (previously
+        // full_backup only — see CompatibilityChecker's own docblock on why every mode
+        // pushes real content between two WP installs and deserves the same version
+        // comparison, not just a restore). The file/writability rows CompatibilityChecker
+        // still only returns for full_backup, so this renders the same 3-row table for
+        // every other mode and the fuller one for Full Backup — no mode-specific branching
+        // needed here, data.compatibility already reflects the right rows for this mode.
+        html += renderCompatibility(data.compatibility || []);
 
         if (isPluginBackup) {
             html += '<div class="notice notice-info"><p>' + S.pluginBackupNotice + '</p></div>';

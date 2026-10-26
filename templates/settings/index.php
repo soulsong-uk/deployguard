@@ -130,6 +130,7 @@ $daily_summary_replace_default_emails = !empty($daily_summary_settings['replace_
 $plugin_integrity_settings = (array) get_option(\DeployGuard\Notifications\PluginIntegrityHooks::OPTION, []);
 $plugin_integrity_enabled  = !empty($plugin_integrity_settings['enabled']);
 $plugin_integrity_email    = $plugin_integrity_settings['email'] ?? '';
+$plugin_integrity_quarantine = ($plugin_integrity_settings['on_detect'] ?? '') === \DeployGuard\Notifications\PluginIntegrityHooks::ON_DETECT_QUARANTINE;
 
 // Master on/off switch for the "create/reset an admin account" Full Backup
 // restore feature (see ImportManager::createOrResetAdminAfterFullRestore()) —

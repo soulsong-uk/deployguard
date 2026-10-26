@@ -596,13 +596,28 @@ class DeployTracker
             $current['media'] = ['timestamp' => $now];
             return;
         }
-        if (empty($exported_attachment_ids)) {
+        $this->baselineMediaIds($current, $exported_attachment_ids, $now);
+    }
+
+    /**
+     * Extracted from baselineMedia()'s 'related'-mode tail so
+     * baselineAfterImport() (the import-side counterpart) can advance
+     * specific attachment IDs without needing an ExportJob at all — an
+     * import/restore has no such thing. Pure per-ID merge, mirroring
+     * baselinePostType()'s own ['ids'] map shape.
+     *
+     * @param array $current Mutated in place — $current['media'].
+     * @param int[] $attachment_ids Attachment IDs to advance to $now.
+     */
+    private function baselineMediaIds(array &$current, array $attachment_ids, int $now): void
+    {
+        if (empty($attachment_ids)) {
             return;
         }
         $current['media']['timestamp'] = (int) ($current['media']['timestamp'] ?? 0);
         $current['media']['ids'] = array_replace(
             $current['media']['ids'] ?? [],
-            array_fill_keys(array_map('intval', $exported_attachment_ids), $now)
+            array_fill_keys(array_map('intval', $attachment_ids), $now)
         );
     }
 
@@ -675,8 +690,6 @@ class DeployTracker
         }
 
         if (!empty($job->option_groups)) {
-            $exporter = new SqlExporter();
-
             // Tracking Deploy's "Select these" auto-fill narrows a ticked
             // group's export down to only the option names its hash-diff
             // flagged as changed (see ExportManager::tickSqlOptions() reading
@@ -687,32 +700,14 @@ class DeployTracker
             // so it keeps showing as changed on the next check instead of
             // being silently marked "deployed" for data that never actually
             // left this site. Mirrors the per-slug narrowing Themes already
-            // does a few lines below for the same reason.
-            $narrowed_names = !empty($job->options_keys) ? array_flip($job->options_keys) : null;
-            $groups_def     = OptionsWhitelist::getGroups();
-
-            foreach ($job->option_groups as $slug) {
-                if (!in_array($slug, self::SETTINGS_GROUPS, true) || !isset($groups_def[$slug])) {
-                    continue; // same existence guard computeChanges() applies — e.g. 'divi'/'wordpress_settings' only exist when relevant/Pro
-                }
-                $names = $exporter->getGroupedOptionNames([$slug])[$slug] ?? [];
-                if ($slug === 'widgets_menus') {
-                    $names = $this->filterOutEmptyWidgetShells($names);
-                }
-                if ($narrowed_names !== null) {
-                    $names = array_values(array_filter($names, static fn(string $n): bool => isset($narrowed_names[$n])));
-                }
-                if (empty($names)) {
-                    continue;
-                }
-                $new_hashes = $this->hashOptionValues($names);
-                $current['settings'][$slug] = [
-                    'timestamp' => $now,
-                    'hashes'    => $narrowed_names !== null
-                        ? array_merge($current['settings'][$slug]['hashes'] ?? [], $new_hashes)
-                        : $new_hashes,
-                ];
-            }
+            // does a few lines below for the same reason. See
+            // baselineSettings()'s own docblock for the extracted body.
+            $this->baselineSettings(
+                $current,
+                $job->option_groups,
+                !empty($job->options_keys) ? array_flip($job->options_keys) : null,
+                $now
+            );
         }
 
         // Plugins DO have a per-slug picker (job->plugin_slugs, see
@@ -730,17 +725,16 @@ class DeployTracker
             // diffMainFileMtimes()'s docblock for what this activates.
             $all_plugin_mtimes = $this->currentMainFileMtimes($this->pluginMainFiles());
             if (!empty($job->plugin_slugs)) {
-                $current['plugins']       = $current['plugins'] ?? [];
-                $current['plugin_mtimes'] = $current['plugin_mtimes'] ?? [];
-                foreach ($job->plugin_slugs as $slug) {
-                    if (isset($all_plugin_versions[$slug])) {
-                        $current['plugins'][$slug] = $all_plugin_versions[$slug];
-                    }
-                    if (isset($all_plugin_mtimes[$slug])) {
-                        $current['plugin_mtimes'][$slug] = $all_plugin_mtimes[$slug];
-                    }
-                }
+                $this->baselineSlugVersions($current, 'plugins', 'plugin_mtimes', $all_plugin_versions, $all_plugin_mtimes, $job->plugin_slugs);
             } else {
+                // Empty plugin_slugs (resetAll()'s synthetic job, which sets
+                // include_plugins but never touches plugin_slugs) falls back
+                // to the old all-or-nothing behaviour — deliberately NOT
+                // moved into baselineSlugVersions() itself: that helper is
+                // also used by baselineAfterImport() (the import side), which
+                // must NEVER take this "baseline everything installed"
+                // fallback — an import only ever knows about the specific
+                // plugins it actually restored.
                 $current['plugins']       = $all_plugin_versions;
                 $current['plugin_mtimes'] = $all_plugin_mtimes;
             }
@@ -750,21 +744,189 @@ class DeployTracker
         // the specific themes actually included, so one whose files weren't
         // in this export doesn't get silently marked "deployed" anyway.
         if ($job->include_themes && !empty($job->theme_slugs)) {
-            $all_theme_versions = $this->currentThemeVersions();
-            $all_theme_mtimes   = $this->currentMainFileMtimes($this->themeMainFiles());
-            $current['themes']       = $current['themes'] ?? [];
-            $current['theme_mtimes'] = $current['theme_mtimes'] ?? [];
-            foreach ($job->theme_slugs as $slug) {
-                if (isset($all_theme_versions[$slug])) {
-                    $current['themes'][$slug] = $all_theme_versions[$slug];
-                }
-                if (isset($all_theme_mtimes[$slug])) {
-                    $current['theme_mtimes'][$slug] = $all_theme_mtimes[$slug];
-                }
-            }
+            $this->baselineSlugVersions(
+                $current, 'themes', 'theme_mtimes',
+                $this->currentThemeVersions(),
+                $this->currentMainFileMtimes($this->themeMainFiles()),
+                $job->theme_slugs
+            );
         }
 
         update_option(self::OPTION_KEY, ['current' => $current, 'previous' => $previous], false);
+    }
+
+    /**
+     * Extracted from updateAfterExport()'s settings-hashing block so
+     * baselineAfterImport() can reuse the exact same group-resolution/
+     * hashing logic for a specific set of option names an import just wrote
+     * — see that method's own call site above for the narrowed-vs-whole-group
+     * decision this takes as a parameter rather than deriving from a job.
+     *
+     * @param string[]                  $option_groups  Group slugs to resolve (self::SETTINGS_GROUPS for baselineAfterImport()'s
+     *                                                   purposes, since an import never knows which GROUP an option belongs to
+     *                                                   up front — only its exact name, filtered via $narrowed_names below).
+     * @param array<string,mixed>|null  $narrowed_names name => anything (array_flip'd); null = whole group advances
+     */
+    private function baselineSettings(array &$current, array $option_groups, ?array $narrowed_names, int $now): void
+    {
+        $exporter   = new SqlExporter();
+        $groups_def = OptionsWhitelist::getGroups();
+
+        foreach ($option_groups as $slug) {
+            if (!in_array($slug, self::SETTINGS_GROUPS, true) || !isset($groups_def[$slug])) {
+                continue; // same existence guard computeChanges() applies — e.g. 'divi'/'wordpress_settings' only exist when relevant/Pro
+            }
+            $names = $exporter->getGroupedOptionNames([$slug])[$slug] ?? [];
+            if ($slug === 'widgets_menus') {
+                $names = $this->filterOutEmptyWidgetShells($names);
+            }
+            if ($narrowed_names !== null) {
+                $names = array_values(array_filter($names, static fn(string $n): bool => isset($narrowed_names[$n])));
+            }
+            if (empty($names)) {
+                continue;
+            }
+            $new_hashes = $this->hashOptionValues($names);
+            $current['settings'][$slug] = [
+                'timestamp' => $now,
+                'hashes'    => $narrowed_names !== null
+                    ? array_merge($current['settings'][$slug]['hashes'] ?? [], $new_hashes)
+                    : $new_hashes,
+            ];
+        }
+    }
+
+    /**
+     * Import-side counterpart of updateAfterExport() — marks content THIS SITE
+     * just received via an import/restore as already at baseline, so it doesn't
+     * immediately show as "changed" on this site's own next Tracking Deploy
+     * check (raw REPLACE INTO merges copy the SOURCE's post_modified_gmt/
+     * post_date_gmt verbatim, so without this, freshly-imported rows are
+     * indistinguishable from a genuine local edit). Always per-ID/per-name,
+     * NEVER whole-category — an import must never mark content this site didn't
+     * actually receive as baseline, since that could hide real un-deployed local
+     * changes. Does NOT touch the 'previous' snapshot slot (that belongs
+     * exclusively to the export-undo flow, ExportAjax::ajax_undo_last_update())
+     * — an import landing between an export and its own undo click must not
+     * destroy that snapshot. Deliberately not wired to import rollback either:
+     * 'previous' is a single un-namespaced slot already owned by export, the
+     * cost of NOT rolling back is only a false negative (a genuinely-changed row
+     * stays hidden until next edited) rather than a false positive, and
+     * deployguard_* options are excluded from every selective export/rollback
+     * snapshot anyway (see OptionsWhitelist's deployguard_ prefix blacklist) so
+     * this option is never part of what a rollback restores in the first place.
+     *
+     * @param array{
+     *   post_ids_by_type?: array<string,int[]>,  // DESTINATION post IDs (post-id_remap), attachment/nav_menu_item/wp_navigation/revision already excluded
+     *   media_ids?: int[],                       // DESTINATION attachment IDs
+     *   menu?: bool,
+     *   option_names?: string[],                 // exact option names actually written (manifest.options_keys)
+     *   plugin_slugs?: string[],                 // bundled files ∪ WordPress.org-downloaded, already narrowed to what was actually restored
+     *   theme_slugs?: string[]
+     * } $imported
+     */
+    public function baselineAfterImport(array $imported): void
+    {
+        $post_ids_by_type = $imported['post_ids_by_type'] ?? [];
+        $media_ids        = $imported['media_ids'] ?? [];
+        $menu             = !empty($imported['menu']);
+        $option_names     = $imported['option_names'] ?? [];
+        $plugin_slugs     = $imported['plugin_slugs'] ?? [];
+        $theme_slugs      = $imported['theme_slugs'] ?? [];
+
+        if (
+            empty($post_ids_by_type) && empty($media_ids) && !$menu
+            && empty($option_names) && empty($plugin_slugs) && empty($theme_slugs)
+        ) {
+            return; // nothing this import actually touched — write nothing, leave 'previous' alone
+        }
+
+        $stored  = $this->getStored();
+        $current = $stored['current'] ?? [];
+        $now     = time();
+
+        foreach ($post_ids_by_type as $type => $ids) {
+            if (empty($ids)) {
+                continue;
+            }
+            // Always the whole map, never just [$type => $ids] — baselinePostType()
+            // indexes $narrowed_ids[$type] internally, and passing only this one
+            // type's slice would still work the same way here, but passing the
+            // whole map keeps this call shape identical to updateAfterExport()'s
+            // own loop above, which is what guarantees this always takes the
+            // narrowed/per-ID branch, never the whole-type-advance one.
+            $this->baselinePostType($current, (string) $type, $post_ids_by_type, $now);
+        }
+
+        $this->baselineMediaIds($current, $media_ids, $now);
+
+        if ($menu) {
+            $current['menu'] = ['timestamp' => $now];
+        }
+
+        if (!empty($option_names)) {
+            // Unlike updateAfterExport(), which already knows which GROUP(s) a
+            // job touched, an import only knows exact option NAMES (manifest.
+            // options_keys) — so every settings group is offered to
+            // baselineSettings() and its own $narrowed_names filter does the
+            // real work of only matching names this import actually wrote.
+            $this->baselineSettings($current, self::SETTINGS_GROUPS, array_flip($option_names), $now);
+        }
+
+        if (!empty($plugin_slugs)) {
+            $this->baselineSlugVersions(
+                $current, 'plugins', 'plugin_mtimes',
+                $this->currentPluginVersions(),
+                $this->currentMainFileMtimes($this->pluginMainFiles()),
+                $plugin_slugs
+            );
+        }
+
+        if (!empty($theme_slugs)) {
+            $this->baselineSlugVersions(
+                $current, 'themes', 'theme_mtimes',
+                $this->currentThemeVersions(),
+                $this->currentMainFileMtimes($this->themeMainFiles()),
+                $theme_slugs
+            );
+        }
+
+        // 'previous' is explicitly PRESERVED, never set to $current — unlike
+        // updateAfterExport()/resetAll(), which intentionally do that for
+        // their own single-level export-undo feature.
+        update_option(self::OPTION_KEY, ['current' => $current, 'previous' => $stored['previous'] ?? []], false);
+    }
+
+    /**
+     * Shared by updateAfterExport()'s per-slug plugin/theme baselining (when
+     * narrowed to specific slugs) and baselineAfterImport()'s equivalent —
+     * both only ever advance the SPECIFIC slugs given, never "everything
+     * installed" (that whole-fallback behaviour is export/resetAll()-only
+     * and deliberately stays inline in updateAfterExport(), not here — an
+     * import must never take it).
+     *
+     * @param array<string,string> $all_versions slug => current version string
+     * @param array<string,int>    $all_mtimes   slug => current main-file mtime
+     * @param string[]             $slugs        slugs to advance
+     */
+    private function baselineSlugVersions(
+        array &$current,
+        string $versions_key,
+        string $mtimes_key,
+        array $all_versions,
+        array $all_mtimes,
+        array $slugs
+    ): void {
+        $current[$versions_key] = $current[$versions_key] ?? [];
+        $current[$mtimes_key]   = $current[$mtimes_key] ?? [];
+        foreach ($slugs as $slug) {
+            if (isset($all_versions[$slug])) {
+                $current[$versions_key][$slug] = $all_versions[$slug];
+            }
+            if (isset($all_mtimes[$slug])) {
+                $current[$mtimes_key][$slug] = $all_mtimes[$slug];
+            }
+        }
     }
 
     /**

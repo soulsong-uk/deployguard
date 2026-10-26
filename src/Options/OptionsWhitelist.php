@@ -273,6 +273,37 @@ class OptionsWhitelist
                                       // live to false-flag "Plugin Settings changed" on every version-triggered log write
             'members_notifications',  // Members plugin: internal update/notification-check cache, embeds a
                                       // last-checked timestamp — confirmed live to keep re-triggering as "changed"
+            // Paid Memberships Pro — report counters and diagnostics, never settings.
+            // Confirmed live on a real PMPro+WooCommerce site: each of these is rewritten
+            // with no user action, re-flagging "Plugin Settings changed" on the first page
+            // load after a Change Tracking baseline reset.
+            'pmpro_visits',            // hit counter, update_option() on every front-end view ('wp' hook)
+            'pmpro_views',             // ditto, on 'wp_head'
+            'pmpro_logins',            // ditto, on 'wp_login'
+            'pmpro_library_conflicts', // re-stamped with current_time() on EVERY request (incl. wp-admin);
+                                      // also stores absolute SOURCE-server filesystem paths
+            'pmpro_addons_timestamp', // last add-on-list fetch time (class-pmpro-addons.php)
+            'pmpro_license_check',    // license-check result cache (includes/license.php)
+            'pmpro_last_known_url',   // the SOURCE site's own URL, PMPro's "has this site moved?"
+                                      // marker — same class as siteurl/home above
+            'pmpro_stripe_webhook_last_received_', // prefix: one last-received timestamp per webhook event type
+            // Divi builder feature caches — leading-underscore internal state, so the
+            // 'divi' group's own 'et_' pattern (see getGroups()) never claims them and they
+            // fall through to the plugin_settings autoload catch-all instead.
+            '_et_builder_',            // _et_builder_gf_feature_cache, _et_builder_da_feature_cache, _et_builder_version
+            // Paid Memberships Pro — payment-gateway secrets, site-specific and never portable
+            // (same class as wpforms_crypto_secret_key above). Confirmed live on a real
+            // PMPro site: these are genuinely present in the plugin_settings group's
+            // autoload/ownership discovery, not a hypothetical.
+            'pmpro_stripe_secretkey',
+            'pmpro_live_stripe_connect_secretkey',
+            'pmpro_sandbox_stripe_connect_secretkey',
+            'pmpro_apipassword',                    // Authorize.net API password
+            'pmpro_braintree_privatekey',
+            'pmpro_payflow_pwd',                     // PayPal Payflow password
+            'pmpro_twocheckout_secretword',
+            'pmpro_recaptcha_privatekey',
+            'pmpro_restricted_files_random_string',  // used to derive protected-file URLs
             // WordPress core housekeeping — regenerated automatically or not portable settings.
             // Necessary because the 'plugin_settings' catch-all (see isClaimedByCoreWidgetsOrDivi())
             // matches anything autoloaded that isn't explicitly claimed elsewhere: many of these

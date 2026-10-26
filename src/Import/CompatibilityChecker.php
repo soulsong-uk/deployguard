@@ -6,23 +6,25 @@ defined('ABSPATH') || exit;
 
 /**
  * Read-only pre-flight checks shown on the Import Wizard's analyse step.
- * Only meaningful for full_backup mode — selective-mode manifests return no
- * checks, since a selective import has no core-file/writability requirements
- * a full restore does. Purely informational: nothing here blocks an import,
- * it only surfaces ok/warn/error/info rows for the user to judge.
+ * Version checks (WordPress/PHP/DeployGuard) run for EVERY mode — manifest.source
+ * is written unconditionally by ManifestBuilder regardless of mode, but until
+ * now only full_backup ever compared it against the destination; every other
+ * mode showed the source WP version as inert text with no warning at all, even
+ * though Selective/Tracking Deploy pushes real content (posts, options,
+ * plugin/theme files) between two WP installs just as much as a restore does.
+ * The file/writability checks below remain full_backup-only — those genuinely
+ * only apply to a restore that writes core files onto a fresh/existing
+ * install, not to any other mode. Purely informational throughout: nothing
+ * here blocks an import, it only surfaces ok/warn/error/info rows for the
+ * user to judge (unchanged from before this).
  */
 class CompatibilityChecker
 {
     public static function check(array $manifest): array
     {
-        if (($manifest['mode'] ?? '') !== 'full_backup') {
-            return [];
-        }
-
-        global $wpdb;
+        $mode = $manifest['mode'] ?? '';
+        $src  = $manifest['source'] ?? [];
         $checks = [];
-        $src    = $manifest['source']     ?? [];
-        $fb     = $manifest['full_backup'] ?? [];
 
         // WordPress version
         $checks[] = self::versionCheck('WordPress version', $src['wp_version'] ?? null, get_bloginfo('version'));
@@ -51,6 +53,13 @@ class CompatibilityChecker
             $checks[] = ['label' => 'DeployGuard version', 'status' => 'ok',
                          'detail' => DEPLOYGUARD_VERSION];
         }
+
+        if ($mode !== 'full_backup') {
+            return $checks;
+        }
+
+        global $wpdb;
+        $fb = $manifest['full_backup'] ?? [];
 
         // DB prefix — informational only (importer handles remapping)
         $src_prefix = $src['db_prefix'] ?? null;

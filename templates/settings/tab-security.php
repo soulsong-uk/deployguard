@@ -3,7 +3,8 @@
  * Settings screen — "Security" tab content (hidden-plugin detection).
  * Required from templates/settings/index.php, which computes every local
  * variable used below ($deployguard_is_pro, $deployguard_pro_badge,
- * $plugin_integrity_enabled, $plugin_integrity_email) before the tab switch.
+ * $plugin_integrity_enabled, $plugin_integrity_email, $plugin_integrity_quarantine)
+ * before the tab switch.
  *
  * The offenders/quarantine lists themselves are populated client-side via
  * AJAX (assets/js/settings.js) rather than PHP-rendered here — a scan is a
@@ -36,11 +37,26 @@ defined('ABSPATH') || exit;
             <p class="deployguard-option-section"><?php esc_html_e('Automatic Scanning', 'deployguard'); ?></p>
             <label>
                 <input type="checkbox" name="deployguard_plugin_integrity_enabled" value="1" <?php checked($plugin_integrity_enabled); ?> />
-                <?php esc_html_e('Scan hourly and email an alert when something is found', 'deployguard'); ?>
+                <?php esc_html_e('Scan hourly', 'deployguard'); ?>
             </label>
-            <p class="description">
-                <?php esc_html_e('Re-alerts once if the list of offending items changes, and otherwise at most once every 24 hours for the same unresolved item(s) — not every single hour.', 'deployguard'); ?>
-            </p>
+
+            <p class="deployguard-option-section" id="deployguard-security-on-detect-th"><?php esc_html_e('When the Hourly Scan Finds Something', 'deployguard'); ?></p>
+            <fieldset aria-labelledby="deployguard-security-on-detect-th">
+                <label style="display:block;margin-bottom:6px">
+                    <input type="radio" name="deployguard_plugin_integrity_on_detect" value="alert" <?php checked(!$plugin_integrity_quarantine); ?> />
+                    <?php esc_html_e('Email an alert report', 'deployguard'); ?>
+                </label>
+                <p class="description" style="margin:0 0 10px 24px">
+                    <?php esc_html_e('You review and quarantine items yourself. Re-alerts once if the list of offending items changes, and otherwise at most once every 24 hours for the same unresolved item(s) — not every single hour.', 'deployguard'); ?>
+                </p>
+                <label style="display:block;margin-bottom:6px">
+                    <input type="radio" name="deployguard_plugin_integrity_on_detect" value="quarantine" <?php checked($plugin_integrity_quarantine); ?> />
+                    <?php esc_html_e('Quarantine automatically and email what was quarantined', 'deployguard'); ?>
+                </label>
+                <p class="description" style="margin:0 0 0 24px">
+                    <?php esc_html_e('Anything found is moved straight into quarantine (reversible — restore it from the Quarantined Items list below). A legitimate plugin with a damaged plugin header would be moved too, and if it was active WordPress will deactivate it until you restore it. Anything that can\'t be moved is reported in the email as needing action. The manual Scan Now button never quarantines on its own.', 'deployguard'); ?>
+                </p>
+            </fieldset>
 
             <p class="deployguard-option-section" id="deployguard-security-email-th"><?php esc_html_e('Alert Email', 'deployguard'); ?></p>
             <input type="email" name="deployguard_plugin_integrity_email" aria-labelledby="deployguard-security-email-th" class="regular-text" value="<?php echo esc_attr($plugin_integrity_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
@@ -52,6 +68,26 @@ defined('ABSPATH') || exit;
         </form>
         <?php endif; ?>
     </div>
+
+    <?php if ($deployguard_is_pro) : ?>
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Scan Now', 'deployguard'); ?></p>
+        <p class="description"><?php esc_html_e('Runs the same check immediately, without waiting for the next hourly scan.', 'deployguard'); ?></p>
+        <p>
+            <button type="button" class="button button-primary" id="deployguard-security-scan-btn"><?php esc_html_e('Scan Now', 'deployguard'); ?></button>
+            <span id="deployguard-security-scan-status" class="description" style="margin-left:8px" aria-live="polite"></span>
+        </p>
+        <div id="deployguard-security-offenders" style="margin-top:12px"></div>
+    </div>
+
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Quarantined Items', 'deployguard'); ?></p>
+        <p class="description">
+            <?php esc_html_e('Items moved here are held in a protected, non-executable location — nothing here can run. Restore a false positive back to your plugins folder, or permanently delete it once you\'re sure it\'s malicious.', 'deployguard'); ?>
+        </p>
+        <div id="deployguard-security-quarantine-list" style="margin-top:12px"></div>
+    </div>
+    <?php endif; ?>
 
     <div class="deployguard-section">
         <p class="deployguard-option-section"><?php esc_html_e('Admin Account Reset on Restore', 'deployguard'); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
@@ -82,24 +118,4 @@ defined('ABSPATH') || exit;
         </form>
         <?php endif; ?>
     </div>
-
-    <?php if ($deployguard_is_pro) : ?>
-    <div class="deployguard-section">
-        <p class="deployguard-option-section"><?php esc_html_e('Scan Now', 'deployguard'); ?></p>
-        <p class="description"><?php esc_html_e('Runs the same check immediately, without waiting for the next hourly scan.', 'deployguard'); ?></p>
-        <p>
-            <button type="button" class="button button-primary" id="deployguard-security-scan-btn"><?php esc_html_e('Scan Now', 'deployguard'); ?></button>
-            <span id="deployguard-security-scan-status" class="description" style="margin-left:8px" aria-live="polite"></span>
-        </p>
-        <div id="deployguard-security-offenders" style="margin-top:12px"></div>
-    </div>
-
-    <div class="deployguard-section">
-        <p class="deployguard-option-section"><?php esc_html_e('Quarantined Items', 'deployguard'); ?></p>
-        <p class="description">
-            <?php esc_html_e('Items moved here are held in a protected, non-executable location — nothing here can run. Restore a false positive back to your plugins folder, or permanently delete it once you\'re sure it\'s malicious.', 'deployguard'); ?>
-        </p>
-        <div id="deployguard-security-quarantine-list" style="margin-top:12px"></div>
-    </div>
-    <?php endif; ?>
 </div>

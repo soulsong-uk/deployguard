@@ -322,7 +322,9 @@ window.DeployGuardStrings = {
         coreBackupNotice: '<strong>Core backup detected.</strong> Only wp-admin and wp-includes will be overwritten. No database changes will be made.',
         restoreBlockedNotice: '<strong>Restore blocked.</strong> Fix the errors listed in the compatibility table before proceeding.',
 
-        restoreCompatibilityHeading: 'Restore Compatibility',
+        // Was "Restore Compatibility" — renamed once this same table started
+        // rendering for every import mode, not just a full_backup restore.
+        restoreCompatibilityHeading: 'Compatibility Check',
         noPluginInfo: 'No plugin information found in this package.',
         columnPlugin: 'Plugin',
         columnInstalledImport: 'Installed → Import',

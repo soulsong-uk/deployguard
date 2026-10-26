@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.75
+Stable tag: 1.8.78
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,19 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.78 =
+* Add: Security tab option to automatically quarantine hidden plugins found by the hourly scan, emailing a list of what was quarantined instead of a scan report (manual Scan Now still only reports)
+* Change: Admin Account Reset on Restore moved to the end of the Security tab
+
+= 1.8.77 =
+* Fix: Plugin Settings change tracking false-flagged PMPro (visits/views/logins/library-conflicts) and Divi builder-cache options as 'changed' with no user action - excluded as diagnostic/cache noise
+* Security: excluded PMPro payment-gateway secret keys (Stripe/Braintree/Payflow/2Checkout/reCAPTCHA) from Selective Deploy's Plugin Settings group
+* Change: Settings -> Features 'Safe Update Default' is now a single 'Bundle plugin files' checkbox matching the Plugins-page checkbox's own wording, instead of an unrelated-looking radio pair
+
+= 1.8.76 =
+* Fix: imports and restores never updated Change Tracking's baseline, so freshly-imported content immediately showed as 'changed' on the destination's own next Tracking Deploy check - now baselined precisely per import/restore path
+* Add: the Import Wizard's compatibility check (WordPress/PHP/DeployGuard version comparison) now runs for every import mode, not just Full Backup
 
 = 1.8.75 =
 * Fix: a re-deployed post whose destination copy was in the Trash was wrongly flagged as an ID conflict (WordPress renames a trashed post's slug) - now recognised and updated in place
