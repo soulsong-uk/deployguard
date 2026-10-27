@@ -615,12 +615,16 @@ class SqlImporter
         $token  = '';
         $in_str = false;
         $quote  = '';
+        // Whether the current token was quoted: only an unquoted NULL is SQL NULL,
+        // a quoted 'NULL' is the four-letter string.
+        $quoted = false;
 
         while ($i < $len) {
             $c = $values_clause[$i];
 
             if (!$in_str && ($c === '"' || $c === "'")) {
                 $in_str = true;
+                $quoted = true;
                 $quote  = $c;
                 $i++;
                 continue;
@@ -650,8 +654,9 @@ class SqlImporter
             }
 
             if ($c === ',' && !$in_str) {
-                $tokens[] = ltrim($token) === 'NULL' ? null : $token;
+                $tokens[] = (!$quoted && ltrim($token) === 'NULL') ? null : $token;
                 $token    = '';
+                $quoted   = false;
                 $i++;
                 continue;
             }
@@ -666,7 +671,7 @@ class SqlImporter
             $token .= $c;
             $i++;
         }
-        $tokens[] = trim($token) === 'NULL' ? null : $token;
+        $tokens[] = (!$quoted && trim($token) === 'NULL') ? null : $token;
 
         if (count($tokens) !== count($columns)) {
             return null;

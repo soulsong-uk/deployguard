@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.78
+Stable tag: 1.8.79
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,9 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.79 =
+* Fix: Import Wizard no longer turns a setting, post or postmeta value of exactly "NULL" into an empty database NULL on import
 
 = 1.8.78 =
 * Add: Security tab option to automatically quarantine hidden plugins found by the hourly scan, emailing a list of what was quarantined instead of a scan report (manual Scan Now still only reports)
