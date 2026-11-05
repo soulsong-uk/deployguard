@@ -324,13 +324,19 @@ class UpdateNotificationHooks
      * so this fails closed (treated as NOT automatic) if it's ever missing or
      * the upgrader has no ->skin, rather than risk over-firing "auto only"
      * notifications for what might actually be a manual update.
+     *
+     * WP_Ajax_Upgrader_Skin must be ruled out explicitly: core declares it as a
+     * SUBCLASS of Automatic_Upgrader_Skin, and it's what the Plugins screen's
+     * "Update now" link and Safe Update use, so a bare instanceof counts those
+     * manual updates as automatic.
      */
     private function isAutomaticUpdate($upgrader): bool
     {
         if (!class_exists('Automatic_Upgrader_Skin') || !isset($upgrader->skin)) {
             return false;
         }
-        return $upgrader->skin instanceof \Automatic_Upgrader_Skin;
+        return $upgrader->skin instanceof \Automatic_Upgrader_Skin
+            && !($upgrader->skin instanceof \WP_Ajax_Upgrader_Skin);
     }
 
     private function pluginLines(array $hook_extra): array

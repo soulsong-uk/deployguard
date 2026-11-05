@@ -86,7 +86,7 @@ defined('ABSPATH') || exit;
                     <td>
                         <label>
                             <input type="checkbox" name="deployguard_feature_safe_update_bundle_files" value="1" <?php checked($safe_update_bundle_files, true); ?> />
-                            <?php esc_html_e('Bundle plugin files', 'deployguard'); ?> - <?php esc_html_e('Include the plugin\'s files in the backup (recommended)', 'deployguard'); ?>
+                            <?php esc_html_e('Bundle plugin files', 'deployguard'); ?> - <?php esc_html_e('Include the plugin\'s files in the backup', 'deployguard'); ?>
                         </label>
                         <p class="description">
                             <?php esc_html_e('Sets the default state for the "Bundle plugin files" checkbox during Safe Updates (toggleable per update). Including full files creates larger, offline-ready backups, while saving just the slug and version keeps backups small but relies on WordPress.org availability. Plugins not hosted on WordPress.org always bundle full files.', 'deployguard'); ?>
@@ -113,7 +113,7 @@ defined('ABSPATH') || exit;
                             <?php esc_html_e('Skip the automatic backup before reinstalling a plugin', 'deployguard'); ?>
                         </label>
                         <p class="description">
-                            <?php esc_html_e('By default, reinstalling a plugin backs it up first. Enable this if you already back up plugins some other way and want reinstalls to run faster without a redundant backup.', 'deployguard'); ?>
+                            <?php esc_html_e('A reinstall replaces a plugin with a clean copy of the same version, so no backup is made by default. Untick this to back it up first, which keeps a copy of any changes made to its files.', 'deployguard'); ?>
                         </p>
                     </td>
                 </tr>
@@ -140,7 +140,7 @@ defined('ABSPATH') || exit;
                 <td>
                     <label>
                         <input type="checkbox" checked disabled />
-                        <?php esc_html_e('Bundle plugin files', 'deployguard'); ?> - <?php esc_html_e('Include the plugin\'s files in the backup (recommended)', 'deployguard'); ?>
+                        <?php esc_html_e('Bundle plugin files', 'deployguard'); ?> - <?php esc_html_e('Include the plugin\'s files in the backup', 'deployguard'); ?>
                     </label>
                     <p class="description">
                         <?php esc_html_e('Sets the starting state of the "Bundle plugin files" checkbox shown beside each Safe Update action on the Plugins and Updates screens. Part of Safe Update, above.', 'deployguard'); ?>
@@ -163,11 +163,11 @@ defined('ABSPATH') || exit;
                 <th scope="row"><?php esc_html_e('Safety Backup', 'deployguard'); ?></th>
                 <td>
                     <label>
-                        <input type="checkbox" disabled />
+                        <input type="checkbox" checked disabled />
                         <?php esc_html_e('Skip the automatic backup before reinstalling a plugin', 'deployguard'); ?>
                     </label>
                     <p class="description">
-                        <?php esc_html_e('By default, reinstalling a plugin backs it up first. Part of Reinstall, above.', 'deployguard'); ?>
+                        <?php esc_html_e('A reinstall replaces a plugin with a clean copy of the same version, so no backup is made by default. Part of Reinstall, above.', 'deployguard'); ?>
                     </p>
                 </td>
             </tr>

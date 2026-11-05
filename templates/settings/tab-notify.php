@@ -13,7 +13,7 @@ defined('ABSPATH') || exit;
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('Update Notifications', 'deployguard'); ?></p>
 <p>
-    <?php esc_html_e('Email a summary whenever a plugin, theme, or WordPress core update completes — manual, Safe Update, or automatic.', 'deployguard'); ?>
+    <?php esc_html_e('Get an email when a plugin, theme, or WordPress core update completes. By default you only hear about automatic updates; choose "Any update" below to include the ones you run yourself.', 'deployguard'); ?>
 </p>
 
 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">

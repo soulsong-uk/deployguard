@@ -468,6 +468,7 @@ window.DeployGuardStrings = {
 
         safeUpdateThemesButton: 'Safe Update Themes',
         selectThemeToUpdate: 'Please select at least one theme to update.',
+        noThemeTickedForBackup: 'No themes are ticked for Safe Backup, so nothing was updated. Tick Safe Backup for at least one selected theme, or use Update Themes to update without a backup.',
         backingUpTheme: function (slug) { return 'Backing up theme ' + slug + '…'; },
         backingUpThemesCount: function (n) { return 'Backing up ' + n + ' themes…'; },
 

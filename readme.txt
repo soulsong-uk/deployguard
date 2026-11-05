@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.79
+Stable tag: 1.8.81
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -64,6 +64,12 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
 == Changelog ==
+
+= 1.8.81 =
+* Housekeeping: Internal maintenance.
+
+= 1.8.80 =
+* Fix: "Automatic updates only" now really means that. You no longer get an email for updates you run yourself with "Update now" or Safe Update.
 
 = 1.8.79 =
 * Fix: Import Wizard no longer turns a setting, post or postmeta value of exactly "NULL" into an empty database NULL on import

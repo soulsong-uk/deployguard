@@ -4180,7 +4180,7 @@ class ExportManager
      * (Settings → General) if one exists, otherwise DomainRoot::detect()'s
      * auto-detection from the site's own URL.
      */
-    private function domainRoot(): string
+    public function domainRoot(): string
     {
         $general  = (array) get_option('deployguard_general', []);
         $override = trim((string) ($general['domain_root_override'] ?? ''));

@@ -50,8 +50,9 @@ $domain_root_display   = $domain_root_override !== '' ? $domain_root_override : 
 $features       = (array) get_option('deployguard_features', []);
 $safe_update_on = !isset($features['safe_update']) ? true : (bool) $features['safe_update'];
 $reinstall_on   = !isset($features['reinstall'])   ? true : (bool) $features['reinstall'];
+// Must default the same as SafeUpdateAdmin.
 $safe_update_bundle_files = !isset($features['safe_update_bundle_files'])
-    ? true
+    ? false
     : (bool) $features['safe_update_bundle_files'];
 
 $settings = (array) get_option('deployguard_auto_backup', []);
@@ -66,7 +67,8 @@ $block    = !empty($settings['block_on_failure']);
 $retention_days = isset($settings['retention_days']) ? max(0, (int) $settings['retention_days']) : 30;
 
 $reinstall_settings = (array) get_option('deployguard_reinstall', []);
-$reinstall_skip      = !empty($reinstall_settings['skip_backup']);
+// Checked when never saved. Must default the same as SafeUpdateAdmin.
+$reinstall_skip      = !isset($reinstall_settings['skip_backup']) || (bool) $reinstall_settings['skip_backup'];
 
 $export_settings = (array) get_option('deployguard_export', []);
 $export_verbose  = !empty($export_settings['verbose']);

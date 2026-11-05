@@ -5,6 +5,7 @@ namespace DeployGuard;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Admin\AdminMenu;
+use DeployGuard\Admin\PostDownload;
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Admin\CompatibilityNotice;
 use DeployGuard\Admin\SettingsAdmin;
@@ -84,6 +85,8 @@ class Plugin
         // wp-admin page load (same reasoning as the classes above).
         if (Tier::isPro()) {
             (new PluginIntegrityHooks())->register();
+            // Its admin bar node and script are also needed on front-end page loads.
+            (new PostDownload())->register();
         }
         // Also runs everywhere, deliberately NOT inside the is_admin() block
         // below — its admin_bar_menu hook needs to fire on front-end page
