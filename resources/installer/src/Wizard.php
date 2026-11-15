@@ -20,6 +20,11 @@ class Wizard
 {
     public static function render(): void
     {
+        // In database-password mode the page carries no secret at all: every
+        // request has to carry the password the person types (see
+        // State::verifyAccess()). Otherwise the random folder URL is the
+        // protection, and the page hands its own script the secret.
+        $needs_db_password = State::dbPasswordRequired();
         ?><!DOCTYPE html>
 <html lang="en">
 <head>
@@ -143,8 +148,20 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
 </h1>
 <p id="pkg-name" style="display:none;margin:0 0 12px"></p>
 
+<!-- Step 0: database password (only in database-password mode) -->
+<div id="step-0" class="step<?php echo $needs_db_password ? ' active' : ''; ?>">
+  <h2>Confirm You Own This Site</h2>
+  <p>This installer was set up to require this site's database password before it runs. Enter the <code>DB_PASSWORD</code> value from this site's <code>wp-config.php</code>.</p>
+  <form id="db-gate-form" class="box" autocomplete="off">
+    <label for="db-gate-password">Database password</label>
+    <input type="password" id="db-gate-password" autocomplete="off">
+    <p><button type="submit" class="btn" id="btn-db-gate">Continue</button></p>
+  </form>
+  <div id="db-gate-err" class="notice n-err" style="display:none"><p></p></div>
+</div>
+
 <!-- Step 1 -->
-<div id="step-1" class="step active">
+<div id="step-1" class="step<?php echo $needs_db_password ? '' : ' active'; ?>">
   <h2>Step 1: Select Package &amp; Configure</h2>
   <div id="s1-loading" class="notice n-info"><p>Scanning for backup packages…</p></div>
   <div id="s1-content" style="display:none">
@@ -258,6 +275,7 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
 <div id="step-5" class="step">
   <h2>Installation Complete</h2>
   <div class="notice n-ok"><p><strong id="step5-message">Your site has been restored successfully.</strong></p></div>
+  <div id="step5-warnings" class="notice n-warn" style="display:none"><ul id="step5-warnings-list" style="margin:0;padding-left:18px"></ul></div>
   <div id="nginx-notice" style="display:none;margin:16px 0;padding:14px 16px;background:var(--n-warn-bg);border-left:4px solid #d63638;border-radius:3px">
     <h3 style="margin:0 0 8px">nginx permalink configuration required</h3>
     <p style="margin:0 0 8px">This server runs <strong>nginx</strong>, which does not use <code>.htaccess</code>. Pretty permalinks will return 404 until you add the following block to your <strong>nginx server block config</strong> (e.g. <code>/etc/nginx/sites-available/your-site.conf</code>) and reload nginx:</p>
@@ -268,22 +286,63 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
     <a id="link-admin" href="#" class="btn" target="_blank">Open WP Admin &rarr;</a>
     <button id="btn-cleanup" class="btn-sec" style="margin-left:10px">Delete installer &amp; backup ZIP</button>
   </p>
-  <p style="font-size:.85em;color:var(--muted)">Delete the <code>dg-installer</code> folder and the backup ZIP from your server when you are finished.</p>
+  <p style="font-size:.85em;color:var(--muted)">Delete this installer's folder, its loader file and the backup ZIP from your server when you are finished.</p>
 </div>
 
 <div id="global-err" class="notice n-err" style="display:none"><p id="global-err-msg"></p></div>
 </div>
 
 <script>
-// Baked in at build time (Full Backup export, or "Download Installer" on the
-// Packages page) into this installer's own config.php — see
-// DEPLOYGUARD_INSTALLER_SECRET / State::verifySecret(). Hex only (bin2hex
-// output), so no escaping is needed for this single-quoted JS context. Handed
-// off as a single global var, then everything else lives in the external
-// wizard.js asset below (so no application logic is embedded in this HTML).
-var INSTALLER_SECRET = '<?php echo DEPLOYGUARD_INSTALLER_SECRET; ?>';
+// Baked in at export time into this installer's own config.php — see
+// DEPLOYGUARD_INSTALLER_SECRET / State::verifyAccess(). Only handed to the
+// page when the random folder URL is the protection; in database-password
+// mode it's left empty and every request carries the typed password instead.
+// Hex only (bin2hex output), so no escaping is needed for this single-quoted
+// JS context.
+var INSTALLER_SECRET = '<?php echo $needs_db_password ? '' : DEPLOYGUARD_INSTALLER_SECRET; ?>';
+var INSTALLER_NEEDS_DB_PASSWORD = <?php echo $needs_db_password ? 'true' : 'false'; ?>;
 </script>
 <script src="assets/wizard.js"></script>
+</body>
+</html>
+<?php
+    }
+
+    /**
+     * Shown instead of the wizard when this installer sits in a folder whose
+     * name has no random token (bootstrap.php's DEPLOYGUARD_INSTALLER_FOLDER_OK)
+     * — normally because dg-installer/ was pulled out of the package ZIP by
+     * hand. A guessable URL would let anyone run the restore, so the person
+     * must rename the folder first, which needs the file access they used to
+     * upload it. Carries no secret and runs nothing. The suggested name is
+     * freshly random on every load; any 16+ letters/digits work.
+     */
+    public static function renderRenameNotice(): void
+    {
+        $suggested = 'dg-installer-' . bin2hex(random_bytes(12));
+        $current   = htmlspecialchars(basename(DEPLOYGUARD_INSTALLER_SELF_DIR), ENT_QUOTES, 'UTF-8');
+        http_response_code(403);
+        ?><!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeployGuard — Installer</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f0f0f1;color:#1d2327;margin:0;padding:24px 16px}
+.wrap{max-width:640px;margin:0 auto;background:#fff;border-left:4px solid #d63638;border-radius:8px;padding:20px}
+code{background:#f0f0f0;padding:2px 5px;border-radius:3px;word-break:break-all}
+@media (prefers-color-scheme:dark){body{background:#16191d;color:#eceff1}.wrap{background:#2c3338}code{background:#32373c}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Rename this folder to continue</h1>
+<p>For security, the installer won't run from a folder with an easy-to-guess name, because anyone who found it could start a restore on your site.</p>
+<p>Using your file manager or FTP, rename the folder <code><?php echo $current; ?></code> to a name nobody could guess, for example:</p>
+<p><code><?php echo $suggested; ?></code></p>
+<p>The name must start with <code>dg-installer-</code> followed by at least 16 letters or numbers. Then open <code>bootstrap.php</code> inside the renamed folder.</p>
+</div>
 </body>
 </html>
 <?php

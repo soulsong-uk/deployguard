@@ -113,7 +113,7 @@ class SqlExporter
      * @param string[]             $post_types
      * @param array<string,int[]>  $post_ids_by_type  Pro only: see SelectiveQueryBuilder::postsQuery().
      */
-    public function exportPosts(array $post_types, int $offset, string $tmp_path, array $post_ids_by_type = []): array
+    public function exportPosts(array $post_types, int $offset, string $tmp_path, array $post_ids_by_type = [], ?int $after_id = null): array
     {
         global $wpdb;
 
@@ -135,7 +135,7 @@ class SqlExporter
         }
         fclose($handle);
 
-        $sql    = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $post_ids_by_type);
+        $sql    = $this->qb->postsQuery($post_types, $offset, self::CHUNK_SIZE, $post_ids_by_type, $after_id);
         $result = $this->writeChunk('posts', $sql, $tmp_path);
         if (isset($result['error'])) {
             return $result;
@@ -147,25 +147,26 @@ class SqlExporter
         return [
             'row_count' => $result['count'],
             'post_ids'  => $post_ids,
-            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'done'      => $this->pageDone($after_id, $offset, (int) $result['count'], self::CHUNK_SIZE, $total),
             'total'     => $total,
+            'last_id'   => $this->lastId($result['rows'], 'ID', $after_id),
         ];
     }
 
     /**
      * Export wp_postmeta for specific post IDs.
      */
-    public function exportPostmeta(array $post_ids, int $offset, string $tmp_path): array
+    public function exportPostmeta(array $post_ids, int $offset, string $tmp_path, ?int $after_id = null): array
     {
-        return $this->exportMetaByIds('postmeta', 'post_id', $post_ids, $offset, $tmp_path, [$this->qb, 'postmetaQuery']);
+        return $this->exportMetaByIds('postmeta', 'post_id', $post_ids, $offset, $tmp_path, [$this->qb, 'postmetaQuery'], $after_id);
     }
 
     /**
      * Export wp_termmeta for specific term IDs.
      */
-    public function exportTermMeta(array $term_ids, int $offset, string $tmp_path): array
+    public function exportTermMeta(array $term_ids, int $offset, string $tmp_path, ?int $after_id = null): array
     {
-        return $this->exportMetaByIds('termmeta', 'term_id', $term_ids, $offset, $tmp_path, [$this->qb, 'termmetaQuery']);
+        return $this->exportMetaByIds('termmeta', 'term_id', $term_ids, $offset, $tmp_path, [$this->qb, 'termmetaQuery'], $after_id);
     }
 
     /**
@@ -363,8 +364,12 @@ class SqlExporter
     /**
      * Export wp_term_relationships for all exported post IDs and nav_menu term_taxonomy IDs.
      * Covers Polylang language/translation assignments, categories, tags, nav_menu membership, etc.
+     *
+     * @param int[] $exclude_tt_ids Rows with these term_taxonomy_ids were already
+     *                              written by an earlier stage of the same export
+     *                              (SelectiveQueryBuilder::termRelationshipsWhere()).
      */
-    public function exportTermRelationships(array $post_ids, array $tt_ids, int $offset, string $tmp_path): array
+    public function exportTermRelationships(array $post_ids, array $tt_ids, int $offset, string $tmp_path, array $exclude_tt_ids = []): array
     {
         global $wpdb;
 
@@ -372,30 +377,17 @@ class SqlExporter
             return ['row_count' => 0, 'done' => true, 'total' => 0];
         }
 
-        $sql    = $this->qb->termRelationshipsQuery($post_ids, $tt_ids, $offset, self::CHUNK_SIZE);
+        $sql    = $this->qb->termRelationshipsQuery($post_ids, $tt_ids, $offset, self::CHUNK_SIZE, $exclude_tt_ids);
         $result = $this->writeChunk('term_relationships', $sql, $tmp_path);
         if (isset($result['error'])) {
             return $result;
         }
 
-        // Mirrors termRelationshipsQuery()'s own WHERE shape exactly (object_id
-        // IN post_ids OR term_taxonomy_id IN tt_ids) so 'done' is computed
-        // against the same result set the paginated SELECT above draws from —
-        // this is the row count that was previously never checked at all,
-        // hardcoding 'done' => true and silently truncating at one CHUNK_SIZE
-        // page on any site with more term_relationships rows than that.
-        $clauses = [];
-        $params  = [];
-        if (!empty($post_ids)) {
-            $clauses[] = '`object_id` IN (' . implode(',', array_fill(0, count($post_ids), '%d')) . ')';
-            $params    = array_merge($params, $post_ids);
-        }
-        if (!empty($tt_ids)) {
-            $clauses[] = '`term_taxonomy_id` IN (' . implode(',', array_fill(0, count($tt_ids), '%d')) . ')';
-            $params    = array_merge($params, $tt_ids);
-        }
+        // Same WHERE as the page query above (one shared builder), so 'done'
+        // is computed against the rows the paginated SELECT draws from.
+        [$where, $params] = $this->qb->termRelationshipsWhere($post_ids, $tt_ids, $exclude_tt_ids);
         $total = (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM `{$wpdb->prefix}term_relationships` WHERE " . implode(' OR ', $clauses),
+            "SELECT COUNT(*) FROM `{$wpdb->prefix}term_relationships` WHERE " . $where,
             ...$params
         ));
 
@@ -422,7 +414,7 @@ class SqlExporter
      *                          the Customizer Additional CSS should travel with
      *                          this export; does not affect which option rows match.
      */
-    public function exportOptions(array $option_names, int $offset, string $tmp_path, array $groups = []): array
+    public function exportOptions(array $option_names, int $offset, string $tmp_path, array $groups = [], ?int $after_id = null): array
     {
         global $wpdb;
 
@@ -435,8 +427,9 @@ class SqlExporter
             return ['error' => 'Cannot open temp file: ' . $tmp_path];
         }
 
-        $sql   = $this->qb->optionsQuery($option_names, $offset, self::OPTIONS_CHUNK_SIZE);
+        $sql   = $this->qb->optionsQuery($option_names, $offset, self::OPTIONS_CHUNK_SIZE, $after_id);
         $rows  = $wpdb->get_results($sql, ARRAY_A);
+        $rows  = is_array($rows) ? $rows : [];
         $count = 0;
         $exported_names  = [];
         $skipped_large   = 0;
@@ -481,7 +474,9 @@ class SqlExporter
             "SELECT COUNT(*) FROM `{$wpdb->prefix}options` WHERE `option_name` IN ($placeholders)",
             ...$option_names
         ));
-        $done = ($offset + self::OPTIONS_CHUNK_SIZE) >= $total;
+        // Rows FETCHED, not written: oversized/complex options are skipped
+        // above but still advance the page.
+        $done = $this->pageDone($after_id, $offset, count($rows), self::OPTIONS_CHUNK_SIZE, $total);
 
         // When theme_mods are exported, also capture the Customizer Additional CSS.
         // That CSS lives in wp_posts (post_type=custom_css), not in wp_options, so it
@@ -517,6 +512,8 @@ class SqlExporter
             'row_count'    => $count,
             'done'         => $done,
             'options_keys' => $exported_names,
+            // Includes rows skipped above: they were fetched, so the page moves past them.
+            'last_id'      => $this->lastId($rows, 'option_id', $after_id),
         ];
         if ($skipped_large > 0) {
             $result['skipped_large_options'] = $skipped_large;
@@ -591,8 +588,11 @@ class SqlExporter
     // -------------------------------------------------------------------------
 
     /**
-     * Return all non-view table names in the database, excluding this plugin's own
-     * transient staging/rollback tables (dgrd_tmp_*, dgrd_bak_*). dgrd_bak_* is
+     * Return this site's own non-view tables (those starting with its table
+     * prefix — never another site's that shares the database), excluding this
+     * plugin's own transient staging/rollback tables (dgrd_tmp_*, dgrd_bak_*).
+     * A plugin that creates tables without the WordPress prefix isn't included
+     * (readme FAQ). dgrd_bak_* is
      * always a site-specific rollback snapshot, never meaningful on a
      * destination site. dgrd_tmp_* now legitimately lives for a whole
      * accept/rollback pending window (TableSwapper::upsert() keeps it on
@@ -607,9 +607,44 @@ class SqlExporter
     public function getAllTables(): array
     {
         global $wpdb;
+        $prefix = (string) $wpdb->prefix;
         $tables = $wpdb->get_col("SHOW FULL TABLES WHERE Table_type != 'VIEW'");
-        return array_values(array_filter($tables, function (string $table): bool {
-            $short = preg_replace('/^' . preg_quote($wpdb->prefix, '/') . '/', '', $table, 1);
+        // $prefix is passed in explicitly: this closure used to read
+        // $wpdb->prefix with no `global`/`use`, so the prefix was always
+        // null, nothing was stripped, the dgrd_tmp_/dgrd_bak_ exclusion never
+        // matched, and every table in the database was exported (audit H4).
+        $tables = array_map('strval', (array) $tables);
+
+        // Another WordPress install whose prefix merely STARTS with this one
+        // (e.g. a "wp_dev_" copy beside "wp_") passes the prefix check below,
+        // so it's recognised by having its own {prefix}options AND
+        // {prefix}posts — every install has both, and no plugin creates that
+        // pair under one name — and all its tables are left out.
+        $other_prefixes = [];
+        $lookup = array_flip($tables);
+        foreach ($tables as $t) {
+            if (strncmp($t, $prefix, strlen($prefix)) === 0 && substr($t, -7) === 'options' && $t !== $prefix . 'options') {
+                $p = substr($t, 0, -7);
+                if (isset($lookup[$p . 'posts'])) {
+                    $other_prefixes[] = $p;
+                }
+            }
+        }
+
+        return array_values(array_filter($tables, static function (string $table) use ($prefix, $other_prefixes): bool {
+            // Only this site's own tables. On shared hosting several
+            // WordPress sites often share one database under different
+            // prefixes, and their tables (users and password hashes
+            // included) must never end up inside this site's backup.
+            if ($prefix === '' || strncmp($table, $prefix, strlen($prefix)) !== 0) {
+                return false;
+            }
+            foreach ($other_prefixes as $p) {
+                if (strncmp($table, $p, strlen($p)) === 0) {
+                    return false;
+                }
+            }
+            $short = substr($table, strlen($prefix));
             return strncmp($short, TableSwapper::TMP_PREFIX, strlen(TableSwapper::TMP_PREFIX)) !== 0
                 && strncmp($short, TableSwapper::BACKUP_PREFIX, strlen(TableSwapper::BACKUP_PREFIX)) !== 0;
         }));
@@ -635,7 +670,7 @@ class SqlExporter
      *   by an attempt whose new_offset was never actually acknowledged (see
      *   ExportManager's tickFullSqlTable() docblock).
      */
-    public function exportTableChunk($handle, string $table, int $offset, float $maxSeconds = self::CHUNK_MAX_SECONDS): array
+    public function exportTableChunk($handle, string $table, int $offset, float $maxSeconds = self::CHUNK_MAX_SECONDS, ?array $after_key = null): array
     {
         global $wpdb;
 
@@ -662,9 +697,31 @@ class SqlExporter
         // window and silently skip or duplicate a row at the boundary.
         $order_by = $this->helper->orderByPrimaryKey($table);
 
+        // Keyset paging ("rows after the last key written") whenever the
+        // table has a primary key: offset paging skips a row whenever a row
+        // behind the cursor is deleted between ticks — routine on a live
+        // site (transients, sessions, scheduled-action logs) — and ORDER BY
+        // alone doesn't prevent that (audit P5-M3). Offset paging remains
+        // for tables with no primary key, and for a table an export started
+        // before this change was already part-way through ($offset > 0 with
+        // no $after_key); its first page here returns a key, so the next
+        // tick switches to keyset.
+        $pk_cols   = $this->helper->getPrimaryKeyColumns($table);
+        $use_keyset = !empty($pk_cols) && ($after_key !== null || $offset === 0);
+        $last_key  = $after_key;
+
         do {
-            $rows = $wpdb->get_results(
-                "SELECT * FROM {$this->helper->backquote($table)}{$order_by} LIMIT {$offset}, " . self::CHUNK_SIZE,
+            $where = '';
+            if ($use_keyset && $last_key !== null) {
+                $cond = $this->helper->keysetCondition($table, $last_key);
+                if ($cond === '') {
+                    return ['error' => 'Could not continue exporting table ' . $table . ' from its last row.'];
+                }
+                $where = ' WHERE ' . $cond;
+            }
+            $limit = $use_keyset ? ' LIMIT ' . self::CHUNK_SIZE : " LIMIT {$offset}, " . self::CHUNK_SIZE;
+            $rows  = $wpdb->get_results(
+                "SELECT * FROM {$this->helper->backquote($table)}{$where}{$order_by}{$limit}",
                 ARRAY_A
             );
 
@@ -674,6 +731,13 @@ class SqlExporter
                     $values = $this->rowToValues($row);
                     fwrite($handle, "INSERT INTO {$this->helper->backquote($table)} VALUES(" . implode(', ', $values) . ");\n");
                     $count++;
+                }
+                if ($count > 0 && !empty($pk_cols)) {
+                    $last_row = $rows[$count - 1];
+                    $last_key = array_map(static fn(string $c) => $last_row[$c] ?? null, $pk_cols);
+                    // From here on page by key, even if this page was the
+                    // legacy offset page of an export already in progress.
+                    $use_keyset = true;
                 }
             }
 
@@ -694,6 +758,10 @@ class SqlExporter
             'done'         => $done,
             'new_offset'   => $offset,
             'bytes'        => $stat['size'],
+            // Primary-key values of the last row written (null for a table
+            // with no primary key) — the caller persists it with new_offset
+            // and passes it back as $after_key on the next tick.
+            'last_key'     => !empty($pk_cols) ? $last_key : null,
         ];
     }
 
@@ -755,7 +823,7 @@ class SqlExporter
      *
      * @param int[] $ids
      */
-    private function exportMetaByIds(string $table, string $id_column, array $ids, int $offset, string $tmp_path, callable $query_builder): array
+    private function exportMetaByIds(string $table, string $id_column, array $ids, int $offset, string $tmp_path, callable $query_builder, ?int $after_id = null): array
     {
         global $wpdb;
 
@@ -763,7 +831,7 @@ class SqlExporter
             return ['row_count' => 0, 'done' => true];
         }
 
-        $sql    = $query_builder($ids, $offset, self::CHUNK_SIZE);
+        $sql    = $query_builder($ids, $offset, self::CHUNK_SIZE, $after_id);
         $result = $this->writeChunk($table, $sql, $tmp_path);
         if (isset($result['error'])) {
             return $result;
@@ -776,8 +844,38 @@ class SqlExporter
 
         return [
             'row_count' => $result['count'],
-            'done'      => ($offset + self::CHUNK_SIZE) >= $total,
+            'done'      => $this->pageDone($after_id, $offset, (int) $result['count'], self::CHUNK_SIZE, $total),
             'total'     => $total,
+            'last_id'   => $this->lastId($result['rows'], 'meta_id', $after_id),
         ];
+    }
+
+    /**
+     * Whether a paged selective query has reached its end. Keyset paging
+     * ($after_id given) is done when a page comes back short; offset paging
+     * keeps its old rule. A COUNT taken after rows were deleted would end a
+     * keyset export early, so it isn't used for that (audit P5-M3).
+     */
+    private function pageDone(?int $after_id, int $offset, int $fetched, int $chunk, int $total): bool
+    {
+        if ($after_id !== null) {
+            return $fetched < $chunk;
+        }
+        return ($offset + $chunk) >= $total;
+    }
+
+    /**
+     * The key of the last row fetched (rows are ordered by it), or the key
+     * the page started after when it came back empty.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     */
+    private function lastId(array $rows, string $column, ?int $after_id): int
+    {
+        if (empty($rows)) {
+            return (int) $after_id;
+        }
+        $last = end($rows);
+        return (int) ($last[$column] ?? $after_id);
     }
 }

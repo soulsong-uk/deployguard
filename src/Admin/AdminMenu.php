@@ -229,7 +229,13 @@ class AdminMenu
             'nonce'     => wp_create_nonce('deployguard_ajax'),
             // Defaults to 30 when never saved — matches templates/settings/
             // index.php's and AutoBackupRetention::sweep()'s own defaults.
+            // 0 on free/wporg: nothing deletes automatic backups there (Pro
+            // since 2026-11-14), so the Packages page shows no "deleted after
+            // N days" note.
             'autoBackupRetentionDays' => (function (): int {
+                if (!Tier::isPro()) {
+                    return 0;
+                }
                 $settings = (array) get_option('deployguard_auto_backup', []);
                 return isset($settings['retention_days']) ? (int) $settings['retention_days'] : 30;
             })(),

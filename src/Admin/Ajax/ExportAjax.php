@@ -13,6 +13,7 @@ use DeployGuard\Export\SelectablePostTypes;
 use DeployGuard\Export\SqlExporter;
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Options\OptionsWhitelist;
+use DeployGuard\Strings;
 
 /**
  * AJAX/admin-post surface for the Export Wizard: directory scan, job init,
@@ -76,6 +77,20 @@ class ExportAjax
     {
         $this->verifyNonce();
         $job     = $this->jobFromPost();
+
+        // Free/wporg Safe Update (su_dedup) covers one plugin or one theme at
+        // a time; bulk and WordPress core are Pro. safe-update.js only offers
+        // those, and this refuses anything else sent by hand. jobFromPost()
+        // already kept a single slug and turned any other list into "every
+        // plugin/theme", so a count other than 1 means a bulk request.
+        if (!Tier::isPro() && !empty($_POST['su_dedup'])) {
+            $single_plugin = $job->plugin_backup && count($job->plugin_backup_slugs) === 1;
+            $single_theme  = $job->theme_backup && count($job->theme_backup_slugs) === 1;
+            if ($job->core_backup || !($single_plugin || $single_theme)) {
+                wp_send_json_error(['message' => Strings::get('safe_update_free_limit')], 403);
+            }
+        }
+
         $manager = new ExportManager();
         try {
             $job_id = $manager->init($job);
@@ -521,7 +536,12 @@ class ExportAjax
             }
         }
 
-        $content = $this->buildInstallerLoaderSource($filename);
+        // A fresh random token per download. It goes in the loader's own
+        // filename and in the folder the loader extracts the installer into,
+        // so neither URL can be guessed — that's what stops a stranger
+        // running a restore on the site (see buildInstallerLoaderSource()).
+        $token   = bin2hex(random_bytes(12));
+        $content = $this->buildInstallerLoaderSource($filename, $token);
 
         // Named after the package it's paired with (…-dg-installer.php)
         // whenever one was given, both from the Export Wizard (right after
@@ -537,9 +557,15 @@ class ExportAjax
         // future "download a blank installer, no specific package" flow.
         // $filename is used for the "does this package have a bundled
         // installer" check above either way, independent of ?plain.
-        $download_name = ($filename !== '' && empty($_GET['plain']))
-            ? preg_replace('/\.(dg|deployguard)\.zip$/', '', $filename) . '-dg-installer.php'
-            : 'dg-installer.php';
+        // The package's own 16-hex random part (ExportManager::
+        // unguessableSuffix()) is dropped from the loader's name: the
+        // package name appears in URLs and logs, so it can't be what makes
+        // the loader unguessable — $token does that. The site/mode/timestamp
+        // still pair the two by eye; the loader finds its package through
+        // DEPLOYGUARD_INSTALLER_PACKAGE_FILE, not its own name.
+        $download_name = (($filename !== '' && empty($_GET['plain']))
+            ? preg_replace('/(-[0-9a-f]{16})?\.(dg|deployguard)\.zip$/', '', $filename) . '-dg-installer'
+            : 'dg-installer') . '-' . $token . '.php';
 
         while (ob_get_level()) { ob_end_clean(); }
 
@@ -595,8 +621,13 @@ class ExportAjax
      *                                  Falls back to the previous newest-mtime
      *                                  behavior only when the paired file is
      *                                  missing (e.g. the user renamed it).
+     * @param string $token             Random per-download code (download_installer()):
+     *                                  part of the loader's filename and of the
+     *                                  dg-installer-<token>/ folder it extracts
+     *                                  into, so neither URL is guessable. The
+     *                                  loader refuses to run once renamed.
      */
-    private function buildInstallerLoaderSource(string $paired_filename = ''): string
+    private function buildInstallerLoaderSource(string $paired_filename = '', string $token = ''): string
     {
         // The opening tag is built via concatenation rather than written
         // literally in this heredoc — an embedded, contiguous "<?php" inside
@@ -611,47 +642,56 @@ class ExportAjax
         // ahead of it instead. var_export() is the same injection-safe
         // literal-embedding pattern InstallerBundle::configContents() already
         // uses for this installer's own config.php.
-        $define = $paired_filename !== ''
-            ? "\ndefine('DEPLOYGUARD_INSTALLER_PACKAGE_FILE', " . var_export($paired_filename, true) . ");\n"
-            : '';
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- embedding a literal in generated PHP source, as in InstallerBundle::configContents().
+        $define = "\ndefine('DEPLOYGUARD_INSTALLER_LOADER_TOKEN', " . var_export($token, true) . ");\n";
+        if ($paired_filename !== '') {
+            $define .= "define('DEPLOYGUARD_INSTALLER_PACKAGE_FILE', " . var_export($paired_filename, true) . ");\n";
+        }
 
         return $open . "\n" . $define . <<<'PHP'
 /**
  * DeployGuard — Installer Loader
  *
- * Upload this ONE file alongside its matching *.deployguard.zip package, then
- * visit it in a browser. It contains no database connection, AJAX handling,
- * or wizard UI of its own — all it does is extract the real installer
- * (dg-installer/, bundled inside every restorable package's ZIP at export
- * time) onto disk, then hand off to dg-installer/bootstrap.php, which does
- * everything else.
+ * Upload this ONE file, without renaming it, alongside its matching
+ * *.dg.zip package, then visit it in a browser. All it does is extract the
+ * real installer (bundled inside the package as dg-installer/) into a folder
+ * named dg-installer-<token>, then open dg-installer-<token>/bootstrap.php.
  *
- * Always (re-)extracts from its matching package's ZIP, even if dg-installer/
- * already exists on disk — a package's config.php (installer secret +
- * identity, see ExportManager::bundleInstaller()) must always match the
- * package actually sitting next to it. Re-using this same directory for an
- * earlier, different, or already-cleaned-up package would otherwise leave a
- * stale dg-installer/ behind that silently keeps running against the wrong
- * package instead of the one just uploaded.
+ * <token> is a random code minted when this file was downloaded and also
+ * part of this file's own name. Neither URL can be guessed, which is what
+ * stops a stranger who reaches the server from running a restore. So this
+ * file refuses to run once renamed: a renamed copy (e.g. "dg-installer.php")
+ * would be guessable.
+ *
+ * Always (re-)extracts from its matching package's ZIP, so the installer's
+ * config.php (secret + package identity) always matches the package sitting
+ * next to it.
  */
 
-$dir  = __DIR__;
+$dir   = __DIR__;
+$token = DEPLOYGUARD_INSTALLER_LOADER_TOKEN;
+
+if (!preg_match('/^[A-Za-z0-9]{16,}$/', $token) || strpos(basename(__FILE__), $token) === false) {
+    http_response_code(403);
+    exit('This installer file has been renamed. For security it only runs under the name it was downloaded with, which contains a random code nobody can guess. Download the installer again from DeployGuard (Packages screen) and upload it without renaming it.');
+}
+
+$folder     = 'dg-installer-' . $token;
+$target_dir = $dir . '/' . $folder;
+
 // Both extensions: .dg.zip is what new exports write; .deployguard.zip is the
-// older naming a package sitting here from before this change may still use.
+// older naming.
 $zips = array_merge(glob($dir . '/*.dg.zip') ?: [], glob($dir . '/*.deployguard.zip') ?: []);
 
 if (empty($zips)) {
     http_response_code(404);
-    exit('No *.dg.zip (or older *.deployguard.zip) package found next to dg-installer.php. Upload your package to this same directory first.');
+    exit('No *.dg.zip package found next to this installer file. Upload your package to this same directory first.');
 }
 
 // Prefer the exact package this loader was downloaded for, if it's still
-// present under that name — deterministic, unlike guessing by mtime, and
-// correct even when several packages sit in the same restore directory (see
-// this method's own PHP-side docblock for why that guess used to be wrong).
-// Falls back to "most recently uploaded" only when there's no embedded
-// pairing (a bare, no-?filename download) or the paired file was renamed/
-// removed since.
+// present under that name — correct even when several packages sit in the
+// same restore directory. Falls back to the most recently uploaded only when
+// there's no embedded pairing or the paired file was renamed or removed.
 $paired_path = defined('DEPLOYGUARD_INSTALLER_PACKAGE_FILE') ? $dir . '/' . DEPLOYGUARD_INSTALLER_PACKAGE_FILE : '';
 if ($paired_path !== '' && in_array($paired_path, $zips, true)) {
     $zips = [$paired_path];
@@ -666,19 +706,15 @@ if (!class_exists('ZipArchive')) {
     exit('The ZipArchive PHP extension is required to extract the installer.');
 }
 
-// A stale dg-installer/config.php left over from a PREVIOUS package (this
-// loader re-extracts into the same directory every visit) must never survive
-// this run even if ZipArchive::extractTo() can't overwrite it in place for
-// some reason (e.g. it was created by a different process/user and this one
-// lacks permission to overwrite the file, only to remove+recreate it) —
-// silently keeping the old identity is exactly the "Package valid: false
-// with no indication why" failure this whole fix exists to prevent.
-$config_target = $dir . '/dg-installer/config.php';
+// A stale config.php from an earlier extraction must never survive this run,
+// even if it can't be overwritten in place (e.g. created by a different
+// user), or the installer would keep an old package's identity.
+$config_target = $target_dir . '/config.php';
 if (file_exists($config_target)) {
     @unlink($config_target);
 }
 
-$extracted = false;
+$extracted        = false;
 $extract_failures = [];
 foreach ($zips as $zip_path) {
     $zip = new ZipArchive();
@@ -691,16 +727,38 @@ foreach ($zips as $zip_path) {
     }
     for ($i = 0; $i < $zip->numFiles; $i++) {
         $name = $zip->statIndex($i)['name'];
-        if (strncmp($name, 'dg-installer/', 13) === 0 && substr($name, -1) !== '/') {
-            // @-suppressed: a failure here is collected and reported below
-            // with a clear message, not left to surface as a raw PHP warning
-            // ahead of the header('Location: ...') call further down (which
-            // would otherwise break the redirect with a "headers already
-            // sent" error).
-            if (!@$zip->extractTo($dir, $name)) {
-                $extract_failures[] = $name;
-            }
+        if (strncmp($name, 'dg-installer/', 13) !== 0 || substr($name, -1) === '/') {
+            continue;
         }
+        // dg-installer/<rel> inside the ZIP becomes dg-installer-<token>/<rel>
+        // on disk. Each entry is written by hand (extractTo() can't rename),
+        // so it's checked here: no "..", no absolute path, no null byte.
+        $rel = str_replace('\\', '/', substr($name, 13));
+        if ($rel === '' || $rel[0] === '/' || strpos($rel, "\0") !== false || strpos($rel, ':') !== false
+            || in_array('..', explode('/', $rel), true)) {
+            $extract_failures[] = $name;
+            continue;
+        }
+        $dest   = $target_dir . '/' . $rel;
+        $parent = dirname($dest);
+        if (!is_dir($parent) && !@mkdir($parent, 0755, true)) {
+            $extract_failures[] = $name;
+            continue;
+        }
+        $in = $zip->getStream($name);
+        if (!$in) {
+            $extract_failures[] = $name;
+            continue;
+        }
+        $out = @fopen($dest, 'wb');
+        if (!$out) {
+            fclose($in);
+            $extract_failures[] = $name;
+            continue;
+        }
+        stream_copy_to_stream($in, $out);
+        fclose($in);
+        fclose($out);
     }
     $zip->close();
     $extracted = true;
@@ -709,22 +767,21 @@ foreach ($zips as $zip_path) {
 
 if (!$extracted) {
     http_response_code(500);
-    exit('None of the package(s) next to dg-installer.php contain a bundled installer. Re-download the package from DeployGuard\'s Packages screen.');
+    exit('None of the package(s) next to this installer file contain a bundled installer. Re-download the package from DeployGuard\'s Packages screen.');
 }
 
-if (in_array('dg-installer/config.php', $extract_failures, true) || !file_exists($config_target)) {
+if (!file_exists($config_target)) {
     http_response_code(500);
-    exit('Could not write dg-installer/config.php — check that this directory is writable by the web server. (A previous, different package\'s installer files may still be sitting here from an earlier attempt; try removing the dg-installer/ folder entirely and reloading this page.)');
+    exit('Could not write ' . $folder . '/config.php — check that this directory is writable by the web server, or delete the ' . $folder . ' folder and reload this page.');
 }
 
-$target = $dir . '/dg-installer/bootstrap.php';
-if (!file_exists($target) || !empty($extract_failures)) {
+if (!file_exists($target_dir . '/bootstrap.php') || !empty($extract_failures)) {
     http_response_code(500);
-    exit('Installer extraction failed — dg-installer/bootstrap.php was not found after extracting, or one or more of its files could not be written. Check that this directory is writable by the web server and try again.');
+    exit('Installer extraction failed — one or more of its files could not be written. Check that this directory is writable by the web server and try again.');
 }
 
 $query = isset($_SERVER['QUERY_STRING']) && $_SERVER['QUERY_STRING'] !== '' ? '?' . $_SERVER['QUERY_STRING'] : '';
-header('Location: dg-installer/bootstrap.php' . $query);
+header('Location: ' . $folder . '/bootstrap.php' . $query);
 exit;
 
 PHP;
@@ -739,6 +796,15 @@ PHP;
         $raw['plugin_backup_version_mode'] = sanitize_key($_POST['plugin_backup_version_mode'] ?? 'installed') === 'latest' ? 'latest' : 'installed';
         $raw['theme_backup']        = !empty($_POST['theme_backup']);
         $raw['theme_backup_slugs']  = array_map('sanitize_key', (array) ($_POST['theme_backup_slugs'] ?? []));
+        // Only for a Pro pre-update backup request (su_dedup) — see ExportJob::$auto_backup.
+        $raw['auto_backup']         = Tier::isPro() && !empty($_POST['su_dedup']) && !empty($_POST['auto_backup']);
+        // Named like AutoBackupHooks' own packages (dg-auto-bak-{domain}-{type}-{slug}).
+        if ($raw['auto_backup']) {
+            $type  = !empty($_POST['plugin_backup']) ? 'plugin' : (!empty($_POST['theme_backup']) ? 'theme' : 'core');
+            $slugs = $type === 'plugin' ? $raw['plugin_backup_slugs'] : ($type === 'theme' ? $raw['theme_backup_slugs'] : []);
+            $what  = $type === 'core' ? 'core' : (count($slugs) === 1 ? $type . '-' . $slugs[0] : $type . 's');
+            $raw['package_name'] = 'dg-auto-bak-' . (new ExportManager())->domainRoot() . '-' . $what;
+        }
         $raw['core_backup']         = !empty($_POST['core_backup']);
         $raw['media_backup']        = !empty($_POST['media_backup']);
         $raw['full_backup']         = !empty($_POST['full_backup']);
@@ -850,7 +916,7 @@ PHP;
             );
             $raw['options_keys'] = array_values(array_intersect($requested_options_keys, $safe_option_names));
         }
-        $raw['package_name']    = sanitize_text_field($_POST['package_name'] ?? '');
+        $raw['package_name']    = $raw['package_name'] ?? sanitize_text_field($_POST['package_name'] ?? ''); // an automatic backup's name is set above
         $raw['tracking']        = !empty($_POST['tracking']);
 
         // Extension exclusions: sanitize each entry, strip leading dots/wildcards.
@@ -882,15 +948,21 @@ PHP;
         }, $raw_folders)));
 
         // Free tier: no individual plugin/theme picker — always back up every
-        // installed plugin/theme regardless of what was POSTed. This also
-        // covers Safe Update's single-slug backup call (deployguard_export_init
-        // with one plugin_backup_slugs entry) since it goes through this same
-        // method — for Pro, Tier::isPro() is true so this never fires and
-        // single-slug behavior is untouched. AutoBackupHooks (automatic
-        // pre-update backup) constructs ExportJob directly and never calls
-        // jobFromPost(), so it is unaffected either way — matches the free/pro
-        // matrix where auto-backup stays free.
+        // installed plugin/theme regardless of what was POSTed. One exception:
+        // Safe Update (su_dedup) backs up the single plugin or theme being
+        // updated, which free has since 2026-11-14 (one at a time; ajax_init()
+        // refuses bulk and core). For Pro, Tier::isPro() is true so none of
+        // this fires. AutoBackupHooks (automatic pre-update backups, Pro-only)
+        // constructs ExportJob directly and never calls jobFromPost().
         if (!Tier::isPro()) {
+            $safe_update_one_plugin = !empty($_POST['su_dedup']) && $raw['plugin_backup']
+                && count($raw['plugin_backup_slugs']) === 1
+                // sanitize_key() lowercased the slug, so compare lowercased.
+                && in_array((string) reset($raw['plugin_backup_slugs']), array_map('strtolower', array_keys(PluginDirs::all())), true);
+            $safe_update_one_theme = !empty($_POST['su_dedup']) && $raw['theme_backup']
+                && count($raw['theme_backup_slugs']) === 1
+                && in_array((string) reset($raw['theme_backup_slugs']), array_map('strtolower', array_keys(wp_get_themes())), true);
+
             // Shrinking a package by excluding regenerable content (confirmed-
             // WordPress.org-fetchable plugins, generated image sizes) is Pro-
             // only — force both back to their "include everything" checked
@@ -905,10 +977,10 @@ PHP;
             $raw['include_plugin_files'] = true;
             $raw['include_image_sizes']  = true;
 
-            if ($raw['plugin_backup']) {
+            if ($raw['plugin_backup'] && !$safe_update_one_plugin) {
                 $raw['plugin_backup_slugs'] = array_keys(PluginDirs::all());
             }
-            if ($raw['theme_backup']) {
+            if ($raw['theme_backup'] && !$safe_update_one_theme) {
                 $raw['theme_backup_slugs'] = array_keys(wp_get_themes());
             }
 

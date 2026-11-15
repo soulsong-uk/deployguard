@@ -48,7 +48,20 @@ define('DEPLOYGUARD_INSTALLER_SELF_DIR', __DIR__);
 // uses this, not DEPLOYGUARD_INSTALLER_SELF_DIR.
 define('DEPLOYGUARD_INSTALLER_ROOT', dirname(__DIR__));
 
-define('DEPLOYGUARD_STATE_FILE', DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'installer-state.json');
+// A .php file whose first line exits (see State::write()), so a direct web
+// request returns nothing: the state holds database credentials and any
+// admin password typed into the wizard. A .json file here was served as
+// plain text by any web server.
+define('DEPLOYGUARD_STATE_FILE', DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'installer-state.php');
+
+// The installer only runs from a folder whose name carries a long random
+// token (dg-installer-<16+ letters/digits>), so its URL can't be guessed.
+// The loader extracts it under such a name; a folder pulled out of the ZIP
+// by hand is plain "dg-installer" and gets a "rename this folder" page
+// instead of the wizard (renaming needs file access, which an attacker
+// lacks). This is the default protection — see State::verifyAccess() for
+// the optional database-password check on top.
+define('DEPLOYGUARD_INSTALLER_FOLDER_OK', (bool) preg_match('/^dg-installer-[A-Za-z0-9]{16,}$/', basename(__DIR__)));
 
 // ─── Autoloader ────────────────────────────────────────────────────────────
 // Same PSR-4-ish pattern as the main plugin's own deployguard.php autoloader
@@ -87,6 +100,11 @@ if (!defined('DEPLOYGUARD_INSTALLER_SECRET')) {
 if (!defined('DEPLOYGUARD_INSTALLER_PACKAGE_ID')) {
     define('DEPLOYGUARD_INSTALLER_PACKAGE_ID', '');
 }
+// DeployGuard's "Require the database password to run the installer"
+// setting, captured when the package was exported.
+if (!defined('DEPLOYGUARD_INSTALLER_REQUIRE_DB_PASSWORD')) {
+    define('DEPLOYGUARD_INSTALLER_REQUIRE_DB_PASSWORD', false);
+}
 
 // Package-identity pairing (Duplicator-style): DEPLOYGUARD_INSTALLER_PACKAGE_ID
 // above is cross-checked against manifest.json's own installer.package_id by
@@ -118,10 +136,14 @@ if (isset($_POST['installer_action'])) {
     try {
         $action = (string) $_POST['installer_action'];
 
-        // Every action requires the per-package secret (see
-        // State::verifySecret()) — scan/preflight/start included, since those
-        // used to run with no gate at all.
-        State::verifySecret();
+        if (!DEPLOYGUARD_INSTALLER_FOLDER_OK) {
+            throw new \Exception('This installer folder must be renamed before it can run. Reload this page for instructions.');
+        }
+
+        // Every action requires either the per-package secret or, when the
+        // database-password setting applies, the site's database password
+        // (see State::verifyAccess()) — scan/preflight/start included.
+        State::verifyAccess();
 
         switch ($action) {
             case 'scan':
@@ -156,5 +178,10 @@ if (isset($_POST['installer_action'])) {
 }
 
 // ─── HTML wizard ─────────────────────────────────────────────────────────────
+
+if (!DEPLOYGUARD_INSTALLER_FOLDER_OK) {
+    Wizard::renderRenameNotice();
+    exit;
+}
 
 Wizard::render();

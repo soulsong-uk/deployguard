@@ -536,16 +536,30 @@ class ExportManager
              WHERE pm1.meta_key = '_wp_attached_file'"
         );
 
-        $excludes      = [];
+        $excludes       = [];
         $attached_files = [];
+        // Files that ARE an attachment (its attached file, or the untouched
+        // original of a "-scaled"/"-rotated" image). Never excluded, even
+        // when the filename looks like a size of another upload in the same
+        // folder (photo.jpg + a real upload named photo-800x600.jpg) — the
+        // orphan scan below matches by name only (audit P5-M2).
+        $protected      = [];
         foreach ($rows as $row) {
             $attached_files[] = (string) $row->attached_file;
+            $protected[]      = (string) $row->attached_file;
 
             $meta = @unserialize($row->metadata, ['allowed_classes' => false]);
-            if (!is_array($meta) || empty($meta['sizes'])) {
+            if (!is_array($meta)) {
                 continue;
             }
             $dir = dirname((string) $row->attached_file);
+            if (!empty($meta['original_image']) && is_string($meta['original_image'])) {
+                $orig        = wp_basename($meta['original_image']);
+                $protected[] = ($dir !== '' && $dir !== '.') ? $dir . '/' . $orig : $orig;
+            }
+            if (empty($meta['sizes']) || !is_array($meta['sizes'])) {
+                continue;
+            }
             foreach ($meta['sizes'] as $size) {
                 if (empty($size['file'])) {
                     continue;
@@ -556,7 +570,7 @@ class ExportManager
 
         $excludes = array_merge($excludes, $this->resolveOrphanedSizeRelPaths($attached_files));
 
-        return array_values(array_unique($excludes));
+        return array_values(array_diff(array_unique($excludes), $protected));
     }
 
     /**
@@ -846,13 +860,31 @@ class ExportManager
         // menu structure alone, or content alone, since both are legitimate workflows.
         $advisory_warnings = [];
 
+        // Every media file the selected settings use — the site icon, the
+        // Customizer logo/header (theme mods), or a favicon/logo a theme or
+        // plugin keeps as an upload URL in its own settings (audit P5-M4).
+        // Checked first: when it fires, the Customizer-only note below is
+        // skipped, so there is one note and it counts everything (before, the
+        // Customizer note won and the site icon/Divi favicon went unmentioned;
+        // manual test P5-M4 step 2).
+        if (!$job->include_media && !empty($grouped_options)) {
+            $option_media = $this->collectOptionMediaReferences(array_merge(...array_values($grouped_options)));
+            $media_count  = count($option_media['att_ids']) + count($option_media['files']);
+            if ($media_count > 0) {
+                $advisory_warnings[] = sprintf(
+                    'The selected settings use %d media file(s) — for example a site icon, logo or favicon. Enable "Include Media Files" to include them in this package; otherwise they will be missing on the destination unless it already has them.',
+                    $media_count
+                );
+            }
+        }
+
         // Media dependency advisory: if 'theme_settings' group is included and customizer
         // references media attachments, warn the operator if media files aren't being
         // exported. Advisory only — a missing logo/header file is a real but non-fatal
         // gap the operator can accept or go back and fix; this previously lived in the
         // blocking $warnings bucket instead, which made a site with a Customizer logo
         // and media unticked unable to export at all.
-        if (!$job->include_media && isset($grouped_options['theme_settings'])) {
+        if (!$job->include_media && isset($grouped_options['theme_settings']) && empty($advisory_warnings)) {
             $active_theme = get_option('stylesheet', '');
             if ($active_theme) {
                 $theme_mods = get_option('theme_mods_' . $active_theme, []);
@@ -896,6 +928,9 @@ class ExportManager
     // =========================================================================
     // Init
     // =========================================================================
+
+    /** Settings fingerprints taken at init(), read back by tickDone(). */
+    private const TRACKER_HASHES_FILE = 'tracker-settings-hashes.json';
 
     public function init(ExportJob $job): string
     {
@@ -971,6 +1006,9 @@ class ExportManager
         $state_data = [
             'job'      => $job->toArray(),
             'progress' => 0,
+            // When this export began — DeployTracker baselines to this, not
+            // to the moment the build finishes (see tickDone()).
+            'started_at' => time(),
         ];
 
         if ($job->plugin_backup || $job->theme_backup || $job->core_backup || $job->media_backup) {
@@ -1005,15 +1043,8 @@ class ExportManager
                 // Same purpose as plugin_info above, for themes — lets the manifest
                 // record each backed-up theme's version at export time so the Import
                 // Wizard can show it next to the currently-installed version.
-                $all_themes = wp_get_themes();
-                foreach ($job->theme_backup_slugs as $slug) {
-                    if (isset($all_themes[$slug])) {
-                        $theme_info[] = [
-                            'slug'    => $slug,
-                            'name'    => $all_themes[$slug]->get('Name'),
-                            'version' => $all_themes[$slug]->get('Version'),
-                        ];
-                    }
+                foreach (self::themeInfo($job->theme_backup_slugs) as $info) {
+                    $theme_info[] = $info;
                 }
             }
             $state_data += [
@@ -1051,6 +1082,21 @@ class ExportManager
 
         // Ensure per-job temp directory exists before any tick tries to write to it
         wp_mkdir_p($this->tmpDirForJob($state->id()));
+
+        // Selective Deploy with settings: fingerprint them now, for the same
+        // reason as started_at above. Kept in a file, not in state — it can
+        // be a few thousand entries and state is rewritten on every tick.
+        // If the write fails, tickDone() falls back to fingerprinting then.
+        $is_deploy = !$job->plugin_backup && !$job->theme_backup && !$job->core_backup && !$job->media_backup && !$job->full_backup;
+        if ($is_deploy && !empty($job->option_groups)) {
+            $tracker = new DeployTracker();
+            if ($tracker->isEnabled()) {
+                Fs::putContents(
+                    $this->tmpDirForJob($state->id()) . '/' . self::TRACKER_HASHES_FILE,
+                    (string) wp_json_encode($tracker->settingsHashesNow($job->option_groups))
+                );
+            }
+        }
 
         // Pre-create the temp ZIP using file_put_contents so the file exists on disk
         // before ZipArchive touches it. ZipArchive then opens in modify mode (flag=0)
@@ -1290,9 +1336,16 @@ class ExportManager
             return ['error' => 'Cannot open temp file for table: ' . $table, 'done' => false];
         }
 
-        $result = $this->exporter->exportTableChunk($handle, $table, $table_offset, ServerLimits::tickBudget(SqlExporter::CHUNK_MAX_SECONDS));
+        // Persisted with table_offset and sql_bytes in the same update below,
+        // so a retried tick truncates back and re-reads from the same key.
+        $after_key = isset($data['table_last_key']) && is_array($data['table_last_key']) ? $data['table_last_key'] : null;
+        $result = $this->exporter->exportTableChunk($handle, $table, $table_offset, ServerLimits::tickBudget(SqlExporter::CHUNK_MAX_SECONDS), $after_key);
         fclose($handle);
         // phpcs:enable
+
+        if (isset($result['error'])) {
+            return ['error' => $result['error'], 'done' => false];
+        }
 
         $sql_bytes[$table] = $result['bytes'];
         $progress          = (int) (($table_index / max($total_tables, 1)) * 60);
@@ -1302,6 +1355,7 @@ class ExportManager
             $state->update([
                 'table_index'  => $table_index + 1,
                 'table_offset' => 0,
+                'table_last_key' => null,
                 'sql_bytes'    => $sql_bytes,
                 'progress'     => $progress,
                 // Stay on sql_table tick — next call will process the next table.
@@ -1313,9 +1367,10 @@ class ExportManager
             ]);
         } else {
             $state->update([
-                'table_offset' => $result['new_offset'],
-                'sql_bytes'    => $sql_bytes,
-                'progress'     => $progress,
+                'table_offset'   => $result['new_offset'],
+                'table_last_key' => $result['last_key'] ?? null,
+                'sql_bytes'      => $sql_bytes,
+                'progress'       => $progress,
             ]);
         }
 
@@ -1335,6 +1390,23 @@ class ExportManager
                 ? "Exporting table {$table} (" . ($table_index + 1) . "/{$total_tables})"
                 : '',
         ];
+    }
+
+    /**
+     * Where a keyset-paged selective query continues from (audit P5-M3):
+     * 'after_id' (the last ID written, kept beside 'offset' and reset to 0
+     * with it) when set; 0 at the start of a stage; null — meaning "keep
+     * offset paging" — for a stage an export started before this change was
+     * already part-way through. That legacy page returns a last_id, so the
+     * stage switches to keyset paging on its next tick.
+     */
+    private function keysetAfterId(array $data, int $offset): ?int
+    {
+        $after_id = (int) ($data['after_id'] ?? 0);
+        if ($after_id > 0 || $offset === 0) {
+            return $after_id;
+        }
+        return null;
     }
 
     /**
@@ -1997,7 +2069,7 @@ class ExportManager
         $post_ids_path = $tmp_dir . '/post_ids.txt';
         $this->truncateSqlToAcknowledged($data, $sql_path);
         $this->truncateSqlToAcknowledged($data, $post_ids_path);
-        $result = $this->exporter->exportPosts($types, $offset, $sql_path, $this->resolveNarrowedPostIds($job));
+        $result = $this->exporter->exportPosts($types, $offset, $sql_path, $this->resolveNarrowedPostIds($job), $this->keysetAfterId($data, $offset));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -2023,6 +2095,7 @@ class ExportManager
         $state->update([
             'next_tick' => $done ? 'sql_postmeta' : 'sql_posts',
             'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'after_id'  => $done ? 0 : (int) ($result['last_id'] ?? 0),
             'sql_bytes' => $this->ackSqlBytes($data, [$sql_path, $post_ids_path]),
             'progress'  => $done ? 15 : max(5, (int) (($offset / max($result['total'], 1)) * 15)),
         ]);
@@ -2078,6 +2151,7 @@ class ExportManager
             $state->update([
                 'next_tick'      => 'sql_terms',
                 'offset'         => 0,
+                'after_id'       => 0,
                 'id_batch_index' => 0,
                 'sql_bytes'      => $this->ackSqlBytes($data, [$sql_path]),
                 'progress'       => 30,
@@ -2087,7 +2161,7 @@ class ExportManager
                     'progress' => $current['progress'], 'next_tick' => $current['next_tick'], 'message' => ''];
         }
 
-        $result = $this->exporter->exportPostmeta($batch_ids, $offset, $sql_path);
+        $result = $this->exporter->exportPostmeta($batch_ids, $offset, $sql_path, $this->keysetAfterId($data, $offset));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -2119,6 +2193,8 @@ class ExportManager
         $state->update([
             'next_tick'      => $next_tick,
             'offset'         => $next_offset,
+            // Keyset position within this ID batch; restarts with each batch.
+            'after_id'       => $batch_done ? 0 : (int) ($result['last_id'] ?? 0),
             'id_batch_index' => $next_id_batch,
             'sql_bytes'      => $this->ackSqlBytes($data, [$sql_path]),
             'progress'       => $progress,
@@ -2366,7 +2442,11 @@ class ExportManager
                     'progress' => $current['progress'], 'next_tick' => $current['next_tick'], 'message' => ''];
         }
 
-        $result = $this->exporter->exportTermRelationships($batch_ids, [], $offset, $sql_path);
+        // Skip rows the 'tt' stage already wrote: menu items are exported
+        // posts too, so their menu rows match both stages (they used to be
+        // written twice, and every second copy failed on import as a
+        // "Duplicate entry").
+        $result = $this->exporter->exportTermRelationships($batch_ids, [], $offset, $sql_path, array_map('intval', $data['term_taxonomy_ids'] ?? []));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -2416,7 +2496,7 @@ class ExportManager
         $term_ids  = $data['term_ids_to_export'] ?? [];
         $sql_path  = $tmp_dir . '/termmeta.sql';
         $this->truncateSqlToAcknowledged($data, $sql_path);
-        $result    = $this->exporter->exportTermMeta($term_ids, $offset, $sql_path);
+        $result    = $this->exporter->exportTermMeta($term_ids, $offset, $sql_path, $this->keysetAfterId($data, $offset));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -2426,6 +2506,7 @@ class ExportManager
         $state->update([
             'next_tick' => $done ? 'sql_options' : 'sql_termmeta',
             'offset'    => $done ? 0 : $offset + SqlExporter::CHUNK_SIZE,
+            'after_id'  => $done ? 0 : (int) ($result['last_id'] ?? 0),
             'sql_bytes' => $this->ackSqlBytes($data, [$sql_path]),
             'progress'  => $done ? 65 : 62,
         ]);
@@ -2453,7 +2534,7 @@ class ExportManager
         $offset       = (int) ($data['offset'] ?? 0);
         $options_path = $tmp_dir . '/options.sql';
         $this->truncateSqlToAcknowledged($data, $options_path);
-        $result = $this->exporter->exportOptions($names, $offset, $options_path, $job->option_groups);
+        $result = $this->exporter->exportOptions($names, $offset, $options_path, $job->option_groups, $this->keysetAfterId($data, $offset));
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -2466,6 +2547,7 @@ class ExportManager
         $updates = [
             'next_tick'    => $done ? $this->afterOptionsTick($job) : 'sql_options',
             'offset'       => $done ? 0 : $offset + SqlExporter::OPTIONS_CHUNK_SIZE,
+            'after_id'     => $done ? 0 : (int) ($result['last_id'] ?? 0),
             'options_keys' => $exported_names,
             'progress'     => $done ? 70 : 66,
         ];
@@ -2475,10 +2557,17 @@ class ExportManager
         // request list, not just this page) and appendAttachmentSql() are
         // whole-export operations, not per-page ones.
         if ($done) {
-            // Detect option values that are attachment post IDs (site_icon, custom_logo).
-            // These must travel as attachment SQL rows — and as files if media is being exported.
+            // Media the exported settings use: attachment IDs (site icon,
+            // Customizer logo/header) and upload URLs in any setting (theme
+            // favicons/logos). Forced into a "related media" package by
+            // tickMediaScan() — see collectOptionMediaReferences().
+            $option_media = $this->collectOptionMediaReferences($names);
+            $updates['option_att_ids'] = $option_media['att_ids'];
+            $updates['option_files']   = $option_media['files'];
+
+            // ID-held ones (site icon, logo, header image) still travel as
+            // attachment rows when media is NOT exported, as before.
             $option_att_ids = $this->collectOptionAttachmentIds($names);
-            $updates['option_att_ids'] = $option_att_ids;
 
             // When media is NOT being exported we still need the attachment posts + postmeta
             // in the SQL so the option value resolves to a real post on the destination.
@@ -2491,7 +2580,10 @@ class ExportManager
                 $postmeta_path = $tmp_dir . '/postmeta.sql';
                 $this->truncateSqlToAcknowledged($data, $posts_path);
                 $this->truncateSqlToAcknowledged($data, $postmeta_path);
-                $this->appendAttachmentSql($option_att_ids, $tmp_dir);
+                $write_error = $this->appendAttachmentSql($option_att_ids, $tmp_dir);
+                if ($write_error !== '') {
+                    return ['error' => $write_error, 'done' => true];
+                }
                 $ack_paths[] = $posts_path;
                 $ack_paths[] = $postmeta_path;
             }
@@ -3030,8 +3122,14 @@ class ExportManager
                 $job->media_ids
             ));
             $extra_att_ids  = array_values(array_unique(array_diff($forced_att_ids, $att_ids)));
-            if (!empty($extra_att_ids)) {
-                $extra_paths = $this->resolveAttachmentPaths($extra_att_ids, $uploads_dir);
+            // Uploads settings refer to by URL that aren't Media Library items
+            // (collectOptionMediaReferences(), audit P5-M4) — plain files.
+            $forced_files   = array_values(array_filter((array) ($data['option_files'] ?? []), 'is_string'));
+            if (!empty($extra_att_ids) || !empty($forced_files)) {
+                $extra_paths = array_merge(
+                    !empty($extra_att_ids) ? $this->resolveAttachmentPaths($extra_att_ids, $uploads_dir) : [],
+                    array_values(array_filter($forced_files, 'is_file'))
+                );
                 if (!empty($extra_paths)) {
                     $existing = json_decode(file_get_contents($list_file), true) ?: [];
                     $merged   = array_values(array_unique(array_merge($existing, $extra_paths)));
@@ -3042,7 +3140,7 @@ class ExportManager
                         // truncated/corrupt list in place of a previously-good one.
                         return ['error' => 'Could not update the media file list (' . $list_file . ') — the disk may be full or the temp directory unwritable.', 'done' => true];
                     }
-                    $total += count($extra_paths);
+                    $total = count($merged);
                 }
                 $att_ids = array_values(array_unique(array_merge($att_ids, $extra_att_ids)));
             }
@@ -3155,49 +3253,10 @@ class ExportManager
             $this->truncateSqlToAcknowledged($data, $posts_path);
             $this->truncateSqlToAcknowledged($data, $postmeta_path);
 
-            $ph = implode(',', array_fill(0, count($att_ids), '%d'));
-
-            // Append attachment wp_posts rows
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ({$ph})",
-                ...$att_ids
-            ), ARRAY_A);
-            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements to a growing export .sql file across many ticks; WP_Filesystem's put_contents() has no append mode.
-            if (!empty($rows)) {
-                $handle = fopen($posts_path, 'a');
-                if ($handle) {
-                    foreach ($rows as $row) {
-                        $values = array_map(
-                            fn($v) => $this->table_helper->escapeValue($v),
-                            array_values($row)
-                        );
-                        fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
-                    }
-                    fclose($handle);
-                }
+            $write_error = $this->appendAttachmentSql($att_ids, $tmp_dir);
+            if ($write_error !== '') {
+                return ['error' => $write_error, 'done' => true];
             }
-
-            // Append attachment wp_postmeta rows
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $meta_rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT * FROM `{$wpdb->postmeta}` WHERE post_id IN ({$ph})",
-                ...$att_ids
-            ), ARRAY_A);
-            if (!empty($meta_rows)) {
-                $handle = fopen($postmeta_path, 'a');
-                if ($handle) {
-                    foreach ($meta_rows as $row) {
-                        $values = array_map(
-                            fn($v) => $this->table_helper->escapeValue($v),
-                            array_values($row)
-                        );
-                        fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
-                    }
-                    fclose($handle);
-                }
-            }
-            // phpcs:enable
         }
 
         $next = $this->afterMediaFilesTick(!empty($data['media_system_zip_pending']));
@@ -3444,16 +3503,7 @@ class ExportManager
         $url_ids   = [];
         $url_paths = array_values(array_unique($url_paths));
         if (!empty($url_paths)) {
-            // Also try stripping the image-size suffix (image-300x200.jpg → image.jpg)
-            // so we match the primary attachment record.
-            $base_paths = $url_paths;
-            foreach ($url_paths as $rel) {
-                $no_size = preg_replace('/-\d+x\d+(\.\w+)$/', '$1', $rel);
-                if ($no_size !== $rel) {
-                    $base_paths[] = $no_size;
-                }
-            }
-            $base_paths = array_values(array_unique($base_paths));
+            $base_paths = $this->attachedFileCandidates($url_paths);
             $url_ph     = implode(',', array_fill(0, count($base_paths), '%s'));
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
             $url_ids = $wpdb->get_col($wpdb->prepare(
@@ -3479,8 +3529,45 @@ class ExportManager
     }
 
     /**
+     * Every _wp_attached_file value a set of linked upload paths could belong
+     * to: the path itself, the path with an image-size suffix stripped
+     * (photo-300x200.jpg -> photo.jpg), and for each of those the "-scaled"
+     * and "-rotated" names WordPress (5.3+) gives the attached file of a big
+     * or EXIF-rotated upload. Those images keep their sizes named after the
+     * original (photo-1024x683.jpg) while _wp_attached_file is
+     * photo-scaled.jpg, so stripping the size alone matched nothing and the
+     * image was left out of a "related media" package (audit P5-M1).
+     *
+     * @param string[] $url_paths uploads-relative paths found in content
+     * @return string[]
+     */
+    private function attachedFileCandidates(array $url_paths): array
+    {
+        $candidates = [];
+        foreach ($url_paths as $rel) {
+            $rel          = (string) $rel;
+            $candidates[] = $rel;
+            $no_size      = (string) preg_replace('/-\d+x\d+(\.\w+)$/', '$1', $rel);
+            $bases        = $no_size !== $rel ? [$rel, $no_size] : [$rel];
+            if ($no_size !== $rel) {
+                $candidates[] = $no_size;
+            }
+            foreach ($bases as $base) {
+                if (preg_match('/-(?:scaled|rotated)\.\w+$/', $base)) {
+                    continue;
+                }
+                foreach (['scaled', 'rotated'] as $suffix) {
+                    $candidates[] = (string) preg_replace('/(\.\w+)$/', '-' . $suffix . '$1', $base);
+                }
+            }
+        }
+        return array_values(array_unique($candidates));
+    }
+
+    /**
      * Given a list of attachment post IDs, return absolute paths of all related files
-     * (primary file + all generated image size variants) that exist on disk.
+     * (primary file, the untouched original of a "-scaled"/"-rotated" image, and
+     * all generated image size variants) that exist on disk.
      *
      * @param int[]  $att_ids
      * @param string $uploads_dir  Absolute path to wp-content/uploads
@@ -3518,9 +3605,24 @@ class ExportManager
             }
         }
         foreach ($meta_rows as $row) {
-            $meta = @unserialize($row->meta_value);
-            if (!is_array($meta) || empty($meta['sizes'])) { continue; }
+            $meta = @unserialize($row->meta_value, ['allowed_classes' => false]);
+            if (!is_array($meta)) { continue; }
             $dir = $dir_map[$row->post_id] ?? '';
+
+            // The untouched original of a big ("-scaled") or EXIF-rotated
+            // upload. The destination needs it to regenerate sizes under
+            // the names pages link to (ThumbnailRegenerator, audit P4-M2)
+            // and for WordPress's own image editing (audit P5-M1).
+            if (!empty($meta['original_image']) && is_string($meta['original_image'])) {
+                $orig = wp_basename($meta['original_image']);
+                $rel  = ($dir !== '' && $dir !== '.') ? $dir . '/' . $orig : $orig;
+                $abs  = $uploads_dir . '/' . ltrim($rel, '/\\');
+                if (file_exists($abs)) {
+                    $paths[] = $abs;
+                }
+            }
+
+            if (empty($meta['sizes']) || !is_array($meta['sizes'])) { continue; }
             foreach ($meta['sizes'] as $size) {
                 if (empty($size['file'])) { continue; }
                 $rel = ($dir !== '' && $dir !== '.') ? $dir . '/' . $size['file'] : $size['file'];
@@ -3543,7 +3645,7 @@ class ExportManager
     private function collectOptionAttachmentIds(array $option_names): array
     {
         // Known options whose values are attachment post IDs.
-        $att_keys = ['site_icon', 'custom_logo'];
+        $att_keys = ['site_icon', 'custom_logo', 'site_logo'];
         $ids      = [];
         foreach (array_intersect($att_keys, $option_names) as $key) {
             $val = get_option($key);
@@ -3551,23 +3653,131 @@ class ExportManager
                 $ids[] = (int) $val;
             }
         }
-        return $ids;
+        // The Customizer logo and header image are theme mods, stored inside
+        // theme_mods_{stylesheet} — not options of their own, so the
+        // custom_logo lookup above never found the logo (audit P5-M4).
+        foreach ($option_names as $name) {
+            if (!is_string($name) || strncmp($name, 'theme_mods_', 11) !== 0) {
+                continue;
+            }
+            $mods = get_option($name);
+            if (!is_array($mods)) {
+                continue;
+            }
+            if (!empty($mods['custom_logo']) && is_numeric($mods['custom_logo']) && (int) $mods['custom_logo'] > 0) {
+                $ids[] = (int) $mods['custom_logo'];
+            }
+            $header = $mods['header_image_data'] ?? null;
+            $header_id = is_object($header) ? ($header->attachment_id ?? 0) : (is_array($header) ? ($header['attachment_id'] ?? 0) : 0);
+            if (is_numeric($header_id) && (int) $header_id > 0) {
+                $ids[] = (int) $header_id;
+            }
+        }
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Every media file the given settings use: the ID-based ones above, plus
+     * any upload URL inside any of the settings' values — which is how many
+     * themes and plugins store a favicon or logo (Divi's et_divi
+     * 'divi_favicon', Avada, Enfold, …) rather than WordPress's own site
+     * icon (audit P5-M4). URLs are matched to Media Library items the same
+     * way related media matches post content (attachedFileCandidates(), so
+     * a linked size or "-scaled" image is found); a referenced upload that
+     * isn't in the Media Library is returned as a plain file.
+     *
+     * @param string[] $option_names
+     * @return array{att_ids: int[], files: string[]} files are absolute paths inside the uploads folder
+     */
+    private function collectOptionMediaReferences(array $option_names): array
+    {
+        global $wpdb;
+
+        $ids       = $this->collectOptionAttachmentIds($option_names);
+        $url_paths = [];
+        foreach (array_chunk(array_values(array_filter($option_names, 'is_string')), 300) as $chunk) {
+            $ph = implode(',', array_fill(0, count($chunk), '%s'));
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
+            $values = $wpdb->get_col($wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name IN ({$ph})", ...$chunk));
+            foreach ((array) $values as $value) {
+                if (is_string($value) && strpos($value, 'uploads') !== false) {
+                    $this->extractUploadPaths($value, $url_paths);
+                }
+            }
+        }
+        // Never a path that climbs out of the uploads folder.
+        $url_paths = array_values(array_unique(array_filter(
+            $url_paths,
+            static fn(string $rel): bool => strpos('/' . $rel . '/', '/../') === false
+        )));
+
+        $files = [];
+        if (!empty($url_paths)) {
+            $attached = [];
+            foreach (array_chunk($this->attachedFileCandidates($url_paths), 300) as $chunk) {
+                $ph = implode(',', array_fill(0, count($chunk), '%s'));
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT post_id, meta_value FROM `{$wpdb->postmeta}` WHERE meta_key = '_wp_attached_file' AND meta_value IN ({$ph})",
+                    ...$chunk
+                ));
+                foreach ((array) $rows as $row) {
+                    $attached[(string) $row->meta_value] = (int) $row->post_id;
+                }
+            }
+            // Same base string resolveAttachmentPaths() uses, so the archive
+            // step strips it from these paths the same way.
+            $uploads      = rtrim($this->uploadsBaseDir(), '/\\');
+            $uploads_real = realpath($uploads);
+            foreach ($url_paths as $rel) {
+                $owner = 0;
+                foreach ($this->attachedFileCandidates([$rel]) as $candidate) {
+                    if (isset($attached[$candidate])) {
+                        $owner = $attached[$candidate];
+                        break;
+                    }
+                }
+                if ($owner > 0) {
+                    $ids[] = $owner;
+                    continue;
+                }
+                $abs  = $uploads . '/' . ltrim($rel, '/');
+                $real = realpath($abs);
+                if ($real !== false && $uploads_real !== false && is_file($real)
+                    && strncmp(str_replace('\\', '/', $real), str_replace('\\', '/', $uploads_real) . '/', strlen($uploads_real) + 1) === 0
+                ) {
+                    $files[] = $abs;
+                }
+            }
+        }
+
+        return [
+            'att_ids' => array_values(array_unique(array_map('intval', $ids))),
+            'files'   => array_values(array_unique($files)),
+        ];
     }
 
     /**
      * Append wp_posts and wp_postmeta INSERT rows for the given attachment IDs
      * directly into the SQL files in $tmp_dir (creating them if needed).
-     * Used when media files are not being exported but the attachment records
-     * still need to travel (so options like site_icon resolve on the destination).
+     * Used by tickSqlAttach() (related media) and when media files are not
+     * being exported but the attachment records still need to travel (so
+     * options like site_icon resolve on the destination).
+     *
+     * Every open and write is checked: before, a failure here (disk full, an
+     * unwritable temp folder) silently left the rows out and the export
+     * finished "successfully", with media whose records never arrived on
+     * the destination (audit P5-L3).
      *
      * @param int[]  $att_ids
      * @param string $tmp_dir
+     * @return string '' on success, otherwise an error message for the user
      */
-    private function appendAttachmentSql(array $att_ids, string $tmp_dir): void
+    private function appendAttachmentSql(array $att_ids, string $tmp_dir): string
     {
         global $wpdb;
         if (empty($att_ids)) {
-            return;
+            return '';
         }
         $ph = implode(',', array_fill(0, count($att_ids), '%d'));
 
@@ -3576,19 +3786,8 @@ class ExportManager
             "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ({$ph})",
             ...$att_ids
         ), ARRAY_A);
-        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements to a growing export .sql file across many ticks; WP_Filesystem's put_contents() has no append mode.
-        if (!empty($rows)) {
-            $handle = fopen($tmp_dir . '/posts.sql', 'a');
-            if ($handle) {
-                foreach ($rows as $row) {
-                    $values = array_map(
-                        fn($v) => $this->table_helper->escapeValue($v),
-                        array_values($row)
-                    );
-                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}posts` VALUES(" . implode(', ', $values) . ");\n");
-                }
-                fclose($handle);
-            }
+        if (!$this->appendInsertRows($tmp_dir . '/posts.sql', $wpdb->prefix . 'posts', (array) $rows)) {
+            return 'Could not write the attachment records to ' . $tmp_dir . '/posts.sql — the disk may be full or the temp directory unwritable.';
         }
 
         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -3596,20 +3795,45 @@ class ExportManager
             "SELECT * FROM `{$wpdb->postmeta}` WHERE post_id IN ({$ph})",
             ...$att_ids
         ), ARRAY_A);
-        if (!empty($meta_rows)) {
-            $handle = fopen($tmp_dir . '/postmeta.sql', 'a');
-            if ($handle) {
-                foreach ($meta_rows as $row) {
-                    $values = array_map(
-                        fn($v) => $this->table_helper->escapeValue($v),
-                        array_values($row)
-                    );
-                    fwrite($handle, "INSERT INTO `{$wpdb->prefix}postmeta` VALUES(" . implode(', ', $values) . ");\n");
-                }
-                fclose($handle);
+        if (!$this->appendInsertRows($tmp_dir . '/postmeta.sql', $wpdb->prefix . 'postmeta', (array) $meta_rows)) {
+            return 'Could not write the attachment records to ' . $tmp_dir . '/postmeta.sql — the disk may be full or the temp directory unwritable.';
+        }
+        return '';
+    }
+
+    /**
+     * Appends one INSERT per row to $path. False if the file can't be opened
+     * or any write comes up short. Nothing to write is a success.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     */
+    private function appendInsertRows(string $path, string $table, array $rows): bool
+    {
+        if (empty($rows)) {
+            return true;
+        }
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending INSERT statements to a growing export .sql file; WP_Filesystem's put_contents() has no append mode.
+        $handle = @fopen($path, 'a');
+        if (!$handle) {
+            return false;
+        }
+        $ok = true;
+        foreach ($rows as $row) {
+            $values = array_map(
+                fn($v) => $this->table_helper->escapeValue($v),
+                array_values((array) $row)
+            );
+            $line = "INSERT INTO `{$table}` VALUES(" . implode(', ', $values) . ");\n";
+            if (fwrite($handle, $line) !== strlen($line)) {
+                $ok = false;
+                break;
             }
         }
+        if (!fclose($handle)) {
+            $ok = false;
+        }
         // phpcs:enable
+        return $ok;
     }
 
     /** @var string|null Memoized per-instance — get_allowed_mime_types() itself is cheap, but this is called once per post scanned by extractUploadPaths(), potentially many times per related-media export. */
@@ -3845,7 +4069,7 @@ class ExportManager
         // the same downloads folder. New exports use .dg.zip (not the older
         // .deployguard.zip) — imports still accept both, see PackageAjax,
         // AutoBackupRetention, and the installer's Manifest::findZips().
-        $package_name = sanitize_file_name($job->package_name ?: 'dg-' . $this->domainRoot() . '-' . $this->defaultPackageName($job)) . '-' . current_time('Ymd-His') . '.dg.zip';
+        $package_name = sanitize_file_name($job->package_name ?: 'dg-' . $this->domainRoot() . '-' . $this->defaultPackageName($job)) . '-' . self::unguessableSuffix() . '.dg.zip';
         $dest_path    = $package_dir . '/' . $package_name;
 
         $temp_zip = $this->tempZipPath($job_id);
@@ -3898,6 +4122,13 @@ class ExportManager
 
         // Cleanup per-job temp dir (SQL files etc.)
         $tmp_dir = $this->tmpDirForJob($job_id);
+        // Read first: the settings fingerprints init() took live in there.
+        $tracker_hashes = null;
+        $hashes_file    = $tmp_dir . '/' . self::TRACKER_HASHES_FILE;
+        if (is_file($hashes_file)) {
+            $decoded        = json_decode((string) file_get_contents($hashes_file), true);
+            $tracker_hashes = is_array($decoded) ? $decoded : null;
+        }
         if (is_dir($tmp_dir)) {
             Fs::delete($tmp_dir, true);
         }
@@ -3932,7 +4163,16 @@ class ExportManager
                 // library. Harmless to pass when media wasn't included at all
                 // (empty array; updateAfterExport() only reads it when
                 // $job->include_media is also true).
-                $tracker->updateAfterExport($job, array_map('intval', $data['att_ids'] ?? []));
+                // started_at/$tracker_hashes: baseline to when the export
+                // began, so anything edited while it ran still shows as
+                // changed (audit P4-M1). Both absent for a job started by an
+                // older version — the tracker then falls back to "now".
+                $tracker->updateAfterExport(
+                    $job,
+                    array_map('intval', $data['att_ids'] ?? []),
+                    isset($data['started_at']) ? (int) $data['started_at'] : null,
+                    $tracker_hashes
+                );
             }
         }
 
@@ -4135,6 +4375,126 @@ class ExportManager
         return WP_CONTENT_DIR . '/deployguard-tmp';
     }
 
+    /**
+     * The end of every package filename: the creation time (still readable,
+     * so packages sort and can be told apart) plus 16 random hex characters
+     * (64 bits). Packages hold the whole site, database included, and their
+     * folder is protected only by an .htaccess deny rule, which nginx and
+     * some other servers ignore — with a date-only name, anyone could
+     * download a backup by guessing when it was made (audit H3).
+     */
+    /**
+     * Name and version of each installed theme in $slugs, keyed by the
+     * theme's REAL folder name. Matched case-insensitively, like the
+     * backup's own folder lookup: slugs from the Export Wizard arrive
+     * lower-cased (sanitize_key()), but a theme folder can be capitalised
+     * (Divi's is "Divi"), and an exact lookup silently left its version out
+     * of the manifest — which also stopped the Import Wizard showing the
+     * installed-vs-backup version (audit P2-L1).
+     *
+     * @param string[] $slugs
+     * @return array<int, array{slug:string, name:string, version:string}>
+     */
+    public static function themeInfo(array $slugs): array
+    {
+        $all_themes = wp_get_themes();
+        $by_lower   = [];
+        foreach (array_keys($all_themes) as $real_slug) {
+            $by_lower[strtolower((string) $real_slug)] = (string) $real_slug;
+        }
+        $info = [];
+        foreach ($slugs as $slug) {
+            $real = $by_lower[strtolower((string) $slug)] ?? null;
+            if ($real !== null) {
+                $info[] = [
+                    'slug'    => $real,
+                    'name'    => (string) $all_themes[$real]->get('Name'),
+                    'version' => (string) $all_themes[$real]->get('Version'),
+                ];
+            }
+        }
+        return $info;
+    }
+
+    /**
+     * Name and version of each installed plugin in $slugs (folder names, or a
+     * single-file plugin's file name without .php), matched case-insensitively
+     * like themeInfo(). Used for the plugin files a Selective Deploy bundles,
+     * so the Import Wizard can show installed-vs-package versions (2026-11-15).
+     *
+     * @param string[] $slugs
+     * @return array<int, array{slug:string, name:string, version:string}>
+     */
+    public static function pluginInfo(array $slugs): array
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        $by_lower = [];
+        foreach (get_plugins() as $file => $data) {
+            $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+            $by_lower[strtolower($real_dir)] = ['slug' => $real_dir, 'name' => (string) ($data['Name'] ?? $real_dir), 'version' => (string) ($data['Version'] ?? '')];
+        }
+        $info = [];
+        foreach ($slugs as $slug) {
+            $hit = $by_lower[strtolower((string) $slug)] ?? null;
+            if ($hit !== null) {
+                $info[] = $hit;
+            }
+        }
+        return $info;
+    }
+
+    /**
+     * Backs up ONE installed plugin or theme that a Selective import is about
+     * to overwrite (Import Wizard's Pro option "Back up the plugins and themes
+     * this import replaces", 2026-11-15). Same package as an automatic
+     * pre-update backup (createSyncBackup(): listed under Automatic Backups,
+     * restorable with the Import Wizard or the standalone installer). One item
+     * per call so the import can do one per tick, within request time limits.
+     *
+     * $bundle_plugin_files false: a plugin whose installed version is still on
+     * WordPress.org is recorded for a reinstall instead of copied (like Safe
+     * Update's "Bundle plugin files" off); other plugins are always copied.
+     * Themes are always copied (no WordPress.org reinstall path for themes).
+     *
+     * @return array{ok:bool, package:string}
+     */
+    /**
+     * Records the plugins of a plugin_backup job that are still on WordPress.org
+     * at their installed version for a reinstall instead of copying them
+     * (job->plugins_from_repo). For automatic pre-update backups with
+     * Settings > Auto-backup > "Bundle plugin files" off (2026-11-15). A lookup
+     * that fails leaves the plugin copied, as everywhere else.
+     */
+    public function recordPluginsForRepoReinstall(ExportJob $job): void
+    {
+        $this->applyPluginRepoAvailability($job, $job->plugin_backup_slugs, 'installed');
+    }
+
+    public function createPreImportBackup(string $type, string $slug, bool $bundle_plugin_files): array
+    {
+        $job = new ExportJob();
+        if ($type === 'plugin') {
+            $job->plugin_backup        = true;
+            $job->plugin_backup_slugs  = [$slug];
+            $job->include_plugin_files = $bundle_plugin_files;
+            if (!$bundle_plugin_files) {
+                $this->applyPluginRepoAvailability($job, [$slug], 'installed');
+            }
+        } else {
+            $job->theme_backup        = true;
+            $job->theme_backup_slugs  = [$slug];
+        }
+        $ok = $this->createSyncBackup($job);
+        return ['ok' => $ok, 'package' => $ok ? $this->lastSyncBackupName() : ''];
+    }
+
+    public static function unguessableSuffix(): string
+    {
+        return current_time('Ymd-His') . '-' . bin2hex(random_bytes(8));
+    }
+
     private function tmpDirForJob(string $job_id): string
     {
         return WP_CONTENT_DIR . '/deployguard-tmp/' . $job_id;
@@ -4209,6 +4569,18 @@ class ExportManager
     }
 
     private function buildMeta(ExportJob $job): array
+    {
+        $meta = $this->buildMetaBase($job);
+        // A pre-update backup made by the Updates/Plugins screens' own buttons
+        // when automatic backups are on (safe-update.js) is an automatic backup:
+        // listed and cleaned up with the others (2026-11-15).
+        if ($job->auto_backup) {
+            $meta['auto'] = true;
+        }
+        return $meta;
+    }
+
+    private function buildMetaBase(ExportJob $job): array
     {
         if ($job->plugin_backup) { return ['mode' => 'plugin_backup', 'subjects' => $job->plugin_backup_slugs]; }
         if ($job->theme_backup)  { return ['mode' => 'theme_backup',  'subjects' => $job->theme_backup_slugs]; }
@@ -4690,15 +5062,28 @@ class ExportManager
      *
      * Returns true on success, false on failure (errors logged to error_log).
      */
+    /** File name of the package the last successful createSyncBackup() wrote. */
+    private string $last_sync_backup = '';
+
+    public function lastSyncBackupName(): string
+    {
+        return $this->last_sync_backup;
+    }
+
     public function createSyncBackup(ExportJob $job): bool
     {
+        $this->last_sync_backup = '';
         if (!ServerLimits::raiseTimeLimit(300)) {
             error_log('[DEPLOYGUARD] createSyncBackup: host refused to raise max_execution_time; proceeding with the existing limit');
         }
 
         try {
             $dirs = $this->getBackupDirs($job);
-            if (empty($dirs)) {
+            // A plugin backup made with "Bundle plugin files" off can legitimately
+            // have no files at all: every plugin in it is recorded for a WordPress.org
+            // reinstall instead (plugins_from_repo) — see createPreImportBackup().
+            $repo_only = $job->plugin_backup && !empty($job->plugins_from_repo);
+            if (empty($dirs) && !$repo_only) {
                 error_log('[DEPLOYGUARD] createSyncBackup: no directories found for backup');
                 return false;
             }
@@ -4710,7 +5095,7 @@ class ExportManager
 
             $package_dir = WP_CONTENT_DIR . '/deployguard-packages';
             wp_mkdir_p($package_dir);
-            $zip_name    = 'dg-auto-bak-' . $this->domainRoot() . '-' . $type . '-' . sanitize_file_name($slug) . '-' . current_time('Ymd-His') . '.dg.zip';
+            $zip_name    = 'dg-auto-bak-' . $this->domainRoot() . '-' . $type . '-' . sanitize_file_name($slug) . '-' . self::unguessableSuffix() . '.dg.zip';
             $zip_path    = $package_dir . '/' . $zip_name;
 
             $archive = new PackageArchive($zip_path);
@@ -4744,8 +5129,15 @@ class ExportManager
                 } while (!$result['done']);
             }
 
+            // The standalone installer goes in too, exactly as tickManifest()
+            // does for wizard-built backups: this package exists for the case
+            // where the update breaks wp-admin, which is when the Import
+            // Wizard can't be reached (audit P4-H2).
+            $sync_manifest = $this->buildSyncManifest($job);
+            $this->bundleInstaller($archive, $sync_manifest['installer']);
+
             $archive->addFromString('manifest.json', json_encode(
-                $this->buildSyncManifest($job),
+                $sync_manifest,
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
             ));
 
@@ -4773,6 +5165,7 @@ class ExportManager
 
             $success = file_exists($zip_path);
             if ($success) {
+                $this->last_sync_backup = $zip_name;
                 // Lets other code (e.g. UpdateNotificationHooks) learn which backup
                 // package(s) were created for this update without needing shared
                 // object state — createSyncBackup() is the only place that knows
@@ -4809,6 +5202,9 @@ class ExportManager
                 'db_prefix'      => $wpdb->prefix,
                 'plugin_version' => DEPLOYGUARD_VERSION,
             ],
+            // Same two keys ManifestBuilder::build() writes for these modes.
+            'is_pro'         => \DeployGuard\Licensing\Tier::isPro(),
+            'installer'      => ManifestBuilder::newInstallerIdentity(),
         ];
 
         if ($job->plugin_backup) {
@@ -4835,21 +5231,18 @@ class ExportManager
                     }
                 }
             }
-            $manifest['plugin_backup'] = ['plugins' => $plugin_info, 'plugins_dir' => 'plugins/'];
+            $manifest['plugin_backup'] = [
+                'plugins'              => $plugin_info,
+                'plugins_dir'          => 'plugins/',
+                // Same keys as a wizard-built Plugin Backup (ManifestBuilder::
+                // pluginRepoManifestFields()): with files bundled this is
+                // include_plugin_files=true and an empty map, as before.
+                'include_plugin_files' => $job->include_plugin_files,
+                'plugins_from_repo'    => $job->plugins_from_repo,
+            ];
 
         } elseif ($job->theme_backup) {
-            $all_themes = wp_get_themes();
-            $theme_info = [];
-            foreach ($job->theme_backup_slugs as $slug) {
-                if (isset($all_themes[$slug])) {
-                    $theme_info[] = [
-                        'slug'    => $slug,
-                        'name'    => $all_themes[$slug]->get('Name'),
-                        'version' => $all_themes[$slug]->get('Version'),
-                    ];
-                }
-            }
-            $manifest['theme_backup'] = ['themes' => $theme_info, 'themes_dir' => 'themes/'];
+            $manifest['theme_backup'] = ['themes' => self::themeInfo($job->theme_backup_slugs), 'themes_dir' => 'themes/'];
 
         } else {
             $manifest['core_backup'] = ['dirs' => ['wp-admin', 'wp-includes']];

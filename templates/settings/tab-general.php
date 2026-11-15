@@ -8,7 +8,7 @@
  */
 defined('ABSPATH') || exit;
 ?>
-<div class="deployguard-card">
+<div class="deployguard-card deployguard-card--half">
     <div class="deployguard-section">
         <p class="deployguard-option-section"><?php esc_html_e('General', 'deployguard'); ?></p>
         <p><?php esc_html_e('Site-wide DeployGuard settings.', 'deployguard'); ?></p>
@@ -18,17 +18,17 @@ defined('ABSPATH') || exit;
             <input type="hidden" name="action" value="deployguard_save_general" />
             <input type="hidden" name="tab" value="general" />
 
-            <table class="form-table" role="presentation">
-                <tr>
-                    <th scope="row" id="deployguard-domain-root-th"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></th>
-                    <td>
+            <div class="deployguard-option-rows">
+                <div class="deployguard-option-row">
+                    <p class="deployguard-option-section" id="deployguard-domain-root-th"><?php esc_html_e('Domain Root Override', 'deployguard'); ?></p>
+                    <div class="deployguard-option-value">
                         <input type="text" name="deployguard_domain_root" aria-labelledby="deployguard-domain-root-th" class="regular-text" value="<?php echo esc_attr($domain_root_override); ?>" placeholder="<?php echo esc_attr($domain_root_display); ?>" />
                         <p class="description">
                             <?php esc_html_e('Auto-generated export filenames include a short label derived from your site\'s domain (e.g. "dg-example-full-backup-....dg.zip"). Leave blank to auto-detect it from your site URL (shown greyed out above when blank) — type a value here only to override it.', 'deployguard'); ?>
                         </p>
-                    </td>
-                </tr>
-            </table>
+                    </div>
+                </div>
+            </div>
 
             <?php submit_button(__('Save General Settings', 'deployguard')); ?>
         </form>

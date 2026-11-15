@@ -30,6 +30,23 @@ defined('ABSPATH') || exit;
 final class PluginVersionResolver
 {
     /**
+     * Whether $url is a real WordPress.org plugin download
+     * (https://downloads.wordpress.org/…). A restore installs whatever URL a
+     * package's manifest lists under plugins_from_repo, and the manifest can
+     * be edited, so anything else is refused rather than installed as a
+     * plugin "from WordPress.org" (audit H1). Mirrored in the standalone
+     * installer as Db::isWordPressOrgDownload() — keep both in sync.
+     */
+    public static function isWordPressOrgDownloadUrl(string $url): bool
+    {
+        $parts = wp_parse_url($url);
+        return is_array($parts)
+            && strtolower((string) ($parts['scheme'] ?? '')) === 'https'
+            && strtolower((string) ($parts['host'] ?? '')) === 'downloads.wordpress.org'
+            && !isset($parts['user']) && !isset($parts['pass']) && !isset($parts['port']);
+    }
+
+    /**
      * Trimmed plugins_api() 'fields' argument — every field this resolver
      * actually needs (versions, version, download_link, all present by
      * default) plus the definitely-unneeded ones turned off to keep the API

@@ -115,7 +115,7 @@ class PluginQuarantine
             return null;
         }
 
-        self::renamePhpFiles($dest, $type, '.php', '.php.suspected');
+        self::renameRunnableFiles($dest, $type, true);
 
         $entry = [
             'id'              => $id,
@@ -156,13 +156,13 @@ class PluginQuarantine
             return false;
         }
 
-        self::renamePhpFiles($entry['quarantine_path'], $entry['type'], '.php.suspected', '.php');
+        self::renameRunnableFiles($entry['quarantine_path'], $entry['type'], false);
 
         if (!Fs::move($entry['quarantine_path'], $dest)) {
             // Best-effort: put the .suspected renaming back so the item is at
             // least left in a consistent (still-quarantined) state rather
             // than half-restored.
-            self::renamePhpFiles($entry['quarantine_path'], $entry['type'], '.php', '.php.suspected');
+            self::renameRunnableFiles($entry['quarantine_path'], $entry['type'], true);
             $error = sprintf(
                 'Could not move it back to %s. This usually means a permissions/ownership mismatch between the quarantine directory and your plugins folder.',
                 WP_PLUGIN_DIR
@@ -198,19 +198,64 @@ class PluginQuarantine
         return true;
     }
 
+    /** Appended to every file quarantine neutralises. */
+    private const SUSPECT_SUFFIX = '.suspected';
+
     /**
-     * Renames every file ending in $from to end in $to instead — either the
-     * single quarantined file itself (type 'file'), or every matching file
-     * within the quarantined directory (type 'directory'). Never descends
-     * into a symlink (same principle as Fs::delete()'s own recursive path —
-     * see this project's documented symlink-safety incident): a symlink
-     * encountered here is skipped entirely, not renamed or followed.
+     * Extensions a web server may run as PHP. Malware often uses the less
+     * obvious ones, so quarantine neutralises all of them, not just .php
+     * (audit L2).
      */
-    private static function renamePhpFiles(string $path, string $type, string $from, string $to): void
+    private const EXECUTABLE_EXTENSIONS = ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phps', 'phar'];
+
+    /**
+     * Files that change how PHP runs in their folder: .htaccess can map any
+     * extension to PHP, .user.ini can auto-load a file into every request.
+     */
+    private const CONFIG_FILES = ['.htaccess', '.user.ini'];
+
+    /** Whether quarantine must neutralise a file with this name. */
+    private static function isRunnable(string $name): bool
     {
+        $lower = strtolower($name);
+        if (in_array($lower, self::CONFIG_FILES, true)) {
+            return true;
+        }
+        $ext = pathinfo($lower, PATHINFO_EXTENSION);
+        return $ext !== '' && in_array($ext, self::EXECUTABLE_EXTENSIONS, true);
+    }
+
+    /**
+     * $neutralise = true: appends SUSPECT_SUFFIX to every runnable file
+     * (isRunnable()). false: strips it again, but only from files whose
+     * original name was runnable — which also restores items quarantined
+     * before more extensions were covered (x.php.suspected).
+     *
+     * Applies to the single quarantined file itself (type 'file'), or every
+     * matching file within the quarantined directory (type 'directory').
+     * Never descends into a symlink (same principle as Fs::delete()'s own
+     * recursive path — see this project's documented symlink-safety
+     * incident): a symlink encountered here is skipped entirely.
+     */
+    private static function renameRunnableFiles(string $path, string $type, bool $neutralise): void
+    {
+        $apply = static function (string $file) use ($neutralise): void {
+            $name = basename($file);
+            if ($neutralise) {
+                if (self::isRunnable($name)) {
+                    Fs::move($file, $file . self::SUSPECT_SUFFIX);
+                }
+                return;
+            }
+            $len = strlen(self::SUSPECT_SUFFIX);
+            if (strlen($name) > $len && substr($name, -$len) === self::SUSPECT_SUFFIX && self::isRunnable(substr($name, 0, -$len))) {
+                Fs::move($file, substr($file, 0, -$len));
+            }
+        };
+
         if ($type === 'file') {
-            if (is_file($path) && !is_link($path) && substr($path, -strlen($from)) === $from) {
-                Fs::move($path, substr($path, 0, -strlen($from)) . $to);
+            if (is_file($path) && !is_link($path)) {
+                $apply($path);
             }
             return;
         }
@@ -219,18 +264,19 @@ class PluginQuarantine
             return;
         }
 
+        $files = [];
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::CHILD_FIRST
         );
         foreach ($iterator as $item) {
-            if ($item->isLink()) {
-                continue;
+            if (!$item->isLink() && $item->isFile()) {
+                $files[] = $item->getPathname();
             }
-            $itemPath = $item->getPathname();
-            if ($item->isFile() && substr($itemPath, -strlen($from)) === $from) {
-                Fs::move($itemPath, substr($itemPath, 0, -strlen($from)) . $to);
-            }
+        }
+        // Renamed after the walk, so renaming never disturbs the iterator.
+        foreach ($files as $file) {
+            $apply($file);
         }
     }
 }

@@ -4,6 +4,8 @@ namespace DeployGuard\Notifications;
 
 defined('ABSPATH') || exit;
 
+use DeployGuard\AutoBackup\AutoBackupHooks;
+
 /**
  * Emails the site admin (or a configured address) a summary whenever WordPress
  * finishes updating a plugin, theme, or core — whether triggered manually from
@@ -178,13 +180,18 @@ class UpdateNotificationHooks
      * "runs after the backup logic" — this never modifies $return, so the
      * actual order doesn't affect correctness either way.
      *
+     * The type comes from AutoBackupHooks::classify(), not $hook_extra['type']:
+     * every manual update ("Update now", bulk, update-core.php) sends only
+     * 'plugin'/'theme' with no type, so reading the key directly left the old
+     * version out of the email for all of them (audit P4-L1).
+     *
      * @param mixed $return
      * @param array $hook_extra
      * @return mixed $return, unchanged — this only observes.
      */
     public function capturePreInstallVersion($return, array $hook_extra)
     {
-        $type = $hook_extra['type'] ?? '';
+        $type = AutoBackupHooks::classify($hook_extra)['type'];
 
         if ($type === 'plugin') {
             $file = $hook_extra['plugin'] ?? '';
@@ -210,7 +217,9 @@ class UpdateNotificationHooks
      * Snapshots the pre-update core version. Core has no per-item
      * upgrader_pre_install (Core_Upgrader bypasses install_package — see
      * AutoBackupHooks::maybeBackupCore()'s docblock), so this mirrors that
-     * class's choice of upgrader_pre_download instead.
+     * class's choice of upgrader_pre_download instead. Core_Upgrader sends no
+     * hook_extra at all, so — like maybeBackupCore() — the core update is
+     * recognised by the upgrader object (audit P4-L1).
      *
      * @param mixed  $reply
      * @param string $package
@@ -220,8 +229,10 @@ class UpdateNotificationHooks
      */
     public function capturePreDownloadCoreVersion($reply, $package, $upgrader, array $hook_extra)
     {
-        if (($hook_extra['type'] ?? '') === 'core' && $this->old_core_version === null) {
-            $this->old_core_version = get_bloginfo('version');
+        $is_core = (class_exists('\Core_Upgrader', false) && $upgrader instanceof \Core_Upgrader)
+            || ($hook_extra['type'] ?? '') === 'core';
+        if ($is_core && $this->old_core_version === null) {
+            $this->old_core_version = (string) get_bloginfo('version');
         }
         return $reply;
     }
@@ -393,10 +404,33 @@ class UpdateNotificationHooks
 
     private function coreLine(): string
     {
-        $new = get_bloginfo('version');
+        $new = $this->installedCoreVersion();
         $old = $this->old_core_version ?? '';
         // translators: %s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
         return trim(sprintf(__('WordPress Core %s', 'deployguard'), $this->versionSuffix($old, $new)));
+    }
+
+    /**
+     * The WordPress version now on disk. update_core() never updates the
+     * global $wp_version, so get_bloginfo('version') still returns the OLD
+     * version for the rest of the request that ran the update — the email
+     * said "(now <old version>)". Reads version.php the way Core_Upgrader
+     * itself does; falls back to get_bloginfo() if it can't.
+     */
+    private function installedCoreVersion(): string
+    {
+        $file = defined('WPINC') ? ABSPATH . WPINC . '/version.php' : '';
+        if ($file !== '' && is_readable($file)) {
+            if (function_exists('opcache_invalidate')) {
+                @opcache_invalidate($file, true); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- may be restricted by opcache.restrict_api; a stale read only falls back to the old text.
+            }
+            $wp_version = '';
+            require $file; // sets $wp_version locally
+            if (is_string($wp_version) && $wp_version !== '') {
+                return $wp_version;
+            }
+        }
+        return (string) get_bloginfo('version');
     }
 
     /**

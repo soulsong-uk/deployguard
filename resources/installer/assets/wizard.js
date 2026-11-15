@@ -1,8 +1,11 @@
 (function () {
 'use strict';
 
-// INSTALLER_SECRET is a global defined by an inline <script> in Wizard.php,
-// loaded just before this file.
+// INSTALLER_SECRET and INSTALLER_NEEDS_DB_PASSWORD are globals defined by an
+// inline <script> in Wizard.php, loaded just before this file. In
+// database-password mode the secret is empty and every request carries the
+// password typed into step 0 instead (State::verifyAccess()).
+var sitePassword = '';
 var token       = '';
 var zipPath     = '';
 var destUrl     = '';
@@ -204,7 +207,11 @@ var sqlTicker   = makeTicker('spin-sql', 'stall-sql');
 function ajax(action, data, onOk, onErr) {
     var fd = new FormData();
     fd.append('installer_action', action);
-    fd.append('secret', INSTALLER_SECRET);
+    if (INSTALLER_NEEDS_DB_PASSWORD) {
+        fd.append('site_db_password', sitePassword);
+    } else {
+        fd.append('secret', INSTALLER_SECRET);
+    }
     if (token) { fd.append('token', token); }
     for (var k in data) {
         if (Object.prototype.hasOwnProperty.call(data, k)) { fd.append(k, data[k]); }
@@ -219,7 +226,12 @@ function ajax(action, data, onOk, onErr) {
 }
 
 // ── Step 1: scan ─────────────────────────────────────────────────────────────
+// Runs straight away, or after step 0's password is accepted in
+// database-password mode. onGateFail lets step 0 show a wrong password and
+// let the person try again rather than dead-ending on step 1.
+function runScan(onGateFail) {
 ajax('scan', {}, function (d) {
+    showStep(1);
     document.getElementById('s1-loading').style.display = 'none';
     document.getElementById('s1-content').style.display = '';
     destUrl = d.dest_url;
@@ -272,9 +284,29 @@ ajax('scan', {}, function (d) {
         });
     }
 }, function (msg) {
+    if (onGateFail) { onGateFail(msg); return; }
     document.getElementById('s1-loading').style.display = 'none';
     showErr(msg, 's1-err');
 });
+}
+
+if (INSTALLER_NEEDS_DB_PASSWORD) {
+    document.getElementById('db-gate-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var btn = document.getElementById('btn-db-gate');
+        var err = document.getElementById('db-gate-err');
+        sitePassword = document.getElementById('db-gate-password').value;
+        err.style.display = 'none';
+        btn.disabled = true;
+        runScan(function (msg) {
+            btn.disabled = false;
+            err.querySelector('p').textContent = msg;
+            err.style.display = '';
+        });
+    });
+} else {
+    runScan(null);
+}
 
 document.getElementById('btn-preflight').addEventListener('click', function () {
     var self = this; self.disabled = true;
@@ -376,8 +408,21 @@ document.getElementById('btn-begin').addEventListener('click', function () {
 });
 
 // ── Completion (shared by both the files-only and full-backup flows) ─────────
-function showComplete(adminUrlBase, nginxConfig, message) {
-    document.getElementById('step5-message').textContent = message;
+function showComplete(adminUrlBase, nginxConfig, message, warnings) {
+    // Rows/files the restore couldn't put back (State::problemWarnings()) —
+    // shown instead of a plain "success" (audit P2-M1).
+    warnings = warnings || [];
+    var list = document.getElementById('step5-warnings-list');
+    list.textContent = '';
+    warnings.forEach(function (w) {
+        var li = document.createElement('li');
+        li.textContent = w;
+        list.appendChild(li);
+    });
+    document.getElementById('step5-warnings').style.display = warnings.length ? '' : 'none';
+    document.getElementById('step5-message').textContent = warnings.length
+        ? 'The restore finished, but some items could not be restored — see below.'
+        : message;
     var adminBase = (adminUrlBase || destUrl).replace(/\/$/, '');
     document.getElementById('link-admin').href = adminBase + '/wp-admin/';
     if (nginxConfig) {
@@ -399,7 +444,7 @@ function pollFiles() {
             filesTicker.stop();
             if (Object.prototype.hasOwnProperty.call(BACKUP_MODE_LABELS, currentMode)) {
                 // Files-only package — no SQL phase at all, go straight to completion.
-                showComplete(destUrl, '', 'Files restored successfully into your existing WordPress installation.');
+                showComplete(destUrl, '', 'Files restored successfully into your existing WordPress installation.', d.warnings);
             } else {
                 // Normalize SQL progress from 66–100 → 0–100
                 document.getElementById('prog-sql').value = 0;
@@ -424,7 +469,7 @@ function pollSql() {
         logTick('log-sql', d.message, d.kind);
         if (d.done) {
             sqlTicker.stop();
-            showComplete(d.site_url, d.nginx_config, 'Your site has been restored successfully.');
+            showComplete(d.site_url, d.nginx_config, 'Your site has been restored successfully.', d.warnings);
         } else {
             setTimeout(pollSql, 400);
         }

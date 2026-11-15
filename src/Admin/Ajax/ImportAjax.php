@@ -9,6 +9,8 @@ use DeployGuard\Import\ImportJob;
 use DeployGuard\Import\ImportManager;
 use DeployGuard\Import\ImportState;
 use DeployGuard\Import\PackageReader;
+use DeployGuard\Import\SettingsRiskScanner;
+use DeployGuard\Licensing\Tier;
 
 /**
  * AJAX surface for the Import Wizard and the accept/rollback lifecycle:
@@ -80,6 +82,10 @@ class ImportAjax
             $upload = wp_handle_upload($file, [
                 'test_form' => false,
                 'mimes'     => ['zip' => 'application/zip'],
+                // A random part in the stored name, like every package
+                // DeployGuard writes (ExportManager::unguessableSuffix()):
+                // the imports folder is protected only by .htaccess (audit H3).
+                'unique_filename_callback' => [self::class, 'unguessableUploadName'],
             ]);
         } finally {
             remove_filter('upload_dir', [$this, 'redirectToImportsDir']);
@@ -94,6 +100,29 @@ class ImportAjax
             'package_name' => basename($upload['file']),
             'package_size' => filesize($upload['file']),
         ]);
+    }
+
+    /**
+     * wp_handle_upload()'s unique_filename_callback: keeps the uploaded name
+     * readable but adds 16 random hex characters before the extension
+     * (".dg.zip", ".deployguard.zip" or ".zip"), which also makes the name
+     * unique. Public for the same reason as redirectToImportsDir() below.
+     */
+    public static function unguessableUploadName($dir, $name, $ext): string
+    {
+        $name = (string) $name;
+        $len  = 0;
+        foreach (['.dg.zip', '.deployguard.zip', '.zip'] as $known) {
+            if (strlen($name) > strlen($known) && substr(strtolower($name), -strlen($known)) === $known) {
+                $len = strlen($known);
+                break;
+            }
+        }
+        // ajax_upload() has already refused anything not ending in .zip, so
+        // $len is set; keep the name's own spelling of the extension.
+        $base = $len ? substr($name, 0, -$len) : $name;
+        $tail = $len ? substr($name, -$len) : '';
+        return ($base !== '' ? $base : 'package') . '-' . bin2hex(random_bytes(8)) . $tail;
     }
 
     /**
@@ -144,6 +173,10 @@ class ImportAjax
 
         $result['compatibility'] = CompatibilityChecker::check($result['manifest'] ?? []);
         $result['current_versions'] = $this->currentVersions($result['manifest'] ?? []);
+        // Settings that carry credentials or flip per-site switches (audit
+        // P2-H1/H2) — the wizard warns, and asks for confirmation on
+        // credentials, before anything is written.
+        $result['settings_risks'] = SettingsRiskScanner::scan($package_path);
 
         wp_send_json_success($result);
     }
@@ -187,6 +220,37 @@ class ImportAjax
                     $current[$slug] = $installed[$slug]->get('Version');
                 }
             }
+        } elseif ($mode === 'selective') {
+            // Plugin/theme files a Selective Deploy carries (2026-11-15): the
+            // installed version of each, keyed by the slug as the manifest has
+            // it, for the Import Wizard's "installed -> package" display.
+            // Matched case-insensitively (a theme folder can be "Divi").
+            $content = (array) ($manifest['content'] ?? []);
+            $themes  = [];
+            foreach (wp_get_themes() as $real => $theme) {
+                $themes[strtolower((string) $real)] = (string) $theme->get('Version');
+            }
+            foreach ((array) ($content['theme_slugs'] ?? []) as $slug) {
+                $v = $themes[strtolower((string) $slug)] ?? null;
+                if ($v !== null) {
+                    $current['theme:' . $slug] = $v;
+                }
+            }
+            if (!function_exists('get_plugins')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
+            $plugins = [];
+            foreach (get_plugins() as $file => $data) {
+                $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
+                $plugins[strtolower($real_dir)] = (string) ($data['Version'] ?? '');
+            }
+            $plugin_slugs = array_merge((array) ($content['plugin_slugs'] ?? []), array_keys((array) ($content['plugins_from_repo'] ?? [])));
+            foreach ($plugin_slugs as $slug) {
+                $v = $plugins[strtolower((string) $slug)] ?? null;
+                if ($v !== null) {
+                    $current['plugin:' . $slug] = $v;
+                }
+            }
         }
 
         return $current;
@@ -202,6 +266,32 @@ class ImportAjax
 
         if (!$manifest) {
             wp_send_json_error(['message' => 'Invalid manifest data.']);
+        }
+
+        // Writing plugin/theme/core/media files is installing code, so it
+        // needs the same capability WordPress requires to install a plugin
+        // (audit H1). WordPress removes install_plugins when DISALLOW_FILE_MODS
+        // is set, so a locked-down site's admins can still deploy content but
+        // can't use an import to put code on the server. Decided from the
+        // package's real ZIP (server-side path), never from the manifest the
+        // browser sends back. Plugins listed under any plugins_from_repo are
+        // downloaded and installed too, and that list is read from the very
+        // manifest this import will run on, so it's checked here as well.
+        $installs_code = self::manifestDownloadsPlugins($manifest)
+            || ($job->package_path !== '' && self::packageWritesFiles($job->package_path));
+        // Settings holding passwords/API keys replace this site's own the
+        // moment the import starts (no preview), so the wizard's explicit
+        // confirmation is required — checked here against the real package,
+        // not just in the browser (audit P2-H1).
+        if (!$job->full_restore && $job->package_path !== '' && empty($_POST['settings_risk_ack'])) {
+            $risks = SettingsRiskScanner::scan($job->package_path);
+            if (!empty($risks['credentials'])) {
+                wp_send_json_error(['message' => 'This package includes settings that contain passwords or API keys (' . implode(', ', array_keys($risks['credentials'])) . '). Tick the confirmation in the Import Wizard to import them.'], 409);
+            }
+        }
+
+        if ($installs_code && !current_user_can('install_plugins')) {
+            wp_send_json_error(['message' => 'This package contains files (plugins, themes, WordPress core or media), and restoring files counts as installing code. Your account isn\'t allowed to install plugins on this site — for example because DISALLOW_FILE_MODS is set in wp-config.php — so it can\'t be imported here. A package with only content (pages, posts, menus, settings) can still be imported.'], 403);
         }
 
         $manager = new ImportManager();
@@ -380,9 +470,7 @@ class ImportAjax
             wp_send_json_error(['message' => 'Invalid job_id']);
         }
 
-        (new ImportManager())->cancel($job_id);
-
-        wp_send_json_success();
+        wp_send_json_success((new ImportManager())->cancel($job_id));
     }
 
     public function ajax_rollback(): void
@@ -417,6 +505,56 @@ class ImportAjax
         wp_send_json_success($result);
     }
 
+    /**
+     * Whether importing this package writes any files: true if its ZIP holds
+     * anything besides the database dump (sql/), manifest.json and the bundled
+     * standalone installer (dg-installer/, never extracted by an import).
+     * Reads entry names only, never decompresses. When the ZIP can't be
+     * inspected it answers true, so the stricter check applies.
+     */
+    /**
+     * Whether the manifest an import will run on lists any plugin to download
+     * from WordPress.org (content/plugin_backup/full_backup . plugins_from_repo,
+     * read by ImportManager::tickRestorePluginRepoDownload()).
+     */
+    public static function manifestDownloadsPlugins(array $manifest): bool
+    {
+        foreach ($manifest as $section) {
+            if (is_array($section) && !empty($section['plugins_from_repo'])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function packageWritesFiles(string $zip_path): bool
+    {
+        if (!class_exists('ZipArchive')) {
+            return true;
+        }
+        $zip = new \ZipArchive();
+        if ($zip->open($zip_path) !== true) {
+            return true;
+        }
+        $writes = false;
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = $zip->getNameIndex($i);
+            if ($name === false) {
+                $writes = true;
+                break;
+            }
+            $name = ltrim(str_replace('\\', '/', $name), '/');
+            if ($name === 'manifest.json' || substr($name, -1) === '/'
+                || strncmp($name, 'sql/', 4) === 0 || strncmp($name, 'dg-installer/', 13) === 0) {
+                continue;
+            }
+            $writes = true;
+            break;
+        }
+        $zip->close();
+        return $writes;
+    }
+
     private function jobFromPost(): ImportJob
     {
         $raw = [];
@@ -432,6 +570,9 @@ class ImportAjax
         $raw['full_restore']      = !empty($_POST['full_restore']);
         $raw['conflict_strategy'] = sanitize_key($_POST['conflict_strategy'] ?? 'overwrite_by_slug');
         $raw['author_strategy']   = sanitize_key($_POST['author_strategy'] ?? 'map_to_admin');
+        // Pro only (both ignored on free/wporg, whatever is posted).
+        $raw['backup_replaced_files']      = Tier::isPro() && !empty($_POST['backup_replaced_files']);
+        $raw['backup_bundle_plugin_files'] = Tier::isPro() && !empty($_POST['backup_bundle_plugin_files']);
 
         return ImportJob::fromArray($raw);
     }

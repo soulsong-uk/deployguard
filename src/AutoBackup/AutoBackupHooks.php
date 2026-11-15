@@ -17,7 +17,10 @@ use DeployGuard\Export\ExportManager;
  * Core backups fire on upgrader_pre_download instead: Core_Upgrader::upgrade()
  * calls update_core() directly and bypasses install_package(), so
  * upgrader_pre_install never fires for core. upgrader_pre_download fires inside
- * WP_Upgrader::download_package() which Core_Upgrader does call.
+ * WP_Upgrader::download_package() which Core_Upgrader does call — with no
+ * hook_extra, so the core update is recognised by the upgrader object.
+ *
+ * WordPress's hook_extra shape differs by update path — see classify().
  *
  * Dedup: if the Safe Update button already kicked off a manual backup for this
  * exact item, a transient keyed by slug is set and this hook skips to avoid a
@@ -25,7 +28,11 @@ use DeployGuard\Export\ExportManager;
  * suppress a subsequent unrelated auto-update for the same slug.
  *
  * Default settings (mirrors the UI defaults in templates/settings/index.php):
- *   plugins=true, themes=true, core=false, block_on_failure=false
+ *   plugins=true, themes=true, core=false, block_on_failure=true,
+ *   bundle_plugin_files=true
+ * (block_on_failure defaults ON since 2026-11-15: with automatic backups on,
+ * Safe Update is hidden for that type, and a failed backup should still stop
+ * the update. A value saved before then is kept.)
  *
  * The one error_log() call (hook_extra missing expected type/action keys) is
  * genuine forward-compatibility-break logging — see this project's own
@@ -57,13 +64,14 @@ class AutoBackupHooks
 
         $this->logIfShapeDrifted($hook_extra);
 
-        // Only act on updates, not fresh installs
-        if (($hook_extra['action'] ?? '') !== 'update') {
+        // Only act on updates, not fresh installs. See classify() for why
+        // type/action can't simply be read from $hook_extra.
+        ['type' => $type, 'action' => $action] = self::classify($hook_extra);
+        if ($action !== 'update') {
             return $return;
         }
 
         $settings = (array) get_option('deployguard_auto_backup', []);
-        $type     = $hook_extra['type'] ?? '';
 
         // Explicitly ignore core here — it is handled by maybeBackupCore via
         // upgrader_pre_download. (Core_Upgrader bypasses install_package, so this
@@ -81,6 +89,16 @@ class AutoBackupHooks
             if (!$plugin_file) {
                 return $return;
             }
+            // A single-file plugin (wp-content/plugins/hello.php, no folder of
+            // its own) can't be backed up: plugin backups and both restore
+            // paths work on a plugin FOLDER. Attempting it always "failed",
+            // and with "Block update if backup fails" on that made such a
+            // plugin impossible to update at all (audit P4-L3). Skipped, not
+            // failed — the update goes ahead without a backup.
+            if (dirname($plugin_file) === '.') {
+                error_log('[DeployGuard] No automatic backup for ' . $plugin_file . ': single-file plugins (no folder of their own) are not backed up. The update was allowed to continue.');
+                return $return;
+            }
             $slug        = dirname($plugin_file) === '.' ? basename($plugin_file, '.php') : dirname($plugin_file);
             // Lowercase the key only: ExportAjax sets it via sanitize_key() (which
             // lowercases), while $slug here preserves the real dir case (e.g. eventON).
@@ -92,13 +110,17 @@ class AutoBackupHooks
             $job = new ExportJob();
             $job->plugin_backup       = true;
             $job->plugin_backup_slugs = [$slug];
-            // A same-request safety copy before WordPress overwrites this
-            // plugin's files must never depend on WordPress.org being
-            // reachable later during a restore — see ExportJob's own
-            // docblock. Explicit here since ExportJob's own default is
-            // false (the wizard's own opt-in shrink-the-package behavior),
-            // which is wrong for this automatic, safety-first flow.
-            $job->include_plugin_files = true;
+            // Settings > Auto-backup > "Bundle plugin files" (2026-11-15).
+            // On (the default, also when never saved): a same-request copy of
+            // the files that never depends on WordPress.org being reachable
+            // later during a restore. Off: a plugin still on WordPress.org at
+            // its installed version is recorded for a reinstall instead
+            // (smaller backups); any other plugin is still copied. ExportJob's
+            // own default is false, so this is always set explicitly.
+            $job->include_plugin_files = (bool) ($settings['bundle_plugin_files'] ?? true);
+            if (!$job->include_plugin_files) {
+                (new ExportManager())->recordPluginsForRepoReinstall($job);
+            }
 
         } elseif ($type === 'theme') {
             // Default: themes enabled
@@ -144,13 +166,20 @@ class AutoBackupHooks
             return $reply;
         }
 
-        $this->logIfShapeDrifted($hook_extra);
-
-        if (($hook_extra['type'] ?? '') !== 'core') {
+        // Core_Upgrader::upgrade() calls download_package() with NO hook_extra
+        // at all (confirmed in WP 7.1.4 core), so the core update is
+        // recognised by the upgrader object itself. hook_extra type 'core' is
+        // still accepted in case a future WordPress starts sending it.
+        $is_core = (class_exists('\Core_Upgrader', false) && $upgrader instanceof \Core_Upgrader)
+            || (($hook_extra['type'] ?? '') === 'core' && ($hook_extra['action'] ?? 'update') === 'update');
+        if (!$is_core) {
             return $reply;
         }
 
-        if (($hook_extra['action'] ?? '') !== 'update') {
+        // Core_Upgrader tries its packages in turn (partial, no-content,
+        // full), and this filter fires before each download attempt — back up
+        // once per request, not once per attempt.
+        if (self::$core_backed_up) {
             return $reply;
         }
 
@@ -160,6 +189,7 @@ class AutoBackupHooks
         if (!($settings['core'] ?? false)) {
             return $reply;
         }
+        self::$core_backed_up = true;
 
         $transient = 'deployguard_su_dedup_core';
         if (get_transient($transient)) {
@@ -172,7 +202,7 @@ class AutoBackupHooks
 
         $success = (new ExportManager())->createSyncBackup($job);
 
-        if (!$success && !empty($settings['block_on_failure'])) {
+        if (!$success && ($settings['block_on_failure'] ?? true)) {
             return new \WP_Error(
                 'deployguard_backup_failed',
                 __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Uncheck "Block update if backup fails" to allow updates without a backup.', 'deployguard')
@@ -200,9 +230,55 @@ class AutoBackupHooks
         if (!(defined('WP_DEBUG') && WP_DEBUG)) {
             return;
         }
-        if (!array_key_exists('type', $hook_extra) || !array_key_exists('action', $hook_extra)) {
-            error_log('[DeployGuard] upgrader hook_extra missing expected keys — payload shape may have changed: ' . wp_json_encode($hook_extra));
+        if (self::classify($hook_extra)['type'] === '' && !empty($hook_extra)) {
+            error_log('[DeployGuard] upgrader hook_extra in an unrecognised shape — payload may have changed: ' . wp_json_encode($hook_extra));
         }
+    }
+
+    /** Set once a core backup has run in this request (see maybeBackupCore()). */
+    private static bool $core_backed_up = false;
+
+    /**
+     * Works out what an upgrader_pre_install call is for: ['type' =>
+     * 'plugin'|'theme'|'', 'action' => 'update'|'install'|''].
+     *
+     * WordPress only sends type/action from Plugin_Upgrader/Theme_Upgrader::
+     * upgrade(), which background auto-updates use. bulk_upgrade() — used by
+     * every MANUAL update (the "Update now" links, bulk updates on the
+     * Plugins/Themes screens, update-core.php) — sends just 'plugin' or
+     * 'theme' (plus 'temp_backup' since WP 6.3). Reading only type/action
+     * meant no manual update was ever backed up (audit H2, confirmed against
+     * WP 7.1.4 core). Installs always send action 'install', so a missing
+     * action with a plugin/theme key means an update — but only counted as one
+     * when that plugin/theme really is installed already.
+     *
+     * @return array{type:string, action:string}
+     */
+    public static function classify(array $hook_extra): array
+    {
+        $type   = (string) ($hook_extra['type'] ?? '');
+        $action = (string) ($hook_extra['action'] ?? '');
+
+        if ($type === '') {
+            if (!empty($hook_extra['plugin'])) {
+                $type = 'plugin';
+            } elseif (!empty($hook_extra['theme'])) {
+                $type = 'theme';
+            }
+        }
+
+        if ($action === '' && $type !== '') {
+            if ($type === 'plugin' && !empty($hook_extra['plugin'])) {
+                $installed = file_exists(WP_PLUGIN_DIR . '/' . $hook_extra['plugin']);
+            } elseif ($type === 'theme' && !empty($hook_extra['theme'])) {
+                $installed = is_dir(get_theme_root((string) $hook_extra['theme']) . '/' . $hook_extra['theme']);
+            } else {
+                $installed = false;
+            }
+            $action = $installed ? 'update' : '';
+        }
+
+        return ['type' => $type, 'action' => $action];
     }
 
     /**
@@ -217,7 +293,7 @@ class AutoBackupHooks
     {
         $success = (new ExportManager())->createSyncBackup($job);
 
-        if (!$success && !empty($settings['block_on_failure'])) {
+        if (!$success && ($settings['block_on_failure'] ?? true)) {
             return new \WP_Error(
                 'deployguard_backup_failed',
                 __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Uncheck "Block update if backup fails" to allow updates without a backup.', 'deployguard')

@@ -39,6 +39,9 @@ class ManifestBuilder
             'source'         => [
                 'site_url'       => get_site_url(),
                 'home_url'       => get_home_url(),
+                // So an import onto a site that keeps uploads elsewhere can
+                // move content links to its folder (UrlReplacer::uploadsPair()).
+                'uploads_url'    => function_exists('wp_get_upload_dir') ? (string) (wp_get_upload_dir()['baseurl'] ?? '') : '',
                 'wp_version'     => get_bloginfo('version'),
                 'php_version'    => PHP_VERSION,
                 'db_prefix'      => $GLOBALS['wpdb']->prefix,
@@ -133,6 +136,12 @@ class ManifestBuilder
             $manifest['sql_dir']   = 'sql/tables/';
             $manifest['files_dir'] = 'files/';
         } else {
+            // Exported post IDs live in a newline-delimited file (see
+            // ExportManager::tickSqlPosts()'s own docblock), not in
+            // ExportState — an unbounded, ever-growing array there was
+            // exactly the problem that file replaced. Read only here, at
+            // the very end of the job, once every ID has been written.
+            $post_ids = $tmp_dir !== '' ? array_map('intval', (new FileList($tmp_dir . '/post_ids.txt'))->slice(0, PHP_INT_MAX)) : [];
             $manifest['content'] = [
                 'post_types'           => $job->post_types,
                 'include_menus'        => $job->include_menus,
@@ -146,12 +155,13 @@ class ManifestBuilder
                 // configured Selective Deploy job.
                 ...$this->pluginRepoManifestFields($job),
                 'include_themes'       => $job->include_themes,
-                // Exported post IDs live in a newline-delimited file (see
-                // ExportManager::tickSqlPosts()'s own docblock), not in
-                // ExportState — an unbounded, ever-growing array there was
-                // exactly the problem that file replaced. Read only here, at
-                // the very end of the job, once every ID has been written.
-                'post_ids'        => $tmp_dir !== '' ? array_map('intval', (new FileList($tmp_dir . '/post_ids.txt'))->slice(0, PHP_INT_MAX)) : [],
+                'post_ids'        => $post_ids,
+                // [post_type => [slug, ...]] for the exported posts of the selected
+                // types, so the Import Wizard's analyse step can say how many of
+                // them already exist on the destination (PackageReader::
+                // detectConflicts(), an indexed post_name lookup) without reading
+                // posts.sql. Packages made before 2026-11-15 have none: no message.
+                'post_slugs'      => $this->postSlugsByType($post_ids, (array) $job->post_types),
                 'term_ids'        => $data['term_ids_to_export'] ?? [],
                 'menu_locations'  => $data['menu_locations'] ?? [],
                 'menu_auto_add'   => $data['menu_auto_add']  ?? [],
@@ -167,6 +177,11 @@ class ManifestBuilder
                 // actually in the zip.
                 'plugin_slugs'    => $data['exported_plugin_slugs'] ?? [],
                 'theme_slugs'     => $data['exported_theme_slugs']  ?? [],
+                // Name + version of each bundled plugin/theme, so the Import Wizard
+                // can show "installed -> package" beside them (2026-11-15). Plugins
+                // fetched from WordPress.org carry their version in plugins_from_repo.
+                'plugins'         => !empty($data['exported_plugin_slugs']) ? ExportManager::pluginInfo($data['exported_plugin_slugs']) : [],
+                'themes'          => !empty($data['exported_theme_slugs']) ? ExportManager::themeInfo($data['exported_theme_slugs']) : [],
             ];
             $manifest['sql_files'] = [
                 'posts'               => 'sql/posts.sql',
@@ -192,13 +207,32 @@ class ManifestBuilder
         // get one; 'selective' packages are restored via the in-wp-admin Import
         // Wizard instead and have no standalone installer.
         if ($mode !== 'selective') {
-            $manifest['installer'] = [
-                'secret'     => bin2hex(random_bytes(24)),
-                'package_id' => bin2hex(random_bytes(16)),
-            ];
+            $manifest['installer'] = self::newInstallerIdentity();
         }
 
         return $manifest;
+    }
+
+    /**
+     * A fresh installer secret + package identity for one package. Shared with
+     * ExportManager::createSyncBackup(): automatic pre-update backups used to
+     * write their own manifest without this (and without dg-installer/), so
+     * the standalone installer refused them — the very backups meant for an
+     * update that breaks wp-admin (audit P4-H2).
+     *
+     * @return array{secret:string, package_id:string, require_db_password:bool}
+     */
+    public static function newInstallerIdentity(): array
+    {
+        $installer_security = (array) get_option('deployguard_installer_security', []);
+        return [
+            'secret'     => bin2hex(random_bytes(24)),
+            'package_id' => bin2hex(random_bytes(16)),
+            // Settings → Security → "Require the database password to run
+            // the installer", captured now: the installer runs where this
+            // site's settings can't be read (see State::verifyAccess()).
+            'require_db_password' => !empty($installer_security['require_db_password']),
+        ];
     }
 
     public function toJson(array $manifest): string
@@ -236,5 +270,39 @@ class ManifestBuilder
             'include_plugin_files' => $job->include_plugin_files,
             'plugins_from_repo'    => $job->plugins_from_repo,
         ];
+    }
+
+    /**
+     * Slugs of the exported posts of the selected post types, grouped by
+     * type — content.post_slugs (see build()). Looked up in batches of 500 IDs
+     * (bounded query size); posts with no slug (drafts never given one) can't
+     * match by slug and are left out.
+     *
+     * @param int[]    $post_ids
+     * @param string[] $post_types
+     * @return array<string, string[]>
+     */
+    private function postSlugsByType(array $post_ids, array $post_types): array
+    {
+        global $wpdb;
+        $post_types = array_values(array_filter(array_map('strval', $post_types)));
+        if (empty($post_ids) || empty($post_types)) {
+            return [];
+        }
+        $slugs = [];
+        foreach (array_chunk(array_map('intval', $post_ids), 500) as $batch) {
+            $id_marks   = implode(',', array_fill(0, count($batch), '%d'));
+            $type_marks = implode(',', array_fill(0, count($post_types), '%s'));
+            // Placeholder lists are built from array_fill(); every value goes through prepare().
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT post_type, post_name FROM %i WHERE ID IN ($id_marks) AND post_type IN ($type_marks) AND post_name <> ''",
+                array_merge([$wpdb->posts], $batch, $post_types)
+            ), ARRAY_A) ?: [];
+            foreach ($rows as $row) {
+                $slugs[(string) $row['post_type']][] = (string) $row['post_name'];
+            }
+        }
+        return $slugs;
     }
 }

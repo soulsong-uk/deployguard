@@ -10,37 +10,8 @@
  */
 defined('ABSPATH') || exit;
 ?>
-<div class="deployguard-card">
-<div class="deployguard-section">
-<p class="deployguard-option-section"><?php esc_html_e('Verbose Logging', 'deployguard'); ?></p>
-<p>
-    <?php esc_html_e('Controls how much detail appears in the progress log while an export or import/restore runs.', 'deployguard'); ?>
-</p>
-
-<form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
-    <?php wp_nonce_field('deployguard_export_settings_nonce'); ?>
-    <input type="hidden" name="action" value="deployguard_save_export_settings" />
-    <input type="hidden" name="tab" value="misc" />
-
-    <table class="form-table" role="presentation">
-        <tr>
-            <th scope="row"><?php esc_html_e('Verbose Logging', 'deployguard'); ?></th>
-            <td>
-                <label>
-                    <input type="checkbox" name="deployguard_export_verbose" value="1" <?php checked($export_verbose); ?> />
-                    <?php esc_html_e('Show every database table, file, and batch individually as it exports or imports', 'deployguard'); ?>
-                </label>
-                <p class="description">
-                    <?php esc_html_e('When unchecked (default), the progress log shows a single summary line per phase instead — e.g. "Exported 20 database tables" while exporting, or "Restored 342 files" / "All tables imported" while restoring — rather than one line per table, file, or batch. Applies to both exporting and importing/restoring packages.', 'deployguard'); ?>
-                </p>
-            </td>
-        </tr>
-    </table>
-
-    <?php submit_button(__('Save Logging Settings', 'deployguard')); ?>
-</form>
-</div>
-
+<div class="deployguard-card deployguard-card--columns">
+<div class="deployguard-section-group">
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('On Uninstall', 'deployguard'); ?></p>
 <p class="description">
@@ -52,10 +23,10 @@ defined('ABSPATH') || exit;
     <input type="hidden" name="action" value="deployguard_save_uninstall" />
     <input type="hidden" name="tab" value="misc" />
 
-    <table class="form-table" role="presentation">
-        <tr>
-            <th scope="row"><?php esc_html_e('Remove All Data', 'deployguard'); ?></th>
-            <td>
+    <div class="deployguard-option-rows">
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Remove All Data', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <label>
                     <input type="checkbox" name="deployguard_uninstall_remove_database_data" value="1" <?php checked($uninstall_remove_database_data); ?> />
                     <?php esc_html_e('Delete all DeployGuard settings and database data when the plugin is deleted', 'deployguard'); ?>
@@ -63,27 +34,27 @@ defined('ABSPATH') || exit;
                 <p class="description">
                     <?php esc_html_e('Checked (default), deleting DeployGuard also permanently removes every setting configured on this Settings screen (General, Auto-backup, Features, Export, Update Notifications, Automatic Updates, Daily Summary, this On Uninstall setting itself, etc.) along with any leftover internal staging tables — none of this is content, just configuration and bookkeeping. Uncheck this if you plan to reinstall later and want your settings to still be there. This does not affect your packages — see Remove Packages below for those.', 'deployguard'); ?>
                 </p>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row"><?php esc_html_e('Remove Packages', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Remove Packages', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <label>
                     <input type="checkbox" name="deployguard_uninstall_remove_packages" value="1" <?php checked($uninstall_remove_packages); ?> />
                     <?php esc_html_e('Delete all DeployGuard packages when the plugin is deleted', 'deployguard'); ?>
                 </label>
                 <p class="description">
-                    <?php esc_html_e('Unchecked (default), deleting DeployGuard leaves every package under wp-content/deployguard-packages, -imports, and -tmp in place — these are real backup ZIP files you may still want, so nothing here is deleted until you delete the files yourself. Check this only if you genuinely want those removed too.', 'deployguard'); ?>
+                    <?php esc_html_e('Unchecked (default), deleting DeployGuard leaves every package under wp-content/deployguard-packages, -imports, and -tmp in place — these are real backup ZIP files you may still want, so nothing here is deleted until you delete the files yourself. The same goes for wp-content/deployguard-quarantine, where quarantined plugins are kept. Check this only if you genuinely want all of those removed too.', 'deployguard'); ?>
                 </p>
-            </td>
-        </tr>
-    </table>
+            </div>
+        </div>
+    </div>
 
     <?php submit_button(__('Save Uninstall Settings', 'deployguard')); ?>
 </form>
 </div>
 
-<div class="deployguard-section">
+<div class="deployguard-section deployguard-section--last-in-one-column">
 <p class="deployguard-option-section"><?php esc_html_e('Reset Settings', 'deployguard'); ?></p>
 <p class="description">
     <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, Deploy Change Tracking preference, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, remembered export package names, or the change tracker\'s own recorded baseline — use "Reset Current Export Baseline" above for that.', 'deployguard'); ?>
@@ -92,6 +63,37 @@ defined('ABSPATH') || exit;
     <?php wp_nonce_field('deployguard_reset_settings_nonce'); ?>
     <input type="hidden" name="action" value="deployguard_reset_settings" />
     <?php submit_button(__('Reset All Settings', 'deployguard'), 'secondary', 'submit', false); ?>
+</form>
+</div>
+</div>
+
+<div class="deployguard-section">
+<p class="deployguard-option-section"><?php esc_html_e('Verbose Logging', 'deployguard'); ?></p>
+<p>
+    <?php esc_html_e('Controls how much detail appears in the progress log while an export or import/restore runs.', 'deployguard'); ?>
+</p>
+
+<form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+    <?php wp_nonce_field('deployguard_export_settings_nonce'); ?>
+    <input type="hidden" name="action" value="deployguard_save_export_settings" />
+    <input type="hidden" name="tab" value="misc" />
+
+    <div class="deployguard-option-rows">
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Verbose Logging', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
+                <label>
+                    <input type="checkbox" name="deployguard_export_verbose" value="1" <?php checked($export_verbose); ?> />
+                    <?php esc_html_e('Show every database table, file, and batch individually as it exports or imports', 'deployguard'); ?>
+                </label>
+                <p class="description">
+                    <?php esc_html_e('When unchecked (default), the progress log shows a single summary line per phase instead — e.g. "Exported 20 database tables" while exporting, or "Restored 342 files" / "All tables imported" while restoring — rather than one line per table, file, or batch. Applies to both exporting and importing/restoring packages.', 'deployguard'); ?>
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <?php submit_button(__('Save Logging Settings', 'deployguard')); ?>
 </form>
 </div>
 </div>

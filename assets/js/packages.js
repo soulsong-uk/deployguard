@@ -255,10 +255,6 @@
         return filename.replace(/\.(dg|deployguard)\.zip$/, '');
     }
 
-    function installerFilename(filename) {
-        return displayName(filename) + '-dg-installer.php';
-    }
-
     function appendPackageRow(tbody, pkg, index) {
         var row = document.createElement('div');
         row.className = 'deployguard-list-row' + (index % 2 === 1 ? ' deployguard-row-alt' : '');
@@ -266,12 +262,9 @@
         row.dataset.filename = pkg.filename;
 
         var installerBtn = '';
-        var copyBtn = '';
         if (pkg.mode && pkg.mode !== 'selective') {
             installerBtn = '<a href="' + escHtml(buildInstallerDownloadUrl(pkg.filename)) + '" class="button button-small" title="' + escHtml(S.installerLinkTitle) + '">'
                 + '<span class="dashicons dashicons-admin-generic"></span> ' + escHtml(S.installerLinkText) + '</a>';
-            copyBtn = '<button type="button" class="button button-small deployguard-copy-installer-name" data-installer-name="' + escHtml(installerFilename(pkg.filename)) + '" title="' + escHtml(S.copyInstallerTitle) + '">'
-                + '<span class="dashicons dashicons-clipboard"></span> ' + escHtml(S.copyButtonText) + '</button>';
         }
 
         var downloadsHtml = '<div class="deployguard-btn-col">'
@@ -283,7 +276,6 @@
         var actionsHtml = '<div class="deployguard-btn-col">'
             + '<button type="button" class="button button-small deployguard-restore-one" data-filename="' + escHtml(pkg.filename) + '">'
             + '<span class="dashicons dashicons-backup"></span> ' + escHtml(S.restoreButtonText) + '</button>'
-            + copyBtn
             + '</div>';
 
         row.innerHTML = '<div class="deployguard-col deployguard-col-cb" role="cell">'
@@ -334,39 +326,6 @@
         document.querySelectorAll('.deployguard-view-contents').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 viewPackageContents(this.dataset.filename);
-            });
-        });
-
-        document.querySelectorAll('.deployguard-copy-installer-name').forEach(function (btn) {
-            btn.addEventListener('click', function () {
-                var name = this.dataset.installerName;
-                var self = this;
-                var original = self.innerHTML;
-                var flash = function (text) {
-                    self.innerHTML = escHtml(text);
-                    setTimeout(function () { self.innerHTML = original; }, 1500);
-                };
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(name).then(function () {
-                        flash(S.copiedFlash);
-                    }, function () {
-                        flash(S.copyFailedFlash);
-                    });
-                } else {
-                    var ta = document.createElement('textarea');
-                    ta.value = name;
-                    ta.style.position = 'fixed';
-                    ta.style.opacity = '0';
-                    document.body.appendChild(ta);
-                    ta.select();
-                    try {
-                        document.execCommand('copy');
-                        flash(S.copiedFlash);
-                    } catch (e) {
-                        flash(S.copyFailedFlash);
-                    }
-                    document.body.removeChild(ta);
-                }
             });
         });
     }

@@ -45,21 +45,53 @@ class MaintenanceMode
     private const OPTION  = 'deployguard_restore_active_at';
     private const MAX_AGE = 600; // 10 minutes — matches wp_maintenance()'s own staleness window.
 
+    /**
+     * Written into every .maintenance file DeployGuard creates, so disable()
+     * only ever removes its own (audit L1): a .maintenance file without it
+     * belongs to someone else — usually WordPress itself mid-update — and is
+     * never overwritten or deleted.
+     */
+    public const MARKER = '/* DeployGuard restore */';
+
+    private static bool $shutdown_registered = false;
+
     private static function file(): string
     {
         return rtrim(ABSPATH, '/\\') . '/.maintenance';
     }
 
+    /** Whether the .maintenance file at $file was written by DeployGuard. */
+    public static function isOurs(string $file): bool
+    {
+        $head = @file_get_contents($file, false, null, 0, 256);
+        return is_string($head) && strpos($head, self::MARKER) !== false;
+    }
+
     public static function enable(): void
     {
         self::startRestore();
-        Fs::putContents(self::file(), "<?php\n\$upgrading = " . time() . ";\n");
+        $file = self::file();
+        if (file_exists($file) && !self::isOurs($file)) {
+            // Someone else's maintenance (e.g. a core update) — the site is
+            // already in maintenance; leave their file exactly as it is.
+            return;
+        }
+        Fs::putContents($file, "<?php " . self::MARKER . "\n\$upgrading = " . time() . ";\n");
+
+        // If PHP dies mid-request (fatal error, max_execution_time), the
+        // finally that normally calls disable() never runs and the site
+        // would stay down for up to 10 minutes. Shutdown functions still run
+        // after a fatal error, so the file goes straight away instead.
+        if (!self::$shutdown_registered) {
+            self::$shutdown_registered = true;
+            register_shutdown_function([self::class, 'disable']);
+        }
     }
 
     public static function disable(): void
     {
         $file = self::file();
-        if (file_exists($file)) {
+        if (file_exists($file) && self::isOurs($file)) {
             Fs::delete($file);
         }
 

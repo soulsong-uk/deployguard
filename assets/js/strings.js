@@ -47,10 +47,8 @@ window.DeployGuardStrings = {
         },
         autoBadgeTitle: 'Created automatically before an update',
         autoBadgeText: 'Auto',
-        installerLinkTitle: 'Standalone installer for restoring this package on a new server',
+        installerLinkTitle: 'Download the standalone installer for this package. Upload it next to the package without renaming it — its name contains a random code that keeps it hidden.',
         installerLinkText: 'Installer',
-        copyInstallerTitle: 'Copy installer filename to clipboard',
-        copyButtonText: 'Copy',
         exportButtonText: 'Export',
         restoreButtonText: 'Restore',
         columnType: 'Type',
@@ -63,8 +61,6 @@ window.DeployGuardStrings = {
         autoRetentionNote: function (days) {
             return 'Deleted automatically after ' + days + ' day' + (days === 1 ? '' : 's') + ' (the most recent for each item is always kept)';
         },
-        copiedFlash: 'Copied!',
-        copyFailedFlash: 'Failed',
         confirmDelete: function (label) {
             return 'Delete ' + label + '? This cannot be undone.';
         },
@@ -271,6 +267,7 @@ window.DeployGuardStrings = {
         },
         importFileLabel: 'Import file:',
         pleaseSelectFile: 'Please select a file.',
+        selectedFileLabel: function (name) { return 'Selected: ' + name; },
 
         labelSourceSite: 'Source Site',
         labelWpVersion: 'WP Version',
@@ -359,7 +356,9 @@ window.DeployGuardStrings = {
         completeLabel: 'Complete',
 
         navMenusLabel: 'Navigation Menus',
-        ambiguousIntro: '<strong>Some imported pages share an ID with different existing pages</strong> — this usually means a page was copied and reworked into new content. Choose how to handle each one:',
+        ambiguousIntro: '<strong>Some imported pages have the same ID as a page here but a different web address (slug).</strong> Usually either the page was renamed on the source (same creation date: update it in place), or each site made its own new page and they happen to share an ID (different creation date: add it as a new page so the page already here is kept). The likely choice is pre-selected for each one:',
+        ambiguousLooksRenamed: 'Same creation date: looks like the same page, renamed.',
+        ambiguousLooksDifferent: 'Different creation date: looks like a different page.',
         columnIncoming: 'Incoming',
         columnCurrentlyOnSite: 'Currently on this site',
         columnChoice: 'Choice',
@@ -397,6 +396,7 @@ window.DeployGuardStrings = {
         deployedLabel: 'Deployed!',
         confirmFullRestore: 'Are you absolutely sure? This will replace ALL database tables and files on the live site.',
         restoreCompleteLabel: 'Restore complete!',
+        fullRestoreDoneText: 'The backup has been restored. To keep it, or to roll the database back to how it was, go to the Imports page (you may need to log in again first, since the restore replaced this site\'s user accounts). Rollback undoes database changes only; restored files stay.',
         restoringInProgress: 'Applying the full restore… this can take a while on a large database. Please don\'t close this page.',
         // Appended to restoringInProgress once a second while the swap
         // request is in flight — mirrors exportWizard's scanningElapsedSuffix
@@ -414,7 +414,18 @@ window.DeployGuardStrings = {
         acceptedAlert: 'Import accepted. The rollback backup has been removed.',
         confirmRollback: 'Are you sure you want to rollback? This reverts the database changes from this import. Files already written to disk (media, plugin, or theme files, if any) are not affected and will remain as imported.',
         rollbackCompleteAlert: 'Rollback complete. The database changes from this import have been reverted. Files already written to disk, if any, are not affected.',
-        confirmCancelImport: 'Cancel this import? Nothing on the live site will be changed — all staged data will be discarded.',
+        // Settings and files are written while the import runs, before the
+        // preview — so what Cancel can promise depends on what the package held.
+        confirmCancelImport: function (hasSettings, hasFiles) {
+            var msg = 'Cancel this import? Staged content will be discarded.';
+            if (hasSettings) { msg += ' Settings this import already wrote will be put back.'; }
+            if (hasFiles) { msg += ' Files it already copied to this site stay in place.'; }
+            if (!hasSettings && !hasFiles) { msg += ' Nothing on the live site has been changed.'; }
+            return msg;
+        },
+        settingsAlreadyAppliedNote: function (n) {
+            return '<strong>Already applied this import:</strong> ' + n + ' setting(s) — Cancel puts them back; Confirm &amp; Apply keeps them.';
+        },
         cancelImportFailedError: function (err) {
             return 'Could not cancel this import: ' + err;
         },
@@ -471,6 +482,12 @@ window.DeployGuardStrings = {
         noThemeTickedForBackup: 'No themes are ticked for Safe Backup, so nothing was updated. Tick Safe Backup for at least one selected theme, or use Update Themes to update without a backup.',
         backingUpTheme: function (slug) { return 'Backing up theme ' + slug + '…'; },
         backingUpThemesCount: function (n) { return 'Backing up ' + n + ' themes…'; },
+        autoBackupOnNote: 'DeployGuard – Automatic backups are on: each update is backed up before the update runs.',
+        autoBackupBundledStatus: 'Bundle plugin files is ON.',
+        autoBackupRepoStatus: 'Bundle plugin files is OFF.',
+        autoBackupChangeLink: 'Change backup settings',
+        oneThemeAtATime: 'Safe Update backs up one theme at a time. Tick Safe Backup for just one of the selected themes.',
+        severalThemesIsPro: 'DeployGuard Pro backs up several themes in one go. See DeployGuard → Settings → Upgrade.',
 
         safeUpdateWordPressButton: 'Safe Update WordPress',
         backingUpCore: 'Backing up WordPress core…',

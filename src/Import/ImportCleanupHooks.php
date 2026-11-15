@@ -69,10 +69,24 @@ class ImportCleanupHooks
      * less: it's the only thing standing between a normal, healthy pending
      * rollback and this method deleting the very data it needs.
      */
-    public function sweepIfNoPendingRollback(): void
+    public function sweepIfNoPendingRollback(string $releasing_job_id = ''): void
     {
         if (get_option('deployguard_last_backup_timestamp', '')) {
             return;
+        }
+
+        // An import that has staged its data but not been applied yet (it is
+        // ticking, or waiting on its "Ready to apply" screen) has no pending
+        // backup either, so the check above can't see it. Its tables are only
+        // dropped by its own cancel ($releasing_job_id); a Full Backup or the
+        // cancel of some other job leaves them alone (audit P4-H1). An owner
+        // whose state has expired or gone is abandoned, and is swept.
+        $owner = TableSwapper::stagingOwner();
+        if ($owner !== '' && $owner !== $releasing_job_id && ImportState::load($owner)->get() !== null) {
+            return;
+        }
+        if ($owner !== '') {
+            delete_option(TableSwapper::STAGING_OWNER_OPTION);
         }
 
         global $wpdb;

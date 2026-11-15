@@ -7,7 +7,7 @@
  */
 defined('ABSPATH') || exit;
 ?>
-<div class="deployguard-card">
+<div class="deployguard-card deployguard-card--half">
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('Automatic Updates', 'deployguard'); ?></p>
 <p>
@@ -19,10 +19,10 @@ defined('ABSPATH') || exit;
     <input type="hidden" name="action" value="deployguard_save_auto_update" />
     <input type="hidden" name="tab" value="auto_update" />
 
-    <table class="form-table" role="presentation">
-        <tr>
-            <th scope="row" id="deployguard-au-core-th"><?php esc_html_e('WordPress Core', 'deployguard'); ?></th>
-            <td>
+    <div class="deployguard-option-rows">
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section" id="deployguard-au-core-th"><?php esc_html_e('WordPress Core', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <select name="deployguard_au_core" aria-labelledby="deployguard-au-core-th" <?php disabled(!$core_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['core'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['core'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
@@ -45,11 +45,11 @@ defined('ABSPATH') || exit;
                         </form>
                     </div>
                 <?php endif; ?>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row" id="deployguard-au-plugins-th"><?php esc_html_e('Plugins', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section" id="deployguard-au-plugins-th"><?php esc_html_e('Plugins', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <select name="deployguard_au_plugins" aria-labelledby="deployguard-au-plugins-th" <?php disabled(!$plugins_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['plugins'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['plugins'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
@@ -72,11 +72,11 @@ defined('ABSPATH') || exit;
                         </form>
                     </div>
                 <?php endif; ?>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row" id="deployguard-au-themes-th"><?php esc_html_e('Themes', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section" id="deployguard-au-themes-th"><?php esc_html_e('Themes', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <select name="deployguard_au_themes" aria-labelledby="deployguard-au-themes-th" <?php disabled(!$theme_native_enabled); ?>>
                     <option value="default" <?php selected($auto_update_settings['themes'], 'default'); ?>><?php esc_html_e('Default (no change)', 'deployguard'); ?></option>
                     <option value="none" <?php selected($auto_update_settings['themes'], 'none'); ?>><?php esc_html_e('None', 'deployguard'); ?></option>
@@ -113,9 +113,9 @@ defined('ABSPATH') || exit;
                         </div>
                     </div>
                 <?php endif; ?>
-            </td>
-        </tr>
-    </table>
+            </div>
+        </div>
+    </div>
 
     <?php submit_button(__('Save Automatic Update Settings', 'deployguard')); ?>
 </form>

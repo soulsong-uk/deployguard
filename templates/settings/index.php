@@ -23,7 +23,6 @@ $deployguard_leftover_items = \DeployGuard\Admin\SettingsAdmin::detectLeftoverIn
 
 $deployguard_tabs = [
     'general'     => __('General', 'deployguard'),
-    'auto_backup' => __('Auto-backup', 'deployguard'),
     'auto_update' => __('Automatic Updates', 'deployguard'),
     'notify'      => __('Update Notifications', 'deployguard'),
     // 6th tab, deliberately positioned here (not appended at the end) —
@@ -59,7 +58,9 @@ $settings = (array) get_option('deployguard_auto_backup', []);
 $plugins  = !isset($settings['plugins']) ? true : (bool) $settings['plugins'];
 $themes   = !isset($settings['themes'])  ? true : (bool) $settings['themes'];
 $core     = !empty($settings['core']);
-$block    = !empty($settings['block_on_failure']);
+// Both default ON when never saved — must match AutoBackupHooks (2026-11-15).
+$block    = !isset($settings['block_on_failure']) || (bool) $settings['block_on_failure'];
+$bundle   = !isset($settings['bundle_plugin_files']) || (bool) $settings['bundle_plugin_files'];
 // Defaults to 30 when never saved — see AutoBackupRetention::sweep()'s
 // matching default (and AdminMenu's localized autoBackupRetentionDays) for
 // why: this is the same "settings screen and enforcement must default
@@ -144,8 +145,12 @@ $plugin_integrity_quarantine = ($plugin_integrity_settings['on_detect'] ?? '') =
 // check at all (see that feature's own docblock for why).
 $admin_account_reset_settings = (array) get_option('deployguard_admin_account_reset', []);
 $admin_account_reset_enabled  = !isset($admin_account_reset_settings['enabled']) ? true : (bool) $admin_account_reset_settings['enabled'];
+
+// "Require the database password to run the installer" — off unless saved
+// on (see SettingsAdmin::saveInstallerSecurity()).
+$installer_require_db_password = !empty(((array) get_option('deployguard_installer_security', []))['require_db_password']);
 ?>
-<div class="wrap deployguard-wrap">
+<div class="wrap deployguard-wrap deployguard-settings-page">
     <h1><?php esc_html_e('DeployGuard — Settings', 'deployguard'); ?></h1>
 
     <?php if (!empty($_GET['updated'])) : ?>
@@ -164,9 +169,6 @@ $admin_account_reset_enabled  = !isset($admin_account_reset_settings['enabled'])
         <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-general.php'; ?>
     <?php endif; ?>
 
-    <?php if ($active_tab === 'auto_backup') : ?>
-        <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-auto-backup.php'; ?>
-    <?php endif; ?>
 
 
     <?php if ($active_tab === 'auto_update') : ?>

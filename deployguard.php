@@ -3,7 +3,7 @@
  * Plugin Name: DeployGuard
  * Plugin URI:  https://github.com/deployguard/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Every update backs up automatically and can be restored even if wp-admin won't load.
- * Version:     1.8.81
+ * Version:     1.8.83
  * Requires at least: 6.2
  * Requires PHP: 8.2
  * Author:      James Harvey
@@ -23,7 +23,7 @@ defined('ABSPATH') || exit;
  * from Plugin::boot(), not from this file.
  */
 
-define('DEPLOYGUARD_VERSION',   '1.8.81');
+define('DEPLOYGUARD_VERSION',   '1.8.83');
 // Bump after manually verifying Safe Update / Reinstall / Auto-backup against
 // a new WordPress major release (see CLAUDE.md "Forward-compatibility watch list").
 define('DEPLOYGUARD_TESTED_UP_TO', '7.1');
@@ -88,9 +88,51 @@ if (!deployguard_php_version_ok()) {
         }
     });
 
-    add_action('plugins_loaded', function (): void {
-        \DeployGuard\Plugin::instance()->boot();
-    });
+    if (is_multisite()) {
+        // Not supported on multisite (audit H1, 2026-11-09): every site there
+        // shares the user tables and plugins are network-wide, so restores and
+        // backups built for one site would act on the whole network, and a
+        // single site's admin could restore code or the network's users.
+        // Nothing boots — no menus, AJAX handlers or cron work — so none of
+        // that untested logic can run. The autoloader above stays registered
+        // only so deactivation/uninstall can still load their classes.
+        add_action('network_admin_notices', 'deployguard_multisite_notice');
+        add_action('admin_notices', 'deployguard_multisite_notice');
+    } else {
+        add_action('plugins_loaded', function (): void {
+            \DeployGuard\Plugin::instance()->boot();
+        });
+    }
+}
+
+/**
+ * Shown to network admins only, on a multisite network where DeployGuard is
+ * active but does nothing (see the is_multisite() branch above).
+ */
+function deployguard_multisite_notice() {
+    if (!current_user_can('manage_network_plugins')) {
+        return;
+    }
+    printf(
+        '<div class="notice notice-error"><p>%s</p></div>',
+        esc_html__('DeployGuard does not support WordPress multisite and has not been loaded. Deactivate it on this network.', 'deployguard')
+    );
+}
+
+/**
+ * Refuses activation on multisite, before Plugin::activate() runs (same
+ * registration-order reasoning as deployguard_activation_php_check() below).
+ */
+function deployguard_activation_multisite_check() {
+    if (!is_multisite()) {
+        return;
+    }
+    deactivate_plugins(plugin_basename(__FILE__), false, is_network_admin());
+    wp_die(
+        esc_html__('DeployGuard does not support WordPress multisite. Its backups and restores are built for a single site, and on a network they would act on every site at once. The plugin has been deactivated.', 'deployguard'),
+        esc_html__('Plugin Activation Error', 'deployguard'),
+        ['back_link' => true]
+    );
 }
 
 /**
@@ -117,5 +159,6 @@ function deployguard_activation_php_check() {
 }
 
 register_activation_hook(__FILE__, 'deployguard_activation_php_check');
+register_activation_hook(__FILE__, 'deployguard_activation_multisite_check');
 register_activation_hook(__FILE__, [\DeployGuard\Plugin::class, 'activate']);
 register_deactivation_hook(__FILE__, [\DeployGuard\Plugin::class, 'deactivate']);

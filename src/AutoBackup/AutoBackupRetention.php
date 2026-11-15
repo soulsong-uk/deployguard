@@ -5,6 +5,7 @@ namespace DeployGuard\AutoBackup;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Licensing\Tier;
 
 /**
  * Deletes old automatic backup packages (created by AutoBackupHooks via
@@ -24,6 +25,13 @@ class AutoBackupRetention
         // Independent of the retention_days setting below (orphan cleanup,
         // not age-based expiry) — runs every hourly tick regardless.
         self::sweepOrphanedMeta();
+
+        // Automatic backups are Pro (2026-11-14), and so is deleting them by
+        // age: a free/wporg site keeps any automatic backups it made earlier
+        // until someone deletes them on the Packages page (user decision).
+        if (!Tier::isPro()) {
+            return;
+        }
 
         // Defaults to 30 when never saved — must match templates/settings/
         // index.php's own default (and AdminMenu's localized

@@ -155,6 +155,8 @@ class StartAction
 
         $state = [
             'token'            => $token,
+            // Fixed for the rest of this session — see State::dbPasswordRequired().
+            'auth_mode'        => State::dbPasswordRequired() ? 'db_password' : 'secret',
             'zip_path'         => $real_zip,
             'manifest'         => $manifest,
             'dest_url'         => $dest_url,
@@ -207,6 +209,7 @@ class StartAction
 
         $state = [
             'token'       => $token,
+            'auth_mode'   => State::dbPasswordRequired() ? 'db_password' : 'secret',
             'zip_path'    => $real_zip,
             'manifest'    => $manifest,
             'phase'       => 'files',

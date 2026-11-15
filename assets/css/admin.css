@@ -486,26 +486,6 @@ body.dark-mode .deployguard-wrap .deployguard-progress-wrap #deployguard-progres
     .deployguard-list-picker .deployguard-list-row .deployguard-col {
         width: auto;
     }
-
-    /* Import Wizard's Conflict Strategy/Author Mapping options table
-     * ("Conflict Strategy", "What Conflict Strategy does", "Author Mapping").
-     * WP core's own mobile CSS stacks th/td as full-width blocks and
-     * deliberately zeroes the th's own border/bottom-padding (forms.css:
-     * ".form-table th { padding: 10px 0 0; border-bottom: 0; }") — it
-     * doesn't expect a border there at all on mobile. The "Dark Mode for WP
-     * Dashboard" plugin (confirmed on mytest) re-adds one anyway via a much
-     * more specific, un-scoped rule that hits every table cell in wp-admin
-     * ("body.wp-admin.dark-mode table tr th, ... td { border-bottom: 1px
-     * solid ... }"), which wins over core's removal. With zero bottom
-     * padding on the th, that reinstated border sits jammed directly under
-     * the title text with no breathing room — the actual defect reported.
-     * The fix is padding-bottom on the th itself (space BEFORE its own
-     * border), not margin-bottom (which would only add space AFTER the
-     * border, between it and the td below — the wrong side of the line).
-     * Scoped to this table only via the wizard's own wrapper id. */
-    #deployguard-import-options-wrap .form-table th {
-        padding-bottom: 10px;
-    }
 }
 
 /* ── Wizard step styles ─────────────────────────────────────────── */
@@ -718,3 +698,253 @@ body.dark-mode .deployguard-wrap .deployguard-progress-wrap #deployguard-progres
     display: none !important;
 }
 
+
+/*
+ * Import Wizard step 2: the settings-risk, credentials and roles warnings sit
+ * directly above Back / Start Import, and whichever is shown last is
+ * unpredictable, so the gap is put on the buttons themselves (2026-11-15).
+ */
+#deployguard-btn-back-1,
+#deployguard-btn-start-import {
+    margin-top: 10px;
+}
+
+/*
+ * Import Wizard step 2 (2026-11-15): one-line Conflict Strategy summary beside
+ * its dropdown, collapsible explanations (<details>), and the "Warning:" label
+ * on the same-site warning.
+ */
+.deployguard-strategy-summary {
+    margin-left: 10px;
+}
+.deployguard-wrap .deployguard-details > summary {
+    cursor: pointer;
+    font-weight: 600;
+    margin: 4px 0;
+}
+.deployguard-wrap .deployguard-details[open] > summary {
+    margin-bottom: 8px;
+}
+.deployguard-warning-label {
+    font-weight: 600;
+    color: #996800;
+    margin-right: 4px;
+}
+.deployguard-warning-label .dashicons {
+    font-size: 18px;
+    width: 18px;
+    height: 18px;
+    vertical-align: text-bottom;
+    margin-right: 2px;
+}
+body.dark-mode .deployguard-warning-label {
+    color: #f0c33c;
+}
+/* Same-site warning: room above the box and inside its top edge (2026-11-15). */
+.deployguard-wrap .deployguard-same-site-warning {
+    margin-top: 16px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+/*
+ * Settings screen: two columns on wide screens (2026-11-15, user request).
+ * Whole groups sit side by side and are never split across the columns:
+ * each .deployguard-option-row, each .deployguard-option-group (related rows,
+ * e.g. Safe Update + its default) and each .deployguard-section /
+ * .deployguard-section-group. Tabs with several sections put the sections in
+ * columns (.deployguard-card--columns, only when it has 2+ children); tabs
+ * with one group of fields put the fields in columns instead. Never both.
+ * Spacing inside columns uses padding/bottom margins, because a browser drops
+ * the top margin of whatever starts a new column, which would misalign the
+ * two column tops. Below 1280px everything stays one column, as before.
+ */
+/* Section groups (Settings): keep the usual gap between a group and its
+   neighbours, since the group's first section is now :first-child. */
+.deployguard-section + .deployguard-section-group,
+.deployguard-section-group + .deployguard-section-group,
+.deployguard-section-group + .deployguard-section {
+    margin-top: 25px;
+}
+
+@media (min-width: 1280px) {
+    .deployguard-settings-page .deployguard-option-rows {
+        column-count: 2;
+        column-gap: 32px;
+    }
+    .deployguard-settings-page .deployguard-option-row,
+    .deployguard-settings-page .deployguard-option-group {
+        break-inside: avoid;
+    }
+    .deployguard-settings-page .deployguard-option-rows .deployguard-option-row {
+        padding-top: 20px;
+    }
+    .deployguard-settings-page .deployguard-option-rows .deployguard-option-row > .deployguard-option-section {
+        margin-top: 0;
+    }
+
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) {
+        column-count: 2;
+        column-gap: 24px;
+    }
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) > .deployguard-section,
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) > .deployguard-section-group {
+        break-inside: avoid;
+    }
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) .deployguard-section {
+        margin: 0 0 25px;
+    }
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) > .deployguard-section-group {
+        margin-top: 0;
+    }
+    /* A section inside a column is already half width: its own fields stay in one column. */
+    .deployguard-settings-page .deployguard-card--columns:has(> :nth-child(2)) .deployguard-option-rows {
+        column-count: 1;
+    }
+}
+
+/*
+ * Settings screen: every section gets its own bracket (2026-11-15, user
+ * request) — the blue left edge moves from the one outer card to each
+ * .deployguard-section, so groups side by side read as separate cards. Only
+ * cards that contain sections (the Upgrade tab's card keeps its own look).
+ */
+.deployguard-settings-page .deployguard-card:has(.deployguard-section) {
+    background: transparent;
+    border-left: 0;
+    border-radius: 0;
+    padding: 0;
+}
+.deployguard-settings-page .deployguard-section {
+    background: #fff;
+    border-left: 4px solid #2271b1;
+    border-radius: 8px;
+    padding: 20px;
+}
+body.dark-mode .deployguard-settings-page .deployguard-card:has(.deployguard-section) {
+    background: transparent;
+}
+body.dark-mode .deployguard-settings-page .deployguard-section {
+    background: #2c3338;
+    color: #eceff1;
+}
+
+/*
+ * A "joined" section group shares ONE bracket (2026-11-15, user request):
+ * Security's Hidden Plugin Detection, Scan Now and Quarantined Items are one
+ * feature. The group carries the bracket; its sections drop theirs and are
+ * separated by a rule instead.
+ */
+.deployguard-settings-page .deployguard-section-group--joined {
+    background: #fff;
+    border-left: 4px solid #2271b1;
+    border-radius: 8px;
+    padding: 20px;
+}
+.deployguard-settings-page .deployguard-card .deployguard-section-group--joined > .deployguard-section {
+    background: transparent;
+    border-left: 0;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+}
+.deployguard-settings-page .deployguard-card .deployguard-section-group--joined > .deployguard-section + .deployguard-section {
+    margin-top: 20px;
+    padding-top: 20px;
+    border-top: 1px solid #f0f0f0;
+}
+body.dark-mode .deployguard-settings-page .deployguard-section-group--joined {
+    background: #2c3338;
+    color: #eceff1;
+}
+body.dark-mode .deployguard-settings-page .deployguard-card .deployguard-section-group--joined > .deployguard-section {
+    background: transparent;
+}
+body.dark-mode .deployguard-settings-page .deployguard-card .deployguard-section-group--joined > .deployguard-section + .deployguard-section {
+    border-top-color: #3c434a;
+}
+
+/*
+ * Settings tabs with little on them (General, Automatic Updates) sit as ONE
+ * column of the two-column layout (2026-11-15, user request): the card is
+ * half width (minus half the 24px column gap, so it lines up with the other
+ * tabs' left column) and its fields stay in a single column.
+ */
+@media (min-width: 1280px) {
+    .deployguard-settings-page .deployguard-card--half {
+        width: calc(50% - 12px);
+    }
+    .deployguard-settings-page .deployguard-card--half .deployguard-option-rows {
+        column-count: 1;
+    }
+}
+
+/*
+ * Cleanup tab (2026-11-15, user request): with only "Regenerate Missing Image
+ * Sizes" it is one half-width column; once leftover installer files appear
+ * there are two sections and it becomes the usual two columns.
+ */
+@media (min-width: 1280px) {
+    .deployguard-settings-page .deployguard-card--half-when-single:not(:has(> :nth-child(2))) {
+        width: calc(50% - 12px);
+    }
+}
+
+/*
+ * Settings, one-column layout (below 1280px), 2026-11-15:
+ * Misc keeps "On Uninstall" + "Reset Settings" together in the left column on
+ * wide screens, but in one column Reset Settings belongs last: the group is
+ * flattened (display: contents) and that section is ordered after the rest.
+ */
+@media (max-width: 1279px) {
+    .deployguard-settings-page .deployguard-card:has(.deployguard-section--last-in-one-column) {
+        display: flex;
+        flex-direction: column;
+    }
+    .deployguard-settings-page .deployguard-card:has(.deployguard-section--last-in-one-column) > .deployguard-section-group {
+        display: contents;
+    }
+    .deployguard-settings-page .deployguard-section--last-in-one-column {
+        order: 1;
+        margin-top: 25px;
+    }
+}
+
+/*
+ * Settings at phone width (WordPress's own 782px breakpoint), 2026-11-15:
+ * checkbox/radio options get room between them, the control sits beside its
+ * text (wrapped lines indent under the text, not the box), and descriptions
+ * aren't jammed against the option above. The Upgrade page drops its bracket.
+ */
+@media (max-width: 782px) {
+    .deployguard-settings-page .deployguard-option-value label:has(> input[type="checkbox"]),
+    .deployguard-settings-page .deployguard-option-value label:has(> input[type="radio"]) {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        margin: 0 0 12px;
+        line-height: 1.5;
+    }
+    .deployguard-settings-page .deployguard-option-value label > input[type="checkbox"],
+    .deployguard-settings-page .deployguard-option-value label > input[type="radio"] {
+        flex: 0 0 auto;
+        margin: 0 !important;
+    }
+    .deployguard-settings-page .deployguard-option-value fieldset > br {
+        display: none;
+    }
+    .deployguard-settings-page .deployguard-option-value .description {
+        margin: 4px 0 14px;
+    }
+    /* A line holding a dropdown (e.g. Daily Summary's "Send around") needs room below it. */
+    .deployguard-settings-page .deployguard-option-value p:has(> select) {
+        margin-bottom: 14px;
+    }
+    .deployguard-settings-page .deployguard-card--upgrade {
+        border-left: 0;
+    }
+    /* At phone width the Free feature cards get the bracket the Pro cards always have. */
+    .deployguard-settings-page .deployguard-upgrade-card {
+        border-left: 4px solid #2271b1;
+    }
+}

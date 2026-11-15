@@ -28,15 +28,32 @@ class Maintenance
         return rtrim(DEPLOYGUARD_INSTALLER_ROOT, '/\\') . DIRECTORY_SEPARATOR . '.maintenance';
     }
 
+    /**
+     * Same marker as the plugin's MaintenanceMode::MARKER — keep in sync. Only
+     * a .maintenance file carrying it is ever overwritten or removed; one
+     * without it (e.g. WordPress mid-update) is left alone.
+     */
+    public const MARKER = '/* DeployGuard restore */';
+
+    private static function isOurs(string $file): bool
+    {
+        $head = @file_get_contents($file, false, null, 0, 256);
+        return is_string($head) && strpos($head, self::MARKER) !== false;
+    }
+
     public static function enable(): void
     {
-        @file_put_contents(self::file(), "<?php\n\$upgrading = " . time() . ";\n");
+        $file = self::file();
+        if (file_exists($file) && !self::isOurs($file)) {
+            return;
+        }
+        @file_put_contents($file, "<?php " . self::MARKER . "\n\$upgrading = " . time() . ";\n");
     }
 
     public static function disable(): void
     {
         $file = self::file();
-        if (file_exists($file)) {
+        if (file_exists($file) && self::isOurs($file)) {
             @unlink($file);
         }
     }

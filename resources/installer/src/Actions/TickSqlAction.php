@@ -36,7 +36,7 @@ class TickSqlAction
 
         // Re-entry guard: if JS somehow polls again after done, return immediately.
         if ($idx >= $total_tbl) {
-            return ['done' => true, 'progress' => 100, 'message' => 'Database import complete.', 'site_url' => $state['dest_url'] ?? ''];
+            return ['done' => true, 'progress' => 100, 'message' => 'Database import complete.', 'site_url' => $state['dest_url'] ?? '', 'warnings' => State::problemWarnings($state)];
         }
 
         // Re-stamp .maintenance's timestamp each tick — see TickFilesAction's
@@ -117,6 +117,9 @@ class TickSqlAction
                 // defense in depth in case that check is ever bypassed (e.g. a hand-edited
                 // state file resuming a run).
                 error_log('[DeployGuard] Table SQL not found in package, skipping: ' . $entry_name);
+                // Also shown on the completion screen (audit P2-L2), so the
+                // restore can't report a clean success with a table missing.
+                $state['missing_tables'][] = $dest_table;
                 $state['sql_index']  = $idx + 1;
                 $state['sql_offset'] = 0;
                 State::write($state);
@@ -198,9 +201,16 @@ class TickSqlAction
                 // defense-in-depth so any other single-row failure (not just a
                 // duplicate key) can't abort the rest of the import either.
                 $stmt = preg_replace('/^INSERT INTO/i', 'REPLACE INTO', $stmt, 1);
+                // A failed row is counted and reported on the completion
+                // screen (State::problemWarnings()), not only logged — the
+                // restore used to say "restored successfully" with rows
+                // missing (audit P2-M1).
                 try {
-                    mysqli_query($conn, $stmt);
+                    if (mysqli_query($conn, $stmt) === false) {
+                        State::noteRowFailure($state, $dest_table, (string) mysqli_error($conn));
+                    }
                 } catch (\Throwable $e) {
+                    State::noteRowFailure($state, $dest_table, $e->getMessage());
                     error_log('[DeployGuard] Row import failed for ' . $dest_table . ': ' . $e->getMessage());
                 }
             }
@@ -378,6 +388,7 @@ class TickSqlAction
             // run of them to a single live "currently importing…" line.
             'kind'         => $done ? 'milestone' : 'detail',
             'site_url'     => $done ? ($state['dest_url'] ?? '') : '',
+            'warnings'     => $done ? State::problemWarnings($state) : [],
             'nginx_config' => $done ? $this->nginxConfig($state['dest_url'] ?? '') : '',
         ];
     }

@@ -159,7 +159,7 @@ class Manifest
             // cleanly) and keep only the one being restored.
             throw new \Exception(
                 'This installer copy is not paired with this package. If more than one *.dg.zip package is sitting in '
-                . 'this same folder, remove the others (or delete the dg-installer/ folder and reload this page) so '
+                . 'this same folder, remove the others (or delete this installer\'s dg-installer-… folder and open its loader file again) so '
                 . 'only the package you want to restore remains. If this is the only package here, re-download the '
                 . 'installer for it from DeployGuard\'s Packages screen (or the Export Wizard right after building it).'
             );

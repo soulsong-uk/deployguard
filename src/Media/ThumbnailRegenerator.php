@@ -468,6 +468,32 @@ class ThumbnailRegenerator
     const REGEN_MAX_SECONDS = 15.0;
 
     /**
+     * The file to regenerate an attachment's sizes FROM.
+     *
+     * For an image WordPress scaled down on upload (wider or taller than
+     * 2560px, WP 5.3+) the attached file is "photo-scaled.jpg", but its sizes
+     * were made from the original and are named "photo-150x150.jpg".
+     * Regenerating from the attached file names them
+     * "photo-scaled-150x150.jpg" instead (confirmed live on mytest, audit
+     * P4-M2) — the files pages link to stay missing, and the metadata is
+     * repointed at names nothing references. Core's own regeneration starts
+     * from wp_get_original_image_path(), which recreates the same names (and
+     * the -scaled copy), so this does too. Falls back to the attached file
+     * when the original isn't on disk.
+     */
+    private function regenerationSource(int $attachment_id, string $attached_file): string
+    {
+        if (!function_exists('wp_get_original_image_path')) {
+            return $attached_file; // defensive only — core has had this since WP 5.3
+        }
+        $original = wp_get_original_image_path($attachment_id);
+        if (is_string($original) && $original !== '' && $original !== $attached_file && file_exists($original)) {
+            return $original;
+        }
+        return $attached_file;
+    }
+
+    /**
      * Regenerates every registered size for each given attachment ID via
      * WordPress's own image-editor stack. An attachment whose original file
      * is itself missing, or that fails to regenerate for any other reason,
@@ -532,13 +558,18 @@ class ThumbnailRegenerator
             // metadata doesn't mention it — see the merge below.
             $old_meta = wp_get_attachment_metadata($id);
 
-            $metadata = wp_generate_attachment_metadata($id, $file);
+            $metadata = wp_generate_attachment_metadata($id, $this->regenerationSource($id, $file));
             if (empty($metadata)) {
                 $errors[] = "Attachment #{$id}: wp_generate_attachment_metadata() returned nothing.";
                 continue;
             }
 
-            $dir = is_array($old_meta) ? dirname((string) ($old_meta['file'] ?? '')) : '';
+            // The folder comes from _wp_attached_file, not $old_meta['file']:
+            // a PDF's metadata has no 'file' key (see hasMissingSize()), which
+            // put its existing preview sizes in the uploads root and dropped
+            // them from the merge below.
+            $attached_rel = get_post_meta($id, '_wp_attached_file', true);
+            $dir          = is_string($attached_rel) ? dirname($attached_rel) : '';
             if (is_array($old_meta) && !empty($old_meta['sizes'])) {
                 foreach ($old_meta['sizes'] as $size_key => $size) {
                     if (isset($metadata['sizes'][$size_key]) || empty($size['file'])) {

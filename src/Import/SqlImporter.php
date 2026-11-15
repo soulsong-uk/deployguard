@@ -101,6 +101,17 @@ class SqlImporter
     // duplicated-then-renamed in the same package (see ConflictResolver's class docblock).
     private bool $package_posts_scanned = false;
 
+    /** Set by processStatement() when the row it just saw couldn't be read and was skipped. */
+    private bool $row_unparsed = false;
+
+    /**
+     * Set by ensureTempTable() when a Full Restore couldn't build a staging
+     * table from the package's own CREATE TABLE (the database refused it) and
+     * fell back to this site's layout. Holds the database's message; ''
+     * otherwise. Returned by importFile() as 'schema_fallback'.
+     */
+    private string $schema_fallback = '';
+
     public function __construct(
         UrlReplacer $url_replacer,
         ConflictResolver $conflict_resolver,
@@ -197,7 +208,8 @@ class SqlImporter
             // When starting from the beginning (byte_offset=0), always drop and recreate
             // the tmp table so stale data from a previous failed import never blocks new rows.
             // On continuation ticks (byte_offset>0) just ensure the table exists.
-            if (!$this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0, $sql_file_path)) {
+            $this->schema_fallback = '';
+            if (!$this->ensureTempTable($target_table, $tmp_table, $byte_offset === 0, $sql_file_path, $full_restore)) {
                 fclose($handle);
                 $wpdb->suppress_errors($prev_suppress);
                 return [
@@ -263,9 +275,25 @@ class SqlImporter
             }
 
             if (strncasecmp($line, 'CREATE TABLE', 12) === 0 || strncasecmp($line, 'SET FOREIGN', 11) === 0) {
-                if (strncasecmp($line, 'CREATE TABLE', 12) === 0) {
-                    while (!feof($handle) && substr(rtrim(fgets($handle)), -1) !== ';') {
-                        // consume multi-line CREATE block
+                // Consume the rest of a multi-line CREATE block, COUNTING its
+                // bytes. They weren't counted before (2026-11-14), so new_offset
+                // fell short of the file size by the CREATE block's length:
+                // 'done' came back false, and the next tick seeked back into
+                // the end of the file, reading a partial line as an
+                // "unrecognised statement" and inserting the last rows again
+                // ("Duplicate entry") — false warnings on every Full Restore.
+                // A one-line CREATE (already ending in ';') has nothing more
+                // to consume; looping then would swallow the next INSERT.
+                if (strncasecmp($line, 'CREATE TABLE', 12) === 0 && substr($line, -1) !== ';') {
+                    while (!feof($handle)) {
+                        $create_line = fgets($handle);
+                        if ($create_line === false) {
+                            break;
+                        }
+                        $bytes_read += strlen($create_line);
+                        if (substr(rtrim($create_line), -1) === ';') {
+                            break;
+                        }
                     }
                 }
                 continue;
@@ -308,6 +336,9 @@ class SqlImporter
                     }
                 } else {
                     $stmt = $this->processStatement($buffer, $live_table, $tmp_table, $full_restore, $source_prefix, $prefix);
+                    if ($stmt === null && $this->row_unparsed) {
+                        $skipped++;
+                    }
                     if ($stmt) {
                         if (false !== $wpdb->query($stmt)) {
                             $rows++;
@@ -323,6 +354,11 @@ class SqlImporter
                                 $this->conflict_resolver->captureAssignedId((int) $wpdb->insert_id);
                             }
                         } else {
+                            // Counted and returned, not only logged: before, a
+                            // row that failed to stage simply vanished and the
+                            // import still reported success.
+                            $failed++;
+                            $last_error = $wpdb->last_error;
                             error_log('[DEPLOYGUARD] SQL import error: ' . $wpdb->last_error . ' | stmt: ' . substr($stmt, 0, 200));
                             // A failed posts INSERT for a row overwriteBySlug() nulled the ID
                             // for must not leave pending_insert_id_source dangling — see
@@ -351,12 +387,20 @@ class SqlImporter
             'rows'          => $rows,
             'done'          => $done,
         ];
+        // Rows that couldn't be read (skipped) or couldn't be written
+        // (failed), in either mode — ImportManager::recordRowProblems() adds
+        // them up across ticks and reports them on the finished screen.
         if ($skipped > 0) {
-            $result['upsert_skipped'] = $skipped;
+            $result['rows_skipped'] = $skipped;
         }
         if ($failed > 0) {
-            $result['upsert_failed'] = $failed;
-            $result['upsert_error']  = $last_error;
+            $result['rows_failed'] = $failed;
+            $result['row_error']   = $last_error;
+        }
+        // Full Restore only: the package's table layout was refused, so this
+        // site's layout was used instead (see ensureTempTable()).
+        if ($this->schema_fallback !== '') {
+            $result['schema_fallback'] = $this->schema_fallback;
         }
         return $result;
     }
@@ -519,26 +563,41 @@ class SqlImporter
      */
     private function processStatement(string $stmt, string $source_table, string $tmp_table, bool $full_restore = false, string $source_prefix = '', string $dest_prefix = ''): ?string
     {
-        // Only handle INSERT INTO `source_table` statements
+        $this->row_unparsed = false;
+
+        // Only handle INSERT INTO `source_table` statements. The exporter
+        // writes nothing else that reaches here (comments and CREATE TABLE are
+        // skipped by importFile()), so a statement that doesn't match is
+        // unreadable data, counted rather than silently dropped.
         $pattern = '/^INSERT INTO\s+`' . preg_quote($source_table, '/') . '`\s+VALUES\s*\((.+)\);$/si';
 
         if (!preg_match($pattern, $stmt, $m)) {
+            $this->row_unparsed = true;
+            error_log('[DEPLOYGUARD] unrecognised statement for ' . $source_table . ' — skipped. stmt: ' . substr($stmt, 0, 200));
             return null;
         }
 
-        // Parse the VALUES clause into a row array
-        // This is a simplified approach that handles most cases but may not handle
-        // all edge cases (e.g. escaped quotes inside values). For production,
-        // a proper SQL parser would be more robust.
-        $row = $this->parseValues($m[1], $source_table);
+        // Parse the VALUES clause into a row array. Fails mainly when the
+        // source table has a different number of columns than this site's
+        // (e.g. a plugin version that added a column). Full Restore checks
+        // against the staging table the row goes into: it has the package's
+        // own layout (ensureTempTable()), which can differ from the live one.
+        $row = $this->parseValues($m[1], $full_restore ? $tmp_table : $source_table);
 
         if (null === $row) {
-            // Couldn't parse — use the stmt with just a table rename. This entirely
-            // bypasses author mapping/conflict resolution/URL replacement below for this
-            // one row (it's inserted with its raw source ID unchanged), so it's logged —
-            // previously silent, making a real occurrence indistinguishable from "this
-            // row just never needed any of that."
-            error_log('[DEPLOYGUARD] parseValues() could not parse a row for ' . $source_table . ' — inserted unchanged, conflict resolution skipped. stmt: ' . substr($stmt, 0, 200));
+            if (!$full_restore) {
+                // Selective: never insert it raw. A raw row keeps its source
+                // ID and skips conflict resolution, so the merge's REPLACE
+                // would overwrite whichever unrelated live post/term shares
+                // that ID (audit M1). Skipped and reported instead.
+                $this->row_unparsed = true;
+                error_log('[DEPLOYGUARD] parseValues() could not parse a row for ' . $source_table . ' — skipped (not inserted raw: it would bypass conflict resolution). stmt: ' . substr($stmt, 0, 200));
+                return null;
+            }
+            // Full restore keeps every source ID anyway and replaces the whole
+            // table, so the row goes in with just the table renamed. If its
+            // column count really differs, that INSERT fails and is counted.
+            error_log('[DEPLOYGUARD] parseValues() could not parse a row for ' . $source_table . ' — inserted unchanged (full restore). stmt: ' . substr($stmt, 0, 200));
             return str_replace(
                 'INSERT INTO `' . $source_table . '`',
                 'INSERT INTO `' . $tmp_table . '`',
@@ -608,7 +667,25 @@ class SqlImporter
             return null;
         }
 
-        // Tokenise the VALUES clause
+        $tokens = self::splitValues($values_clause);
+
+        if (count($tokens) !== count($columns)) {
+            return null;
+        }
+
+        return array_combine($columns, $tokens);
+    }
+
+    /**
+     * Splits an INSERT's VALUES(...) contents into its values, un-escaping
+     * quoted strings; an unquoted NULL becomes null. Shared by parseValues()
+     * and SettingsRiskScanner, so a package's rows are read exactly as an
+     * import reads them.
+     *
+     * @return array<int, string|null>
+     */
+    public static function splitValues(string $values_clause): array
+    {
         $tokens = [];
         $len    = strlen($values_clause);
         $i      = 0;
@@ -673,11 +750,7 @@ class SqlImporter
         }
         $tokens[] = (!$quoted && trim($token) === 'NULL') ? null : $token;
 
-        if (count($tokens) !== count($columns)) {
-            return null;
-        }
-
-        return array_combine($columns, $tokens);
+        return $tokens;
     }
 
     /**
@@ -766,8 +839,22 @@ class SqlImporter
      *                               readCreateFromSqlFile()'s caller below), so unlike
      *                               most of this class's other methods, no separate
      *                               source-prefix parameter is needed here at all.
+     * @param bool   $package_schema Full Restore: build the staging table from the
+     *                               package's own CREATE TABLE first, so the swap puts
+     *                               back the backed-up table layout too (2026-11-14 —
+     *                               before, it copied THIS site's layout, and a column
+     *                               added here since the backup made every row
+     *                               "unreadable"). Same result as the standalone
+     *                               installer, which drops and re-creates each table
+     *                               from the package. Falls back to this site's layout
+     *                               when the package has no CREATE TABLE for the table,
+     *                               or the database refuses it (e.g. a MySQL 8-only
+     *                               collation on MariaDB) — the latter is reported via
+     *                               $schema_fallback. Selective imports never pass
+     *                               this: they merge into live tables, so a layout
+     *                               difference there is a real problem to report.
      */
-    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false, string $sql_file_path = ''): bool
+    private function ensureTempTable(string $source_table, string $tmp_table, bool $fresh = false, string $sql_file_path = '', bool $package_schema = false): bool
     {
         global $wpdb;
 
@@ -775,6 +862,22 @@ class SqlImporter
             $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp_table)}");
         } elseif ($this->helper->tableExists($tmp_table)) {
             return true; // continuation tick — keep existing data
+        }
+
+        if ($package_schema && $sql_file_path !== '') {
+            $package_create = $this->readCreateFromSqlFile($sql_file_path);
+            if ($package_create !== '' && preg_match('/CREATE TABLE\s+`([^`]+)`/i', $package_create, $pm)) {
+                $create_tmp = $this->helper->stripForeignKeyConstraints(str_replace(
+                    $this->helper->backquote($pm[1]),
+                    $this->helper->backquote($tmp_table),
+                    $package_create
+                ));
+                if ($wpdb->query($create_tmp) !== false) {
+                    return true;
+                }
+                $this->schema_fallback = (string) $wpdb->last_error;
+                $wpdb->query("DROP TABLE IF EXISTS {$this->helper->backquote($tmp_table)}");
+            }
         }
 
         $live_table = $wpdb->prefix . $source_table;

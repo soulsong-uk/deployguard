@@ -9,7 +9,7 @@
  */
 defined('ABSPATH') || exit;
 ?>
-<div class="deployguard-card">
+<div class="deployguard-card deployguard-card--columns deployguard-card--half-when-single">
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></p>
 <p class="description">
@@ -50,29 +50,28 @@ defined('ABSPATH') || exit;
 <div class="deployguard-section">
 <p class="deployguard-option-section"><?php esc_html_e('Clean Up Leftover Installer Files', 'deployguard'); ?></p>
 <p class="description">
-    <?php esc_html_e('The standalone dg-installer.php restore tool (bundled with every Full Backup) is normally removed via its own "Delete Installer" button once a restore finishes. These were found sitting in your WordPress root — leaving them in place means a live restore tool and/or a full site backup (database + files) stays publicly reachable indefinitely.', 'deployguard'); ?>
+    <?php esc_html_e('The standalone installer restore tool (its loader file and dg-installer-… folder) is normally removed via its own "Delete Installer" button once a restore finishes. These were found sitting in your WordPress root — leaving them in place means a live restore tool and/or a full site backup (database + files) stays publicly reachable indefinitely.', 'deployguard'); ?>
 </p>
 
 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Permanently delete the selected leftover installer/backup files? This cannot be undone.', 'deployguard')); ?>');">
     <?php wp_nonce_field('deployguard_cleanup_leftovers_nonce'); ?>
     <input type="hidden" name="action" value="deployguard_cleanup_leftovers" />
 
-    <table class="form-table" role="presentation">
+    <div class="deployguard-option-rows">
         <?php foreach ($deployguard_leftover_items as $deployguard_i => $deployguard_item) : ?>
-        <tr>
-            <th scope="row"></th>
-            <td>
+        <div class="deployguard-option-row">
+            <div class="deployguard-option-value">
                 <label>
                     <input type="checkbox" name="deployguard_cleanup_items[]" value="<?php echo esc_attr((string) $deployguard_i); ?>" checked="checked" />
                     <code><?php echo esc_html($deployguard_item['name']); ?></code>
                     (<?php echo esc_html(size_format($deployguard_item['size'])); ?>)
                 </label>
-            </td>
-        </tr>
+            </div>
+        </div>
         <?php endforeach; ?>
-    </table>
+    </div>
 
-    <?php submit_button(__('Delete Selected', 'deployguard'), 'secondary', 'submit', false); ?>
+    <?php submit_button(__('Delete Selected', 'deployguard'), 'secondary', 'submit', false, ['style' => 'margin-top:20px']); ?>
 </form>
 </div>
 <?php endif; ?>

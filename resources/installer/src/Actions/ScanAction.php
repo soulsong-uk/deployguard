@@ -12,7 +12,7 @@ class ScanAction
     {
         $zips = Manifest::findZips();
         if (empty($zips)) {
-            throw new \Exception('No *.deployguard.zip packages found in the same directory as the dg-installer folder. Upload a full backup package first.');
+            throw new \Exception('No *.dg.zip (or older *.deployguard.zip) packages found in the same directory as this installer\'s folder. Upload the backup package there first.');
         }
         $wp_config_exists = Environment::wpConfigExists();
         $db_from_config   = $wp_config_exists ? Db::readWpConfigDb() : [];

@@ -52,22 +52,28 @@ class CleanupAction
         // - DEPLOYGUARD_INSTALLER_SELF_DIR (dg-installer/) — bootstrap, every
         //   class file, and config.php, which carries the per-package secret
         //   in plaintext.
-        // - dg-installer.php, the self-extracting loader (generated on the fly
-        //   by ExportAjax::buildInstallerLoaderSource(), not a shipped file)
-        //   that the user uploaded as a SIBLING of dg-installer/ — a new
-        //   leftover that didn't exist under the old single-file installer
-        //   (which just unlinked __FILE__, itself the only thing present).
-        //   It's inert once dg-installer/ is gone (it only re-extracts when
-        //   dg-installer/bootstrap.php is missing), but there's no reason to
-        //   leave a zip-extraction utility sitting on a live production site.
+        // - the self-extracting loader (generated on the fly by
+        //   ExportAjax::buildInstallerLoaderSource(), not a shipped file)
+        //   that the user uploaded as a SIBLING of this folder. With the
+        //   package deleted it has nothing left to extract, but there's no
+        //   reason to leave a zip-extraction utility on a live site.
         register_shutdown_function(static function () {
             Filesystem::rrmdir(DEPLOYGUARD_INSTALLER_SELF_DIR);
             if (is_dir(DEPLOYGUARD_INSTALLER_SELF_DIR)) {
                 error_log('[DeployGuard Installer] ' . DEPLOYGUARD_INSTALLER_SELF_DIR . ' still exists after cleanup — some files inside it (permissions?) could not be removed.');
             }
-            $loader = DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . 'dg-installer.php';
-            if (file_exists($loader) && !@unlink($loader)) {
-                error_log('[DeployGuard Installer] Failed to delete ' . $loader . ' during cleanup.');
+            // The loader that extracted this folder is named
+            // <package>-dg-installer-<token>.php, and this folder is
+            // dg-installer-<token> with the same token (ExportAjax::
+            // download_installer()), so the token finds exactly this
+            // restore's loader and no other.
+            $token = substr(basename(DEPLOYGUARD_INSTALLER_SELF_DIR), strlen('dg-installer-'));
+            if ($token !== '' && preg_match('/^[A-Za-z0-9]{16,}$/', $token)) {
+                foreach (glob(DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . '*dg-installer-' . $token . '.php') ?: [] as $loader) {
+                    if (!@unlink($loader)) {
+                        error_log('[DeployGuard Installer] Failed to delete ' . $loader . ' during cleanup.');
+                    }
+                }
             }
         });
 

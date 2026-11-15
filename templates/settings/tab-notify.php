@@ -21,10 +21,11 @@ defined('ABSPATH') || exit;
     <input type="hidden" name="action" value="deployguard_save_update_notify" />
     <input type="hidden" name="tab" value="notify" />
 
-    <table class="form-table" role="presentation">
-        <tr>
-            <th scope="row"><?php esc_html_e('Email on Update', 'deployguard'); ?></th>
-            <td>
+    <div class="deployguard-option-rows">
+        <div class="deployguard-option-group">
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Email on Update', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <fieldset>
                     <label>
                         <input type="checkbox" name="deployguard_notify_plugins_themes" id="deployguard-notify-plugins-themes" value="1" <?php checked($notify_plugtheme); ?> />
@@ -41,20 +42,20 @@ defined('ABSPATH') || exit;
                         <?php esc_html_e('Enabling either of these suppresses WordPress\'s own native update email for that type, to avoid sending two emails for the same event — but this plugin\'s email doesn\'t distinguish success from failure the way WordPress\'s native one does, so you\'ll lose that failure-specific detail.', 'deployguard'); ?>
                     </p>
                 </fieldset>
-            </td>
-        </tr>
-        <tr id="deployguard-notify-heading-row" style="<?php echo $notify_any_enabled ? '' : 'display:none'; ?>">
-            <th scope="row" id="deployguard-notify-heading-th"><?php esc_html_e('Custom Heading Text', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row" id="deployguard-notify-heading-row" style="<?php echo $notify_any_enabled ? '' : 'display:none'; ?>">
+            <p class="deployguard-option-section" id="deployguard-notify-heading-th"><?php esc_html_e('Custom Heading Text', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <textarea name="deployguard_notify_heading_text" aria-labelledby="deployguard-notify-heading-th" class="large-text" rows="4" placeholder="<?php esc_attr_e('The following were updated:', 'deployguard'); ?>"><?php echo esc_textarea($notify_heading_text); ?></textarea>
                 <p class="description">
                     <?php esc_html_e('Replaces the default "The following were updated:" line in the email above (whichever update types are enabled). Leave blank to keep the default. HTML is allowed.', 'deployguard'); ?>
                 </p>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row"><?php esc_html_e('Which Updates', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Which Updates', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <fieldset>
                     <label>
                         <input type="radio" name="deployguard_notify_scope" value="all" <?php checked($notify_scope, 'all'); ?> />
@@ -68,11 +69,13 @@ defined('ABSPATH') || exit;
                         <?php esc_html_e('"Automatic updates only" excludes updates you (or Safe Update / Reinstall) triggered yourself — you already know about those.', 'deployguard'); ?>
                     </p>
                 </fieldset>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row"><?php esc_html_e('Daily Summary', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        </div>
+        <div class="deployguard-option-group">
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section"><?php esc_html_e('Daily Summary', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <fieldset>
                     <label>
                         <input type="checkbox" name="deployguard_daily_summary_enabled" id="deployguard-daily-summary-enabled" value="1" <?php checked($daily_summary_enabled); ?> />
@@ -101,18 +104,19 @@ defined('ABSPATH') || exit;
                         </p>
                     </div>
                 </fieldset>
-            </td>
-        </tr>
-        <tr>
-            <th scope="row" id="deployguard-notify-email-th"><?php esc_html_e('Notify Email', 'deployguard'); ?></th>
-            <td>
+            </div>
+        </div>
+        <div class="deployguard-option-row">
+            <p class="deployguard-option-section" id="deployguard-notify-email-th"><?php esc_html_e('Notify Email', 'deployguard'); ?></p>
+            <div class="deployguard-option-value">
                 <input type="email" name="deployguard_notify_email" aria-labelledby="deployguard-notify-email-th" class="regular-text" value="<?php echo esc_attr($notify_email); ?>" placeholder="<?php echo esc_attr(get_option('admin_email')); ?>" />
                 <p class="description">
                     <?php esc_html_e('Leave blank to use the site\'s admin email.', 'deployguard'); ?>
                 </p>
-            </td>
-        </tr>
-    </table>
+            </div>
+        </div>
+        </div>
+    </div>
 
     <?php submit_button(__('Save Update Notification Settings', 'deployguard')); ?>
 </form>

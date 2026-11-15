@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.81
+Stable tag: 1.8.83
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ A deployment & update workflow for WordPress: push what changed, test, keep or r
 
 WordPress has never had a real deploy workflow — moving changes from staging to live shouldn't mean risking live orders, accounts, or data. DeployGuard lets you push exactly what changed — pages, menus, media, plugins, themes, settings — while leaving everything dynamic on the live site untouched. Matching is slug-based, so re-running a deploy updates the right content instead of duplicating it, and every selective import can be rolled back if something doesn't look right.
 
-It also solves the other moment that keeps developers and site owners up at night: the update that breaks the site. Every plugin, theme, or core update can be backed up automatically first, and — critically — restored via a standalone installer that runs independently of WordPress itself. If an automatic or manual update takes down wp-admin, you're not locked out of your own recovery path.
+It also solves the other moment that keeps developers and site owners up at night: the update that breaks the site. Back up a plugin or theme with one click before you update it, and — critically — restore it via a standalone installer that runs independently of WordPress itself. If an update takes down wp-admin, you're not locked out of your own recovery path.
 
 Full Backup restores fetch WordPress core through the installer if it's not already included, matching the original version when it's still available — so backups don't need to bundle core at all. Smaller packages, faster backups, without giving up a clean, complete restore.
 
@@ -25,7 +25,7 @@ Full Backup restores fetch WordPress core through the installer if it's not alre
 * **Plugin Backup / Theme Backup** — back up every installed plugin or theme before updating them.
 * **Standalone Installer** — Full, Plugin, Theme, and Core Backup packages can be restored on any server via a self-contained installer script, independent of whether DeployGuard is installed there.
 * **Rollback** — undo a selective deploy's database changes if something doesn't look right, no separate manual backup required.
-* **Automatic Pre-Update Backups** — plugin, theme, and core updates are backed up automatically before they run, so you're covered even if you forget to check first.
+* **Safe Update** — update any plugin from the Plugins screen, or a theme from Dashboard → Updates, with a backup taken first, so an update that breaks your site is one restore away.
 * **Update Notifications** — get emailed when an update completes, including which backup package(s) were created as a result, and suppress WordPress's own bare completion email to avoid duplicates.
 * **Polylang Compatibility** — language assignments and per-language content travel correctly, not just the raw post data.
 
@@ -46,7 +46,7 @@ Tools built for whole-site cloning are the wrong shape for a routine content dep
 No. Selective Deploy only touches the content types you choose to export (pages, menus, media, settings, etc.). Dynamic data — orders, user accounts, memberships — is never part of a deploy.
 
 = What happens if an update breaks my site? =
-A backup is taken automatically before plugin, theme, and core updates either way. If the site goes down afterward, the standalone installer can restore that backup independently of WordPress — so you're not locked out of your own recovery path even if wp-admin is inaccessible.
+Use Safe Update on the Plugins screen, or on Dashboard → Updates for a theme, and the plugin or theme is backed up before it updates. If the site goes down afterward, the standalone installer can restore that backup independently of WordPress — so you're not locked out of your own recovery path even if wp-admin is inaccessible.
 
 = Does the backup include WordPress core? =
 Not by default. The standalone installer can fetch the matching WordPress core version on restore, keeping backup packages smaller and faster to create.
@@ -63,7 +63,28 @@ Selective Deploy's settings groups (WordPress Settings, Widgets, Divi, User Role
 
 If a plugin's settings matter for your dev-to-live workflow and it stores them in a custom table, move that data with a Full Backup, or change the setting directly on the live site.
 
+= Which database tables does a Full Backup include? =
+Every table that belongs to this site — the ones whose names start with the site's table prefix (usually wp_), including tables created by your plugins. If several sites share one database, the other sites' tables are never included. A plugin that creates its tables without the WordPress prefix (rare, and against WordPress's own guidelines) won't be backed up.
+
+= Can someone download my backups from the web? =
+Backups are stored in wp-content/deployguard-packages/. On Apache and LiteSpeed, DeployGuard blocks web access to that folder automatically. Every backup's file name also ends in a random code, so it can't be found by guessing.
+
+On nginx, which ignores those Apache rules, ask your host to add this to the site's server block so the folders can't be reached at all:
+
+`location ~* ^/wp-content/deployguard-(packages|imports|tmp|quarantine)/ { deny all; }`
+
 == Changelog ==
+
+= 1.8.83 =
+* Fix: Deployed site logos now show on the destination, and Rollback puts the previous logo back.
+* Fix: Deployed pages keep their images when the destination stores uploads in a different folder.
+* Fix: An import that loses its package file part-way now stops and puts the settings back, instead of finishing with nothing restored.
+* Fix: Large exports are no longer stopped by a false "export has stalled" warning.
+* Change: Clearer messages when an import can no longer be applied, and when settings use images that aren't included or are missing.
+* Change: With automatic backups on, the normal Update buttons now show the backup running first; single-file plugins update without one.
+
+= 1.8.82 =
+* Fix: Menu imports are now all-or-nothing: if an import fails part-way, your site keeps its existing menus and content instead of being left with no menus.
 
 = 1.8.81 =
 * Housekeeping: Internal maintenance.

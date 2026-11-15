@@ -630,13 +630,53 @@ class DeployTracker
      *        whole-baseline reset) — harmless, since those never set
      *        media_mode to 'related' in the first place.
      */
-    public function updateAfterExport(ExportJob $job, array $exported_attachment_ids = []): void
+    /**
+     * Fingerprints of every setting in $option_groups as they are right now
+     * (name => hash). ExportManager::init() takes this when an export STARTS
+     * and hands it back to updateAfterExport() when it finishes — see that
+     * method's $as_of/$settings_hashes parameters.
+     *
+     * @param string[] $option_groups
+     * @return array<string,string>
+     */
+    public function settingsHashesNow(array $option_groups): array
+    {
+        $exporter   = new SqlExporter();
+        $groups_def = OptionsWhitelist::getGroups();
+        $names      = [];
+        foreach ($option_groups as $slug) {
+            if (!in_array($slug, self::SETTINGS_GROUPS, true) || !isset($groups_def[$slug])) {
+                continue;
+            }
+            foreach ($exporter->getGroupedOptionNames([$slug])[$slug] ?? [] as $name) {
+                $names[$name] = true;
+            }
+        }
+        return empty($names) ? [] : $this->hashOptionValues(array_map('strval', array_keys($names)));
+    }
+
+    /**
+     * (continued) $as_of and $settings_hashes are the moment the export
+     * STARTED and the settings fingerprints taken then (settingsHashesNow()).
+     * The baseline must describe what is in the package, not the site at the
+     * moment the build finished: an export can run for minutes, and a post
+     * or setting saved meanwhile is not in the package. Stamping the finish
+     * time marked it deployed, so it never showed as changed (audit P4-M1).
+     * Anything touched after $as_of now stays "changed" — at worst something
+     * that did make it into the package is offered once more. Both default
+     * to "now" for the explicit reset actions (resetAll() and the Tracking
+     * panel's baseline buttons), which mean exactly that.
+     *
+     * @param int|null                  $as_of
+     * @param array<string,string>|null $settings_hashes
+     */
+    public function updateAfterExport(ExportJob $job, array $exported_attachment_ids = [], ?int $as_of = null, ?array $settings_hashes = null): void
     {
         $stored   = $this->getStored();
         $current  = $stored['current'] ?? [];
         $previous = $current; // whole snapshot — one level of undo
 
-        $now = time();
+        $now = ($as_of !== null && $as_of > 0) ? min($as_of, time()) : time();
 
         // Mirrors the options narrowing below (and the per-slug plugin/theme
         // narrowing further down): a job narrowed to specific IDs — every
@@ -706,7 +746,8 @@ class DeployTracker
                 $current,
                 $job->option_groups,
                 !empty($job->options_keys) ? array_flip($job->options_keys) : null,
-                $now
+                $now,
+                $settings_hashes
             );
         }
 
@@ -723,7 +764,9 @@ class DeployTracker
             $all_plugin_versions = $this->currentPluginVersions();
             // Baselined alongside the version map (same narrowing) — see
             // diffMainFileMtimes()'s docblock for what this activates.
-            $all_plugin_mtimes = $this->currentMainFileMtimes($this->pluginMainFiles());
+            // Capped at $now (the export's start): a main file replaced while
+            // the export ran must still read as newer than its baseline.
+            $all_plugin_mtimes = $this->capMtimes($this->currentMainFileMtimes($this->pluginMainFiles()), $now);
             if (!empty($job->plugin_slugs)) {
                 $this->baselineSlugVersions($current, 'plugins', 'plugin_mtimes', $all_plugin_versions, $all_plugin_mtimes, $job->plugin_slugs);
             } else {
@@ -747,12 +790,21 @@ class DeployTracker
             $this->baselineSlugVersions(
                 $current, 'themes', 'theme_mtimes',
                 $this->currentThemeVersions(),
-                $this->currentMainFileMtimes($this->themeMainFiles()),
+                $this->capMtimes($this->currentMainFileMtimes($this->themeMainFiles()), $now),
                 $job->theme_slugs
             );
         }
 
         update_option(self::OPTION_KEY, ['current' => $current, 'previous' => $previous], false);
+    }
+
+    /**
+     * @param array<string,int> $mtimes
+     * @return array<string,int> each value no later than $cap
+     */
+    private function capMtimes(array $mtimes, int $cap): array
+    {
+        return array_map(static fn(int $m): int => min($m, $cap), $mtimes);
     }
 
     /**
@@ -767,7 +819,7 @@ class DeployTracker
      *                                                   up front — only its exact name, filtered via $narrowed_names below).
      * @param array<string,mixed>|null  $narrowed_names name => anything (array_flip'd); null = whole group advances
      */
-    private function baselineSettings(array &$current, array $option_groups, ?array $narrowed_names, int $now): void
+    private function baselineSettings(array &$current, array $option_groups, ?array $narrowed_names, int $now, ?array $known_hashes = null): void
     {
         $exporter   = new SqlExporter();
         $groups_def = OptionsWhitelist::getGroups();
@@ -786,7 +838,15 @@ class DeployTracker
             if (empty($names)) {
                 continue;
             }
-            $new_hashes = $this->hashOptionValues($names);
+            // $known_hashes (taken when the export started) wins over a fresh
+            // read. A name it doesn't have (a setting created since) gets no
+            // hash at all, so it keeps showing as changed.
+            $new_hashes = $known_hashes !== null
+                ? array_intersect_key($known_hashes, array_flip($names))
+                : $this->hashOptionValues($names);
+            if ($known_hashes !== null && empty($new_hashes)) {
+                continue;
+            }
             $current['settings'][$slug] = [
                 'timestamp' => $now,
                 'hashes'    => $narrowed_names !== null

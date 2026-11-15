@@ -81,6 +81,7 @@
     var STALL_FLOOR_MS        = 90000;  // never call it stalled sooner than 90s of zero visible change
     var STALL_CEILING_MS      = 600000; // never make the threshold longer than 10 minutes
     var lastProgressFingerprint = null; // last tick's [progress, tick, next_tick, message(s)] snapshot
+    var rowsWrittenTotal        = 0;    // running sum of every tick's data.rows - see progressFingerprint()
     var lastProgressChangeAt    = null; // Date.now() the fingerprint last actually changed
     var tickRequestSentAt       = null; // Date.now() the in-flight tick request was sent
     var wizardMode       = false;
@@ -411,7 +412,7 @@
         var optEls = Array.from(document.querySelectorAll('.deployguard-option-group:checked'));
         if (optEls.length) {
             var groupNames = optEls.map(function (el) {
-                var container = el.closest('tr') || el.closest('label');
+                var container = el.closest('.deployguard-option-row') || el.closest('label');
                 var strong = container ? container.querySelector('strong') : null;
                 return strong ? strong.textContent.trim() : el.value;
             });
@@ -2922,6 +2923,7 @@
         // leftover Check Status/Cancel Export buttons) leak into this one.
         tickDurations = [];
         lastProgressFingerprint = null;
+        rowsWrittenTotal = 0;
         lastProgressChangeAt = null;
         removeStallActions();
         ajax('deployguard_export_init', job, function (data) {
@@ -2956,6 +2958,7 @@
         ajax('deployguard_export_tick', { job_id: jobId }, function (data) {
             pollRetryCount = 0;
             recordTickDuration(Date.now() - tickRequestSentAt);
+            rowsWrittenTotal += Number(data.rows) || 0;
             var msgs = Array.isArray(data.messages) ? data.messages : (data.message ? [data.message] : []);
             updateProgress(data.progress || 0);
             msgs.forEach(function (m) { if (m) { logLine(m); } });
@@ -3067,7 +3070,12 @@
         // every other tick type, which is fine — a value that's merely absent
         // is still a real difference from a real number, so this can't ever
         // make some OTHER tick type's fingerprint falsely look unchanged.
-        return JSON.stringify([data.progress, data.tick, data.next_tick, data.message, data.messages, data.scanned]);
+        // rowsWrittenTotal: a long table (e.g. 300k post meta rows in a
+        // Selective Deploy) sends the same progress%, tick and "Exporting post
+        // meta…" message on every tick, so without it a healthy export was
+        // declared stalled after ~90s and polling stopped (manual test P5-M3).
+        // Every database tick reports the rows it wrote; any rows = progress.
+        return JSON.stringify([data.progress, data.tick, data.next_tick, data.message, data.messages, data.scanned, rowsWrittenTotal]);
     }
 
     function formatDuration(ms) {

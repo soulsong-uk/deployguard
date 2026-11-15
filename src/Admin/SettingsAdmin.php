@@ -62,6 +62,7 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
         add_action('admin_post_deployguard_save_plugin_integrity', [$this, 'savePluginIntegrity']);
         add_action('admin_post_deployguard_save_admin_account_reset', [$this, 'saveAdminAccountReset']);
+        add_action('admin_post_deployguard_save_installer_security', [$this, 'saveInstallerSecurity']);
         add_action('admin_post_deployguard_save_uninstall', [$this, 'saveUninstall']);
         add_action('admin_post_deployguard_save_deploy_tracking', [$this, 'saveDeployTracking']);
         add_action('admin_post_deployguard_reset_deploy_baseline', [$this, 'resetDeployBaseline']);
@@ -126,6 +127,8 @@ class SettingsAdmin
             'deployguard_daily_summary',
             'deployguard_uninstall',
             'deployguard_admin_account_reset',
+            'deployguard_installer_security',
+            'deployguard_plugin_integrity',
         ] as $option) {
             delete_option($option);
         }
@@ -168,34 +171,11 @@ class SettingsAdmin
         $found = [];
         $seen  = [];
 
-        $installer_php = ABSPATH . 'dg-installer.php';
-        if (is_file($installer_php)) {
-            $found[] = ['type' => 'file', 'name' => 'dg-installer.php', 'path' => $installer_php, 'size' => (int) filesize($installer_php)];
-            $seen[$installer_php] = true;
-        }
-
-        // Also catches the Packages screen's per-package download naming
-        // convention (<package>.dg.zip-dg-installer.php /
-        // <package>.deployguard.zip-dg-installer.php — see ExportAjax::
-        // download_installer()'s $download_name), which the bare exact-path
-        // check above can never match. Deduped against it so the plain
-        // dg-installer.php isn't listed twice.
-        foreach (glob(ABSPATH . '*dg-installer.php') ?: [] as $file) {
-            if (isset($seen[$file])) {
-                continue;
-            }
-            $found[] = ['type' => 'file', 'name' => basename($file), 'path' => $file, 'size' => (int) filesize($file)];
-            $seen[$file] = true;
-        }
-
-        // An admin can freely rename the downloaded loader after saving it
-        // (e.g. to tell several client sites' installers apart at a glance
-        // when they all end up in the same downloads folder) — confirmed
-        // live: a real site had one saved as "dg-installer-mem.php", which
-        // matches neither naming convention above (both only ever match a
-        // filename ENDING in "dg-installer.php"; a prefix-style rename like
-        // that is invisible to them), so it never showed up here at all.
-        // Content-sniffed instead: ExportAjax::buildInstallerLoaderSource()'s
+        // Installer loaders, found by content rather than name: downloads
+        // are named <package>-dg-installer-<token>.php, but a loader may also
+        // have been renamed (confirmed live: "dg-installer-mem.php"), and a
+        // name-only match could list an unrelated file of the admin's.
+        // ExportAjax::buildInstallerLoaderSource()'s
         // generated source is small and byte-identical on every download
         // regardless of what it's later renamed to, so a couple of stable,
         // distinctive strings from it reliably identify the file under any
@@ -212,9 +192,13 @@ class SettingsAdmin
             }
         }
 
-        $installer_dir = ABSPATH . 'dg-installer';
-        if (is_dir($installer_dir)) {
-            $found[] = ['type' => 'dir', 'name' => 'dg-installer/', 'path' => $installer_dir, 'size' => self::dirSize($installer_dir)];
+        // The loader extracts into dg-installer-<token>/; a hand-extracted
+        // copy is plain dg-installer/ (or whatever the person renamed it to,
+        // which must still start dg-installer- to run).
+        foreach (glob(ABSPATH . 'dg-installer*', GLOB_ONLYDIR) ?: [] as $installer_dir) {
+            if (!is_link($installer_dir) && is_file($installer_dir . '/bootstrap.php')) {
+                $found[] = ['type' => 'dir', 'name' => basename($installer_dir) . '/', 'path' => $installer_dir, 'size' => self::dirSize($installer_dir)];
+            }
         }
 
         foreach (array_merge(glob(ABSPATH . '*.dg.zip') ?: [], glob(ABSPATH . '*.deployguard.zip') ?: []) as $zip) {
@@ -319,6 +303,7 @@ class SettingsAdmin
             'themes'           => !empty($_POST['deployguard_ab_themes']),
             'core'             => !empty($_POST['deployguard_ab_core']),
             'block_on_failure' => !empty($_POST['deployguard_ab_block_on_failure']),
+            'bundle_plugin_files' => !empty($_POST['deployguard_ab_bundle_plugin_files']),
             'retention_days'   => max(0, absint($_POST['deployguard_ab_retention_days'] ?? 0)),
         ]);
 
@@ -624,6 +609,29 @@ class SettingsAdmin
 
         wp_safe_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * Settings → Security → "Require the database password to run the
+     * installer". Read by ManifestBuilder when a package is exported and
+     * baked into that package's installer, since the installer itself runs
+     * where this site's settings can't be read.
+     */
+    public function saveInstallerSecurity(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_installer_security_nonce')) {
+            wp_die('Unauthorized');
+        }
+
+        update_option('deployguard_installer_security', [
+            'require_db_password' => !empty($_POST['deployguard_installer_require_db_password']),
+        ], false);
+
+        wp_safe_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => 'security', 'updated' => '1'],
             admin_url('admin.php')
         ));
         exit;

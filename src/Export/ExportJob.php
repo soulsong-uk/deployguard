@@ -109,6 +109,11 @@ class ExportJob
 
     // Theme Backup mode: back up specific theme directories before updating them.
     public bool   $theme_backup       = false;
+
+    // Pro: a pre-update backup made through the Plugins/Updates screens' own
+    // Update buttons while automatic backups are on (safe-update.js). Marks the
+    // package automatic (.meta 'auto'), like AutoBackupHooks' own backups.
+    public bool   $auto_backup        = false;
     public array  $theme_backup_slugs = []; // directory names, e.g. ['twentytwenty', 'divi']
 
     // Core Backup mode: back up wp-admin and wp-includes before a core update.

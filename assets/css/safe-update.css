@@ -1,0 +1,164 @@
+/* DEPLOYGUARD Safe Update — modal overlay */
+
+.deployguard-su-locked {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+#deployguard-su-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 999999;
+    background: rgba(0, 0, 0, 0.65);
+    align-items: center;
+    justify-content: center;
+}
+
+#deployguard-su-overlay.deployguard-su-open {
+    display: flex;
+}
+
+#deployguard-su-dialog {
+    background: #fff;
+    border-radius: 4px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+    width: 560px;
+    max-width: 95vw;
+    padding: 24px 28px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+#deployguard-su-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: #1d2327;
+}
+
+#deployguard-su-status {
+    font-size: 13px;
+    color: #50575e;
+    min-height: 18px;
+}
+
+#deployguard-su-bar-wrap {
+    background: #dcdcde;
+    border-radius: 3px;
+    height: 8px;
+    overflow: hidden;
+}
+
+#deployguard-su-bar {
+    height: 100%;
+    width: 0;
+    background: #2271b1;
+    border-radius: 3px;
+    transition: width 0.3s ease;
+}
+
+#deployguard-su-log {
+    background: #f6f7f7;
+    border: 1px solid #dcdcde;
+    border-radius: 3px;
+    padding: 10px 12px;
+    height: 160px;
+    overflow-y: auto;
+    font-family: monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #1d2327;
+}
+
+#deployguard-su-log p {
+    margin: 0 0 2px;
+}
+
+#deployguard-su-log p.deployguard-su-error {
+    color: #d63638;
+}
+
+#deployguard-su-log p.deployguard-su-success {
+    color: #00a32a;
+}
+
+#deployguard-su-footer {
+    display: flex;
+    justify-content: flex-end;
+}
+
+#deployguard-su-close {
+    background: #2271b1;
+    border: none;
+    border-radius: 3px;
+    color: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    padding: 6px 16px;
+}
+
+#deployguard-su-close:disabled {
+    background: #a7aaad;
+    cursor: not-allowed;
+}
+
+/* Backup checkbox added to each update row */
+.deployguard-backup-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: #50575e;
+    margin-top: 6px;
+    cursor: pointer;
+}
+
+/* Safe Update's "Bundle plugin files" toggle — reuses .deployguard-backup-label's
+   sizing/colour, but this checkbox sits inline beside a link (inside WP's own
+   .plugin-update-tr notice) or beside a button (inside .deployguard-su-btn-wrap),
+   never stacked under a table-cell description like the theme row's checkbox, so
+   the top margin is dropped and a left gutter added instead. */
+.deployguard-bundle-label {
+    margin-top: 0;
+    margin-left: 8px;
+    vertical-align: middle;
+}
+
+.deployguard-backup-label input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+}
+
+/* "Safe Update X" button — sits inside p.submit alongside the native submit,
+   or inline next to an update-now link on plugins.php */
+.deployguard-su-btn-wrap {
+    display: inline-block;
+    margin-left: 8px;
+}
+
+.deployguard-su-btn-wrap--before {
+    margin-left: 0;
+    margin-right: 8px;
+    vertical-align: top; /* keeps the native button level with Safe Update, not the checkbox below it */
+}
+
+/* Directly under the Safe Update button, sharing its left edge. */
+.deployguard-su-btn-wrap .deployguard-bundle-label {
+    display: block;
+    margin: 4px 0 0;
+}
+
+.deployguard-su-safe-btn.button {
+    vertical-align: middle;
+}
+
+/* plugins.php — "Safe Update" inline link, matches WP's own update-now link style */
+a.deployguard-su-inline-link {
+    text-decoration: none;
+}
+
+a.deployguard-su-inline-link:hover {
+    text-decoration: underline;
+}

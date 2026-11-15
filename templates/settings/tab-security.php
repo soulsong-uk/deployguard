@@ -1,10 +1,12 @@
 <?php
 /**
- * Settings screen — "Security" tab content (hidden-plugin detection).
- * Required from templates/settings/index.php, which computes every local
- * variable used below ($deployguard_is_pro, $deployguard_pro_badge,
- * $plugin_integrity_enabled, $plugin_integrity_email, $plugin_integrity_quarantine)
- * before the tab switch.
+ * Settings screen — "Security" tab content (hidden-plugin detection,
+ * standalone installer protection, admin account reset). Required from
+ * templates/settings/index.php, which computes every local variable used
+ * below ($deployguard_is_pro, $deployguard_pro_badge, $plugin_integrity_enabled,
+ * $plugin_integrity_email, $plugin_integrity_quarantine,
+ * $installer_require_db_password, $admin_account_reset_enabled) before the
+ * tab switch.
  *
  * The offenders/quarantine lists themselves are populated client-side via
  * AJAX (assets/js/settings.js) rather than PHP-rendered here — a scan is a
@@ -14,7 +16,8 @@
  */
 defined('ABSPATH') || exit;
 ?>
-<div class="deployguard-card">
+<div class="deployguard-card deployguard-card--columns">
+    <div class="deployguard-section-group deployguard-section-group--joined">
     <div class="deployguard-section">
         <p class="deployguard-option-section"><?php esc_html_e('Hidden Plugin Detection', 'deployguard'); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
         <p class="description">
@@ -88,6 +91,29 @@ defined('ABSPATH') || exit;
         <div id="deployguard-security-quarantine-list" style="margin-top:12px"></div>
     </div>
     <?php endif; ?>
+    </div>
+
+    <div class="deployguard-section-group">
+    <div class="deployguard-section">
+        <p class="deployguard-option-section"><?php esc_html_e('Standalone Installer Protection', 'deployguard'); ?></p>
+        <p class="description">
+            <?php esc_html_e('While a restore is waiting to run, the standalone installer sits on your server. Its download name and folder include a random code, so nobody can find it by guessing — that\'s the protection by default.', 'deployguard'); ?>
+        </p>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <?php wp_nonce_field('deployguard_installer_security_nonce'); ?>
+            <input type="hidden" name="action" value="deployguard_save_installer_security" />
+
+            <label>
+                <input type="checkbox" name="deployguard_installer_require_db_password" value="1" <?php checked($installer_require_db_password); ?> />
+                <?php esc_html_e('Also require this site\'s database password to run the installer', 'deployguard'); ?>
+            </label>
+            <p class="description">
+                <?php esc_html_e('Even someone who learns the installer\'s address can\'t start a restore without the DB_PASSWORD value from wp-config.php. Applies to packages you export after saving, and only when restoring onto a server where WordPress already exists — on an empty server there is no password to check against, so the random address is the protection there.', 'deployguard'); ?>
+            </p>
+
+            <p style="margin-top:16px"><?php submit_button(__('Save Security Settings', 'deployguard'), 'primary', 'submit', false); ?></p>
+        </form>
+    </div>
 
     <div class="deployguard-section">
         <p class="deployguard-option-section"><?php esc_html_e('Admin Account Reset on Restore', 'deployguard'); ?><?php echo $deployguard_pro_badge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- see $deployguard_pro_badge's own definition above ?></p>
@@ -117,5 +143,6 @@ defined('ABSPATH') || exit;
             <p style="margin-top:16px"><?php submit_button(__('Save Security Settings', 'deployguard'), 'primary', 'submit', false); ?></p>
         </form>
         <?php endif; ?>
+    </div>
     </div>
 </div>

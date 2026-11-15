@@ -158,6 +158,11 @@ class FileImporter
         }
 
         $extracted = 0;
+        // Files that couldn't be written (or were refused as unsafe paths) —
+        // reported back so the restore says what's missing (audit M2), not
+        // silently skipped while still reporting success.
+        $failed       = 0;
+        $failed_paths = [];
         $dest_base = rtrim($dest_base, '/\\');
         $start     = microtime(true);
 
@@ -171,7 +176,10 @@ class FileImporter
             // "../" and escapes $dest_base. Legitimate package entries never
             // contain a '..' segment.
             $rel = ltrim(str_replace(["\0", '\\'], ['', '/'], $rel), '/');
-            if ($rel === '' || in_array('..', explode('/', $rel), true)) { continue; }
+            if ($rel === '' || in_array('..', explode('/', $rel), true)) {
+                self::noteFailure($failed, $failed_paths, (string) $rel);
+                continue;
+            }
 
             $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
             $dir  = dirname($dest);
@@ -179,15 +187,20 @@ class FileImporter
 
             // Use streaming to avoid loading large files (Divi, .mo files, etc.) into PHP memory.
             $name = $zip->getNameIndex($index);
-            if ($name === false) { continue; }
-            $stream = $zip->getStream($name);
-            if ($stream !== false) {
-                $fp = @fopen($dest, 'wb');
-                if ($fp) {
-                    stream_copy_to_stream($stream, $fp);
-                    fclose($fp);
+            $stream = $name !== false ? $zip->getStream($name) : false;
+            $fp     = $stream !== false ? @fopen($dest, 'wb') : false;
+            if ($stream !== false && $fp) {
+                $copied = stream_copy_to_stream($stream, $fp);
+                $closed = fclose($fp);
+                if ($copied === false || !$closed) {
+                    self::noteFailure($failed, $failed_paths, $rel);
+                } else {
                     $extracted++;
                 }
+            } else {
+                self::noteFailure($failed, $failed_paths, $rel);
+            }
+            if ($stream !== false) {
                 fclose($stream);
             }
 
@@ -197,11 +210,24 @@ class FileImporter
         $zip->close();
 
         return [
-            'extracted'  => $extracted,
-            'new_offset' => $offset,
-            'done'       => ($offset >= $total),
-            'total'      => $total,
+            'extracted'    => $extracted,
+            'failed'       => $failed,
+            'failed_paths' => $failed_paths,
+            'new_offset'   => $offset,
+            'done'         => ($offset >= $total),
+            'total'        => $total,
         ];
+    }
+
+    /** How many failed paths are kept as examples for the finished screen. */
+    public const MAX_FAILED_PATHS = 5;
+
+    private static function noteFailure(int &$failed, array &$failed_paths, string $rel): void
+    {
+        $failed++;
+        if (count($failed_paths) < self::MAX_FAILED_PATHS) {
+            $failed_paths[] = $rel;
+        }
     }
 
     public function canUseSystemUnzip(): bool
@@ -237,13 +263,20 @@ class FileImporter
             return ['success' => false, 'count' => 0, 'error' => 'Extracted prefix not found: ' . $prefix];
         }
 
-        $count = $this->copyDir($src, rtrim($dest_base, '/\\'));
+        $failed       = 0;
+        $failed_paths = [];
+        $count = $this->copyDir($src, rtrim($dest_base, '/\\'), '', $failed, $failed_paths);
         Fs::delete($extract_dir, true);
 
-        return ['success' => true, 'count' => $count, 'error' => null];
+        return ['success' => true, 'count' => $count, 'failed' => $failed, 'failed_paths' => $failed_paths, 'error' => null];
     }
 
-    private function copyDir(string $src, string $dest): int
+    /**
+     * Moves (or copies) everything under $src into $dest. Anything that
+     * can't be placed is counted in $failed (audit M2) rather than silently
+     * left out. Symlinks unzip created are never followed or placed.
+     */
+    private function copyDir(string $src, string $dest, string $rel_base, int &$failed, array &$failed_paths): int
     {
         $count = 0;
         if (!is_dir($dest)) { wp_mkdir_p($dest); }
@@ -252,17 +285,22 @@ class FileImporter
             if ($item === '.' || $item === '..') { continue; }
             $from = $src . '/' . $item;
             $to   = $dest . '/' . $item;
+            $rel  = ltrim($rel_base . '/' . $item, '/');
 
-            if (is_dir($from)) {
+            if (is_link($from)) {
+                self::noteFailure($failed, $failed_paths, $rel);
+            } elseif (is_dir($from)) {
                 // Try atomic move first (same filesystem); fall back to recursive copy.
                 if (!is_dir($to) && Fs::move($from, $to)) {
                     $count++;
                 } else {
-                    $count += $this->copyDir($from, $to);
+                    $count += $this->copyDir($from, $to, $rel, $failed, $failed_paths);
                 }
             } else {
                 if (Fs::move($from, $to) || @copy($from, $to)) {
                     $count++;
+                } else {
+                    self::noteFailure($failed, $failed_paths, $rel);
                 }
             }
         }

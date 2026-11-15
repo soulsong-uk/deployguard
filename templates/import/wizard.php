@@ -21,11 +21,16 @@ defined('ABSPATH') || exit; ?>
     <!-- Step 1: Upload -->
     <div id="deployguard-step-1" class="deployguard-step">
         <h2><?php esc_html_e('Step 1: Upload Package', 'deployguard'); ?></h2>
-        <p id="deployguard-file-input-desc"><?php esc_html_e('Upload a .deployguard.zip package created by DeployGuard.', 'deployguard'); ?></p>
+        <p id="deployguard-file-input-desc"><?php esc_html_e('Upload a .dg.zip package created by DeployGuard.', 'deployguard'); ?></p>
         <input type="file" id="deployguard-file-input" accept=".zip" aria-labelledby="deployguard-file-input-desc" />
-        <button id="deployguard-btn-upload" class="button button-primary" disabled>
-            <?php esc_html_e('Upload &rarr;', 'deployguard'); ?>
-        </button>
+        <!-- The browser's own file box cuts long package names short, so the full
+             name of the chosen file is shown here (import-wizard.js). -->
+        <p id="deployguard-selected-file" class="description" style="display:none;margin:8px 0 0;overflow-wrap:anywhere"></p>
+        <p style="margin:20px 0 0">
+            <button id="deployguard-btn-upload" class="button button-primary" disabled>
+                <?php esc_html_e('Upload &rarr;', 'deployguard'); ?>
+            </button>
+        </p>
         <div id="deployguard-upload-progress" style="display:none">
             <p><?php esc_html_e('Uploading…', 'deployguard'); ?></p>
         </div>
@@ -38,21 +43,27 @@ defined('ABSPATH') || exit; ?>
 
         <!-- Import options — shown for selective deploy only -->
         <div id="deployguard-import-options-wrap" style="display:none">
-            <table class="form-table">
-                <tr>
-                    <th><?php esc_html_e('Conflict Strategy', 'deployguard'); ?></th>
-                    <td>
-                        <select id="deployguard-conflict-strategy">
-                            <option value="overwrite_by_slug"><?php esc_html_e('Overwrite by slug (recommended)', 'deployguard'); ?></option>
-                            <option value="overwrite_by_id"><?php esc_html_e('Overwrite by ID', 'deployguard'); ?></option>
-                            <option value="skip_existing"><?php esc_html_e('Skip existing', 'deployguard'); ?></option>
-                            <option value="create_new"><?php esc_html_e('Create as new draft', 'deployguard'); ?></option>
+            <div class="deployguard-option-rows">
+                <div class="deployguard-option-row">
+                    <p class="deployguard-option-section"><?php esc_html_e('Conflict Strategy', 'deployguard'); ?></p>
+                    <div class="deployguard-option-value">
+                        <!-- Each option's data-summary is the one-line summary shown beside
+                             the dropdown (#deployguard-strategy-summary, updated by
+                             import-wizard.js on change); the full explanation is in the
+                             collapsible "What Conflict Strategy does" below. -->
+                        <select id="deployguard-conflict-strategy" aria-describedby="deployguard-strategy-summary">
+                            <option value="overwrite_by_slug" data-summary="<?php esc_attr_e('Updates pages with the same web address; adds the rest.', 'deployguard'); ?>"><?php esc_html_e('Overwrite by slug (recommended)', 'deployguard'); ?></option>
+                            <option value="overwrite_by_id" data-summary="<?php esc_attr_e('Updates the page with the same ID (same kind of content only); adds the rest.', 'deployguard'); ?>"><?php esc_html_e('Overwrite by ID', 'deployguard'); ?></option>
+                            <option value="skip_existing" data-summary="<?php esc_attr_e('Leaves existing pages alone; adds only new ones.', 'deployguard'); ?>"><?php esc_html_e('Skip existing', 'deployguard'); ?></option>
+                            <option value="create_new" data-summary="<?php esc_attr_e('Adds everything as new drafts; changes nothing that exists.', 'deployguard'); ?>"><?php esc_html_e('Create as new draft', 'deployguard'); ?></option>
                         </select>
-                    </td>
-                </tr>
-                <tr>
-                    <th><?php esc_html_e('What Conflict Strategy does', 'deployguard'); ?></th>
-                    <td>
+                        <span id="deployguard-strategy-summary" class="description deployguard-strategy-summary"><?php esc_html_e('Updates pages with the same web address; adds the rest.', 'deployguard'); ?></span>
+                    </div>
+                </div>
+                <div class="deployguard-option-row">
+                    <div class="deployguard-option-value">
+                        <details class="deployguard-details">
+                        <summary><?php esc_html_e('What Conflict Strategy does', 'deployguard'); ?></summary>
                         <!-- Conflict Strategy explainer — what each option actually does, what it
                              does/doesn't cover, and the cross-site risk warning. Placed directly
                              under the dropdown (its own table row, right after Conflict Strategy's
@@ -71,8 +82,8 @@ defined('ABSPATH') || exit; ?>
                                 </ul>
                             </div>
                             <p class="description deployguard-strategy-desc" data-strategy="overwrite_by_id" style="margin:0 0 10px;display:none">
-                                <strong><?php esc_html_e('If', 'deployguard'); ?></strong>
-                                <?php esc_html_e('no slug matching at all — whatever ID the incoming post had on the source site is written straight over the destination post with that same ID, whatever that happens to be. Related data is not fixed up afterward.', 'deployguard'); ?>
+                                <strong><?php esc_html_e('Overwrite by ID:', 'deployguard'); ?></strong>
+                                <?php esc_html_e('no slug matching — each incoming post replaces the post with the same ID on this site, but only if it\'s the same kind of content (a page over a page). If something different has that ID here, such as an order or a product, it\'s left alone and the incoming post is added with a new ID. Related data is not fixed up afterward.', 'deployguard'); ?>
                             </p>
                             <p class="description deployguard-strategy-desc" data-strategy="skip_existing" style="margin:0 0 10px;display:none">
                                 <strong><?php esc_html_e('Skip existing:', 'deployguard'); ?></strong>
@@ -91,35 +102,40 @@ defined('ABSPATH') || exit; ?>
                                 </ul>
                             </div>
                         </div>
-                    </td>
-                </tr>
-                <tr>
-                    <th><?php esc_html_e('Author Mapping', 'deployguard'); ?></th>
-                    <td>
+                        </details>
+                    </div>
+                </div>
+                <div class="deployguard-option-row">
+                    <p class="deployguard-option-section"><?php esc_html_e('Author Mapping', 'deployguard'); ?></p>
+                    <div class="deployguard-option-value">
                         <select id="deployguard-author-strategy">
                             <option value="map_to_admin"><?php esc_html_e('Map all to admin (recommended)', 'deployguard'); ?></option>
                             <option value="preserve_by_login"><?php esc_html_e('Match by username', 'deployguard'); ?></option>
                             <option value="preserve_id"><?php esc_html_e('Preserve original author IDs', 'deployguard'); ?></option>
                         </select>
-                    </td>
-                </tr>
-            </table>
+                    </div>
+                </div>
+            </div>
 
             <!-- Cross-site risk warning — kept in its original position, below the
                  whole table (not moved up alongside the Conflict Strategy explainer
                  above it), per explicit instruction: only the "What Conflict Strategy
                  does" explainer was meant to move under the dropdown. -->
-            <div class="notice notice-warning inline" style="max-width:720px;margin-left:auto;margin-right:auto">
+            <div class="notice notice-warning inline deployguard-same-site-warning" style="max-width:720px;margin-left:auto;margin-right:auto">
                 <p>
+                    <span class="deployguard-warning-label"><span class="dashicons dashicons-warning" aria-hidden="true"></span><?php esc_html_e('Warning:', 'deployguard'); ?></span>
                     <strong><?php esc_html_e('DeployGuard is primarily designed for deploying environments of the same site.', 'deployguard'); ?></strong>
                     <?php esc_html_e('It assumes the package came from your own dev/staging copy of this site, where a matching slug reliably means "the same page."', 'deployguard'); ?>
                 </p>
-                <p>
-                    <?php esc_html_e('If you\'re importing a package from a genuinely different, unrelated site, a matching slug is a coincidence, not the same content — "Overwrite by slug" can silently update the wrong live page, and "Overwrite by ID" can silently replace whatever unrelated content currently has that numeric ID.', 'deployguard'); ?>
-                </p>
-                <p>
-                    <?php esc_html_e('Review the conflicts listed above carefully before proceeding, and remember a selective import can be rolled back afterward if the wrong content gets overwritten.', 'deployguard'); ?>
-                </p>
+                <details class="deployguard-details">
+                    <summary><?php esc_html_e('Details', 'deployguard'); ?></summary>
+                    <p>
+                        <?php esc_html_e('If you\'re importing a package from a genuinely different, unrelated site, a matching slug is a coincidence, not the same content — "Overwrite by slug" can silently update the wrong live page, and "Overwrite by ID" can silently replace whatever unrelated content currently has that numeric ID.', 'deployguard'); ?>
+                    </p>
+                    <p>
+                        <?php esc_html_e('Review the conflicts listed above carefully before proceeding, and remember a selective import can be rolled back afterward if the wrong content gets overwritten.', 'deployguard'); ?>
+                    </p>
+                </details>
             </div>
         </div>
 
@@ -137,6 +153,28 @@ defined('ABSPATH') || exit; ?>
             <p><strong><?php esc_html_e('Theme Files to Restore', 'deployguard'); ?></strong></p>
             <p class="description"><?php esc_html_e('This package bundled the theme files below. Uncheck any you don\'t want written to this site.', 'deployguard'); ?></p>
             <div id="deployguard-theme-files-restore-list"></div>
+        </div>
+
+
+        <!-- Settings risks (audit P2-H1/H2) — filled by import-wizard.js from the analyse result -->
+        <div id="deployguard-settings-risk-wrap" style="display:none">
+            <div id="deployguard-site-flags-warning" class="notice notice-warning inline" style="display:none">
+                <p><strong><?php esc_html_e('This import changes site-wide settings:', 'deployguard'); ?></strong></p>
+                <ul id="deployguard-site-flags-list" style="margin:0 0 8px 18px;list-style:disc"></ul>
+            </div>
+            <div id="deployguard-credentials-warning" style="display:none">
+                <div class="notice notice-warning inline">
+                    <p>
+                        <strong><?php esc_html_e('This package includes settings that contain passwords, API keys or secret tokens.', 'deployguard'); ?></strong>
+                        <?php esc_html_e('Importing them replaces this site\'s own values — for example a payment gateway\'s live keys would be swapped for the source site\'s. Settings affected:', 'deployguard'); ?>
+                    </p>
+                    <ul id="deployguard-credentials-list" style="margin:0 0 8px 18px;list-style:disc"></ul>
+                </div>
+                <label>
+                    <input type="checkbox" id="deployguard-credentials-confirm" />
+                    <strong><?php esc_html_e('I understand these settings, including their passwords and keys, will replace this site\'s own.', 'deployguard'); ?></strong>
+                </label>
+            </div>
         </div>
 
         <!-- Role/capability overwrite warning — shown only when the package contains role data -->

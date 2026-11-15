@@ -205,6 +205,9 @@ class Strings
         'download_package_button' => 'Download Package',
         'download_installer_button' => 'Download Installer',
         'start_another_export_button' => 'Start Another Export',
+
+        // Safe Update (ExportAjax::ajax_init() refusing a bulk/core request on free)
+        'safe_update_free_limit' => 'Safe Update here backs up one plugin or one theme at a time. Update one item, or use the standard Update button.',
     ];
 
     public static function get(string $key): string

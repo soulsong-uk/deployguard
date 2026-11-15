@@ -23,10 +23,27 @@ class UrlReplacer
      * @param string $source_url      e.g. https://staging.example.com
      * @param string $destination_url e.g. https://live.example.com
      */
-    public function __construct(string $source_url, string $destination_url)
+    public function __construct(string $source_url, string $destination_url, string $source_uploads_url = '', string $destination_uploads_url = '')
     {
         $source      = rtrim($source_url, '/');
         $destination = rtrim($destination_url, '/');
+
+        // Uploads kept in a different folder on the two sites (an UPLOADS
+        // constant, the old upload_path setting): media is written to the
+        // destination's real uploads folder (audit P5-L1), so links in
+        // content must follow it or every deployed image is broken (manual
+        // test P5-L1). Applied after the site-address pairs, matching the
+        // source uploads address in its already-translated form.
+        $uploads_pair = self::uploadsPair($source, $destination, $source_uploads_url, $destination_uploads_url);
+        if ($uploads_pair !== null) {
+            $pairs = ($source === '' || $source === $destination)
+                ? ['search' => [], 'replace' => []]
+                : self::buildPairs([$source], $destination);
+            $pairs['search'][]  = $uploads_pair[0];
+            $pairs['replace'][] = $uploads_pair[1];
+            $this->engine = new Replace($pairs['search'], $pairs['replace']);
+            return;
+        }
 
         // No-op if source is empty or identical to destination — deliberately
         // checked BEFORE calling buildPairs() below, not inside it: this skips
@@ -72,6 +89,37 @@ class UrlReplacer
      *                               destination-matching entries are ignored.
      * @return array{search: string[], replace: string[]}
      */
+    /**
+     * The extra pair that moves links from the source's uploads folder to the
+     * destination's, or null when there is nothing to do: either address is
+     * unknown (a package made before the source recorded it), they are the
+     * same folder, or the source uploads live on another host (a CDN or
+     * offload plugin) that the site-address swap never touches.
+     *
+     * @return array{0: string, 1: string}|null [search, replace]
+     */
+    public static function uploadsPair(string $source, string $destination, string $source_uploads_url, string $destination_uploads_url): ?array
+    {
+        $src_up = rtrim($source_uploads_url, '/');
+        $dst_up = rtrim($destination_uploads_url, '/');
+        if ($src_up === '' || $dst_up === '' || $source === '' || $destination === '') {
+            return null;
+        }
+        // The source uploads address as the site-address pairs leave it.
+        $translated = null;
+        foreach ([preg_replace('/^https?/i', 'https', $source), preg_replace('/^https?/i', 'http', $source)] as $variant) {
+            if (stripos($src_up . '/', $variant . '/') === 0) {
+                $translated = $destination . substr($src_up, strlen($variant));
+                break;
+            }
+        }
+        if ($translated === null || strcasecmp($translated, $dst_up) === 0) {
+            return null;
+        }
+        // Trailing slash so "…/uploads" never matches "…/uploads-old".
+        return [$translated . '/', $dst_up . '/'];
+    }
+
     public static function buildPairs(array $source_urls, string $destination_url): array
     {
         $destination = rtrim($destination_url, '/');

@@ -48,7 +48,24 @@
     var pollInterval    = null;
     var jobActive       = false;
     var pollFailCount   = 0; // consecutive failed ticks — see poll()'s onError
+    var firstPollError  = ''; // the first error of that streak — see poll()'s onError
     var pendingDecision = false;
+    // Which confirmations the Selective start button currently needs (set
+    // when a package is analysed; see updateStartGate()).
+    var gateRoles       = false;
+    var gateCredentials = false;
+
+    /**
+     * The Selective "Start import" button is enabled only when every
+     * confirmation that's showing is ticked: roles overwrite and/or settings
+     * containing passwords or API keys.
+     */
+    function updateStartGate() {
+        var btn = document.getElementById('deployguard-btn-start-import');
+        if (!btn) { return; }
+        btn.disabled = (gateRoles && !document.getElementById('deployguard-roles-confirm').checked)
+            || (gateCredentials && !document.getElementById('deployguard-credentials-confirm').checked);
+    }
     var restoreFilename = (new URLSearchParams(window.location.search)).get('restore') || '';
     var lastPreview      = [];   // most recent selective preview rows, for the done-screen summary
     var skippedStep2     = false; // true when a single-plugin/theme backup jumped straight to Step 3
@@ -58,6 +75,17 @@
         e.preventDefault();
         e.returnValue = S.beforeUnloadWarning;
     });
+
+    // "Go to Imports Page" is where a pending decision is made (the only place
+    // after a Full Restore, whose Accept/Rollback are hidden here), so leaving
+    // through it must not trigger the "leave without finishing?" warning
+    // (found in manual test P4-H1, 2026-11-15). A running job still warns.
+    var importsLink = document.getElementById('deployguard-link-import-history');
+    if (importsLink) {
+        importsLink.addEventListener('click', function () {
+            if (!jobActive) { pendingDecision = false; }
+        });
+    }
 
     // classifyHttpError/looksLikeServerOrTimeoutError/ajax are now shared with
     // export-wizard.js — see the aliases above and util.js's own docblock. The
@@ -204,6 +232,12 @@
     // ---- Step 1: Upload ----
     document.getElementById('deployguard-file-input').addEventListener('change', function () {
         document.getElementById('deployguard-btn-upload').disabled = !this.files.length;
+        // Full name of the chosen file (the browser's own box cuts long names short).
+        var picked = document.getElementById('deployguard-selected-file');
+        if (picked) {
+            picked.textContent   = this.files.length ? S.selectedFileLabel(this.files[0].name) : '';
+            picked.style.display = this.files.length ? '' : 'none';
+        }
     });
 
     document.getElementById('deployguard-btn-upload').addEventListener('click', function () {
@@ -392,6 +426,34 @@
         var rolesConfirm = document.getElementById('deployguard-roles-confirm');
         rolesConfirm.checked = false;
         rolesWrap.style.display = hasRoles ? '' : 'none';
+        gateRoles = hasRoles;
+
+        // Settings risks (audit P2-H1/H2), from SettingsRiskScanner via the
+        // analyse response. Selective packages only — a Full Restore puts a
+        // whole site back on purpose. Filled with textContent, never HTML.
+        var isSelectivePackage = !isFullBackup && !isPluginBackup && !isThemeBackup && !isCoreBackup && !isMediaBackup;
+        var risks      = (isSelectivePackage && data.settings_risks) || {};
+        var credNames  = Object.keys(risks.credentials || {});
+        var siteFlags  = risks.site_flags || [];
+        var fillList = function (id, items) {
+            var ul = document.getElementById(id);
+            ul.textContent = '';
+            items.forEach(function (text) {
+                var li = document.createElement('li');
+                li.textContent = text;
+                ul.appendChild(li);
+            });
+        };
+        fillList('deployguard-credentials-list', credNames.map(function (name) {
+            var fields = (risks.credentials[name] || []).filter(function (f) { return f !== '(value)'; });
+            return fields.length ? name + ' (' + fields.join(', ') + ')' : name;
+        }));
+        fillList('deployguard-site-flags-list', siteFlags);
+        document.getElementById('deployguard-credentials-confirm').checked = false;
+        document.getElementById('deployguard-credentials-warning').style.display = credNames.length ? '' : 'none';
+        document.getElementById('deployguard-site-flags-warning').style.display  = siteFlags.length ? '' : 'none';
+        document.getElementById('deployguard-settings-risk-wrap').style.display  = (credNames.length || siteFlags.length) ? '' : 'none';
+        gateCredentials = credNames.length > 0;
 
         // Block Next button if any compatibility check is a hard error
         if (isFullBackup) {
@@ -423,7 +485,7 @@
         var hideOptionsWrap = isFileOnlyRestore || !hasPostContent;
         optionsWrap.style.display  = hideOptionsWrap ? 'none' : '';
         btnStart.style.display     = isFileOnlyRestore ? 'none' : '';
-        btnStart.disabled          = hasRoles;   // re-enabled by the roles-confirm checkbox below
+        updateStartGate();   // re-enabled once every shown confirmation is ticked
 
         // Plugin/theme files restore picker — for a selective package with plugins
         // included (hasPluginFiles = manifest.content.include_plugins). Themes have
@@ -447,8 +509,26 @@
             var hasAnyPluginItem = pluginFileSlugs.length > 0 || Object.keys(pluginRepoEntries).length > 0;
             pluginRestoreWrap.style.display = hasAnyPluginItem ? '' : 'none';
             themeRestoreWrap.style.display  = themeFileSlugs.length  ? '' : 'none';
-            renderPluginFileRestorePicker('deployguard-plugin-files-restore-list', 'deployguard-plugin-file-cb', 'deployguard-plugin-file-cb-all', pluginFileSlugs, pluginRepoEntries);
-            renderSlugRestoreList('deployguard-theme-files-restore-list', 'deployguard-theme-file-cb', 'deployguard-theme-file-cb-all', themeFileSlugs);
+            // "installed -> package" versions beside each item (2026-11-15):
+            // package versions from content.plugins/themes (bundled) and
+            // plugins_from_repo (fetched from WordPress.org); installed ones
+            // from ImportAjax::currentVersions() as 'plugin:<slug>'/'theme:<slug>'.
+            // Packages made before then have no versions: names only.
+            var fileVersions = { current: data.current_versions || {}, plugins: indexBySlug(m.content.plugins), themes: indexBySlug(m.content.themes) };
+            renderPluginFileRestorePicker('deployguard-plugin-files-restore-list', 'deployguard-plugin-file-cb', 'deployguard-plugin-file-cb-all', pluginFileSlugs, pluginRepoEntries, fileVersions);
+            renderSlugRestoreList('deployguard-theme-files-restore-list', 'deployguard-theme-file-cb', 'deployguard-theme-file-cb-all', themeFileSlugs, fileVersions);
+            // Pro: "Back up the plugins and themes this import replaces" (absent
+            // from the free build). Unticked each time a package is analysed;
+            // "Bundle plugin files" only matters when plugins are carried.
+            var backupWrap = document.getElementById('deployguard-backup-replaced-wrap');
+            if (backupWrap) {
+                var carriesFiles = hasAnyPluginItem || themeFileSlugs.length > 0;
+                backupWrap.style.display = carriesFiles ? '' : 'none';
+                document.getElementById('deployguard-backup-replaced').checked = false;
+                document.getElementById('deployguard-backup-bundle').checked   = false;
+                document.getElementById('deployguard-backup-bundle-row').style.display  = hasAnyPluginItem ? '' : 'none';
+                document.getElementById('deployguard-backup-bundle-desc').style.display = hasAnyPluginItem ? '' : 'none';
+            }
         }
         btnConfigure.style.display = isFileOnlyRestore ? ''     : 'none';
     }
@@ -526,7 +606,31 @@
      * {slug,name,version} objects), manifest.content.plugin_slugs/theme_slugs are
      * bare slug arrays, so one shared renderer covers both.
      */
-    function renderSlugRestoreList(containerId, cbClass, allCbId, slugs) {
+    // [{slug, name, version}, ...] -> { lower-cased slug: entry }
+    // '1' when a checkbox exists, is shown and ticked; '' otherwise (Pro-only
+    // controls are absent from the free build).
+    function checkedFlag(id) {
+        var el = document.getElementById(id);
+        if (!el || !el.checked) { return ''; }
+        var wrap = document.getElementById('deployguard-backup-replaced-wrap');
+        return (wrap && wrap.style.display === 'none') ? '' : '1';
+    }
+
+    function indexBySlug(list) {
+        var out = {};
+        (list || []).forEach(function (e) { if (e && e.slug) { out[String(e.slug).toLowerCase()] = e; } });
+        return out;
+    }
+
+    // " 5.18.0 → 5.19.0" (or "not installed → x") after an item's name, or ''
+    // when the package didn't record a version.
+    function fileVersionNote(kind, slug, packageVersion, versions) {
+        if (!versions || !packageVersion) { return ''; }
+        var current = (versions.current && versions.current[kind + ':' + slug]) || '';
+        return ' <span class="description">' + versionCompareCell(current, packageVersion) + '</span>';
+    }
+
+    function renderSlugRestoreList(containerId, cbClass, allCbId, slugs, versions) {
         var el = document.getElementById(containerId);
         if (!el) { return; }
         if (!slugs.length) {
@@ -536,7 +640,9 @@
         var html = '<p style="margin:0 0 6px"><label><input type="checkbox" id="' + allCbId + '" checked /> <strong>' + S.selectAll + '</strong></label></p>'
             + '<div style="display:flex;flex-wrap:wrap;gap:4px 20px">';
         slugs.forEach(function (slug) {
-            html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> ' + escHtml(slug) + '</label>';
+            var info = versions && versions.themes ? versions.themes[String(slug).toLowerCase()] : null;
+            html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> ' + escHtml((info && info.name) || slug)
+                + fileVersionNote('theme', slug, info && info.version, versions) + '</label>';
         });
         html += '</div>';
         el.innerHTML = html;
@@ -566,7 +672,7 @@
      * changes to cover either kind. Themes have no repo-download equivalent —
      * renderSlugRestoreList() alone still covers theme_slugs.
      */
-    function renderPluginFileRestorePicker(containerId, cbClass, allCbId, bundledSlugs, repoEntries) {
+    function renderPluginFileRestorePicker(containerId, cbClass, allCbId, bundledSlugs, repoEntries, versions) {
         var el = document.getElementById(containerId);
         if (!el) { return; }
         var repoSlugs = Object.keys(repoEntries || {});
@@ -577,13 +683,16 @@
         var html = '<p style="margin:0 0 6px"><label><input type="checkbox" id="' + allCbId + '" checked /> <strong>' + S.selectAll + '</strong></label></p>'
             + '<div style="display:flex;flex-wrap:wrap;gap:4px 20px">';
         bundledSlugs.forEach(function (slug) {
+            var info = versions && versions.plugins ? versions.plugins[String(slug).toLowerCase()] : null;
             html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> '
-                + escHtml(slug) + ' <span class="description">(' + escHtml(S.bundledBadge) + ')</span></label>';
+                + escHtml((info && info.name) || slug) + fileVersionNote('plugin', slug, info && info.version, versions)
+                + ' <span class="description">(' + escHtml(S.bundledBadge) + ')</span></label>';
         });
         repoSlugs.forEach(function (slug) {
             var name = (repoEntries[slug] && repoEntries[slug].name) || slug;
             html += '<label style="min-width:150px"><input type="checkbox" class="' + cbClass + '" value="' + escHtml(slug) + '" checked /> '
-                + escHtml(name) + ' <span class="description">(' + escHtml(S.downloadBadge) + ')</span></label>';
+                + escHtml(name) + fileVersionNote('plugin', slug, repoEntries[slug] && repoEntries[slug].version, versions)
+                + ' <span class="description">(' + escHtml(S.downloadBadge) + ')</span></label>';
         });
         html += '</div>';
         el.innerHTML = html;
@@ -689,18 +798,24 @@
     // Roles confirm checkbox gates the selective-import start button when the
     // package contains role/capability data (options apply immediately, before
     // any preview/confirm step, unlike posts/terms).
-    document.getElementById('deployguard-roles-confirm').addEventListener('change', function () {
-        document.getElementById('deployguard-btn-start-import').disabled = !this.checked;
-    });
+    document.getElementById('deployguard-roles-confirm').addEventListener('change', updateStartGate);
+    // Same for settings that hold passwords/API keys (audit P2-H1) — also
+    // required server-side (ImportAjax::ajax_init()).
+    document.getElementById('deployguard-credentials-confirm').addEventListener('change', updateStartGate);
 
     // Conflict Strategy explainer — show only the description matching the
     // currently-selected option (see templates/import/wizard.php's
     // .deployguard-strategy-desc paragraphs).
+    // Also keeps the one-line summary beside the dropdown in step (each
+    // <option>'s data-summary; the full text is in the collapsible below it).
     document.getElementById('deployguard-conflict-strategy').addEventListener('change', function () {
         var selected = this.value;
         document.querySelectorAll('.deployguard-strategy-desc').forEach(function (el) {
             el.style.display = el.getAttribute('data-strategy') === selected ? '' : 'none';
         });
+        var opt     = this.options[this.selectedIndex];
+        var summary = document.getElementById('deployguard-strategy-summary');
+        if (summary && opt) { summary.textContent = opt.getAttribute('data-summary') || ''; }
     });
 
     // Shared "start the import job & begin polling" tail for every Step-3
@@ -782,6 +897,9 @@
             conflict_strategy: document.getElementById('deployguard-conflict-strategy').value,
             author_strategy:   document.getElementById('deployguard-author-strategy').value,
             full_restore:      '',
+            settings_risk_ack: document.getElementById('deployguard-credentials-confirm').checked ? '1' : '',
+            backup_replaced_files:      checkedFlag('deployguard-backup-replaced'),
+            backup_bundle_plugin_files: checkedFlag('deployguard-backup-bundle'),
             manifest:          JSON.stringify(filteredManifest)
         });
     });
@@ -996,6 +1114,11 @@
             } else if (data.done) {
                 stopPolling();
                 importTicker.stop();
+                // Every finished import can carry warnings (rows or files that
+                // didn't make it — ImportManager::rowProblemWarnings()). The
+                // plugin/theme/core/media branches below never rendered them;
+                // branches that do call this again pass the same data.
+                renderPostImportWarnings(data.warnings);
                 // No longer relevant once the run has finished — nothing left to poll.
                 var verboseToggleWrap = document.getElementById('deployguard-verbose-toggle-wrap');
                 if (verboseToggleWrap) { verboseToggleWrap.style.display = 'none'; }
@@ -1100,6 +1223,15 @@
             // permanently freeze the wizard at whatever progress it last reached — retry
             // a few times with backoff before actually giving up and surfacing an error.
             pollFailCount++;
+            if (pollFailCount === 1) { firstPollError = err; }
+            // A retry that finds the job gone means the server already ended it
+            // (an error tick cancels and clears its state): retrying can't help,
+            // and the first error is the one that says why. Before, its message
+            // was replaced by "Import state not found or expired." (P5-H1 step 7).
+            if (pollFailCount > 1 && /Import state not found or expired/.test(err)) {
+                err           = firstPollError;
+                pollFailCount = 6;
+            }
             if (pollFailCount <= 5) {
                 pollInterval = setTimeout(poll, Math.min(2000 * pollFailCount, 10000));
                 return;
@@ -1172,14 +1304,20 @@
             + '</div>';
         matches.forEach(function (m, i) {
             var name = 'deployguard-ambig-' + m.source_id;
+            // Same creation date as the page at that ID here (ConflictResolver's
+            // same_created): almost certainly the same page renamed, so "update in
+            // place" is pre-selected. Otherwise it's most likely a different page
+            // made separately on each site, and "create as new" stays the default.
+            var sameCreated = !!m.same_created;
             html += '<div class="deployguard-list-row' + (i % 2 === 1 ? ' deployguard-row-alt' : '') + '" role="row">'
-                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong><span class="description">' + escHtml(S.postTypeNote(m.type)) + '</span></div>'
+                + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnIncoming) + '"><strong>' + escHtml(m.source_title || S.untitled) + '</strong><span class="description">' + escHtml(S.postTypeNote(m.type)) + '</span>'
+                + '<br><span class="description">' + escHtml(sameCreated ? S.ambiguousLooksRenamed : S.ambiguousLooksDifferent) + '</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnCurrentlyOnSite) + '">' + escHtml(m.live_title || S.untitled) + ' <span class="description">(ID ' + m.source_id
                 + ', slug: ' + escHtml(m.live_slug || '') + escHtml(S.postTypeNote(m.live_post_type)) + ')' + escHtml(S.trashNote(m.live_post_status)) + '</span></div>'
                 + '<div class="deployguard-col" role="cell" style="flex:1" data-label="' + escHtml(S.columnChoice) + '">'
                 + '<div role="radiogroup" aria-label="' + escHtml(S.columnChoice) + ': ' + escHtml(m.source_title || S.untitled) + '">'
-                + '<label><input type="radio" name="' + name + '" value="new" checked> ' + S.createAsNewPage + '</label><br>'
-                + '<label><input type="radio" name="' + name + '" value="merge" class="deployguard-ambig-choice" data-source-id="' + m.source_id + '"> '
+                + '<label><input type="radio" name="' + name + '" value="new"' + (sameCreated ? '' : ' checked') + '> ' + S.createAsNewPage + '</label><br>'
+                + '<label><input type="radio" name="' + name + '" value="merge" class="deployguard-ambig-choice" data-source-id="' + m.source_id + '"' + (sameCreated ? ' checked' : '') + '> '
                 + S.updateInPlace(escHtml(m.live_title || S.untitled)) + '</label>'
                 + '</div>'
                 + '</div>'
@@ -1382,10 +1520,18 @@
         var target = document.getElementById('deployguard-preview-files-note');
         if (!target) { return; }
         var lines = fileSummaryLines(m);
-        if (!lines.length) { target.innerHTML = ''; return; }
-
-        var html = '<p class="deployguard-notice deployguard-notice-info">'
-            + S.alreadyWrittenToDiskNote(lines.join(', ')) + '</p>';
+        var html  = '';
+        if (lines.length) {
+            html += '<p class="deployguard-notice deployguard-notice-info">'
+                + S.alreadyWrittenToDiskNote(lines.join(', ')) + '</p>';
+        }
+        // Settings are written during their own tick too (audit P5-H1) —
+        // unlike files, Cancel puts them back.
+        var settingsCount = (m && m.options_keys) ? m.options_keys.length : 0;
+        if (settingsCount) {
+            html += '<p class="deployguard-notice deployguard-notice-info">'
+                + S.settingsAlreadyAppliedNote(settingsCount) + '</p>';
+        }
         target.innerHTML = html;
     }
 
@@ -1749,6 +1895,10 @@
             // neither is affected by the same session risk.
             document.getElementById('deployguard-btn-accept').style.display   = 'none';
             document.getElementById('deployguard-btn-rollback').style.display = 'none';
+            // The template's default text says "Accept to finalize now, or
+            // Rollback…", which reads as if those buttons were here. On a Full
+            // Restore they're hidden (above), so say where the choice is made.
+            document.getElementById('deployguard-done-text').textContent = S.fullRestoreDoneText;
             maybeShowDiviCacheNote();
             updateProgress(100, S.restoreCompleteLabel);
             // Only real warning this path can produce today is a failed
@@ -1782,14 +1932,22 @@
         });
     });
 
-    // ---- Cancel import (pre-swap only — nothing live has been touched yet at
-    // this point, so this is a plain discard, not a rollback). Shared by both
+    // ---- Cancel import (pre-swap only). Staged tables are simply discarded,
+    // but settings and files were already written during their own ticks: the
+    // server puts the settings back (ImportManager::cancel()), files stay, and
+    // the prompt says so. Shared by both
     // the selective and full-restore preview screens, since the action is
     // identical either way — unlike Confirm, which needs a different AJAX
     // payload per import type. ----
     document.querySelectorAll('.deployguard-btn-cancel-import').forEach(function (btn) {
         btn.addEventListener('click', function () {
-            if (!confirm(S.confirmCancelImport)) { return; }
+            var cm     = manifest || {};
+            var isFull = cm.mode === 'full_backup';
+            var hasSettings = !isFull && !!(cm.options_keys && cm.options_keys.length);
+            var hasFiles    = isFull
+                ? !(cm.full_backup && cm.full_backup.include_files === false)
+                : fileSummaryLines(cm).length > 0;
+            if (!confirm(S.confirmCancelImport(hasSettings, hasFiles))) { return; }
             btn.disabled = true;
             ajax('deployguard_import_cancel', { job_id: jobId }, function () {
                 window.location.href = deployguard.admin_url + 'admin.php?page=deployguard-import';

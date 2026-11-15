@@ -44,7 +44,10 @@ $deployguard_option_prefixes = [
     // uninstall) and would otherwise need editing again each time a new one
     // is added.
     'deployguard_last_backup_',
+    'deployguard_staging_owner',
     'deployguard_opts_pre_import',
+    'deployguard_opts_created_by_import',
+    'deployguard_opts_snapshot_owner',
     'deployguard_customcss_pre_import',
     'deployguard_import_history',
     'deployguard_restore_active_at',
@@ -57,6 +60,8 @@ $deployguard_option_prefixes = [
     // PREVIOUS install's baseline instead of genuinely starting fresh.
     'deployguard_deploy_tracker',
     'deployguard_deploy_tracking',
+    // Daily Summary's pending-update log — bookkeeping, not a setting.
+    'deployguard_daily_summary_log',
 ];
 
 global $wpdb;
@@ -88,6 +93,9 @@ if ($deployguard_remove_database_data) {
         'deployguard_update_notify',
         'deployguard_daily_summary',
         'deployguard_uninstall',
+        'deployguard_admin_account_reset',
+        'deployguard_installer_security',
+        'deployguard_plugin_integrity',
     ] as $deployguard_settings_option) {
         delete_option($deployguard_settings_option);
     }
@@ -149,9 +157,15 @@ function deployguard_uninstall_rrmdir(string $dir): void
 // WP_CONTENT_DIR (not wp_upload_dir() — kept out of the media library on
 // purpose, see CLAUDE.md), which is what this uses.
 if ($deployguard_remove_packages) {
-    foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp'] as $deployguard_dir) {
+    // The quarantine folder goes with the packages, not with the settings:
+    // its items may be false positives someone wants back after a
+    // reinstall, so it's only removed when files are being removed too
+    // (audit P3-L1) — and its list option with it, so a reinstall doesn't
+    // show entries whose files are gone.
+    foreach (['deployguard-packages', 'deployguard-imports', 'deployguard-tmp', 'deployguard-quarantine'] as $deployguard_dir) {
         deployguard_uninstall_rrmdir(WP_CONTENT_DIR . '/' . $deployguard_dir);
     }
+    delete_option('deployguard_quarantined_plugins');
 }
 
 // Remove the mu-plugin MaintenanceMode::ensureAjaxBypass() drops into

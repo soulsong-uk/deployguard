@@ -17,7 +17,6 @@ use DeployGuard\Admin\Ajax\ImportAjax;
 use DeployGuard\Admin\Ajax\ImportHistoryAjax;
 use DeployGuard\Admin\Ajax\PackageAjax;
 use DeployGuard\Admin\Ajax\ReinstallAjax;
-use DeployGuard\Admin\Ajax\SafeUpdateAjax;
 use DeployGuard\Admin\Ajax\ThumbnailRegenAjax;
 use DeployGuard\Admin\Ajax\PluginIntegrityAjax;
 use DeployGuard\Export\DeployTracker;
@@ -75,7 +74,12 @@ class Plugin
         add_action('init', [self::class, 'maybeScheduleCrons']);
 
         // Runs in all contexts (admin, cron, REST) — upgrader hooks fire in cron for auto-updates.
-        (new AutoBackupHooks())->register();
+        // Automatic pre-update backups are Pro (2026-11-14). Free/wporg still
+        // get Safe Update for one plugin or one theme at a time, which backs
+        // up through the export endpoints, not through these hooks.
+        if (Tier::isPro()) {
+            (new AutoBackupHooks())->register();
+        }
         (new AutoUpdateHooks())->register();
         (new UpdateNotificationHooks())->register();
         (new DailySummaryHooks())->register();
@@ -115,24 +119,32 @@ class Plugin
             (new PackageAjax())->register();
             (new DiviCacheAjax())->register();
 
-            // These 3 classes are physically absent from the free build's zip
+            // Safe Update is on every tier (free/wporg: one plugin on the
+            // Plugins screen or one theme on Dashboard → Updates; Pro: also
+            // bulk plugins and WordPress core — see safe-update.js). Its
+            // on/off switch lives on the Pro-only Features tab, so on free it
+            // is always on (a stored "off" from an earlier Pro install is
+            // ignored rather than leaving a switch nobody can reach).
+            // SafeUpdateAdmin enqueues the one JS/CSS pair that injects UI for
+            // both Safe Update and Reinstall, so it registers if either is on.
+            $features       = (array) get_option('deployguard_features', []);
+            $safe_update_on = !Tier::isPro() || !isset($features['safe_update']) || (bool) $features['safe_update'];
+            $reinstall_on   = Tier::isPro() && (!isset($features['reinstall']) || (bool) $features['reinstall']);
+            if ($safe_update_on || $reinstall_on) {
+                (new SafeUpdateAdmin())->register();
+            }
+
+            // These classes are physically absent from the free build's zip
             // (see build/free-exclude-files.txt) — Tier::isPro() is baked false
             // there, so this branch never executes and the missing files never
             // get autoloaded. Keep this conditional; it's the only thing that
             // makes the whole-file exclusion safe.
             if (Tier::isPro()) {
-                $features       = (array) get_option('deployguard_features', []);
-                $safe_update_on = !isset($features['safe_update']) ? true : (bool) $features['safe_update'];
-                $reinstall_on   = !isset($features['reinstall'])   ? true : (bool) $features['reinstall'];
-
-                // SafeUpdateAdmin enqueues the one JS/CSS pair that injects UI for
-                // both Safe Update and Reinstall, so it registers if either is on.
-                if ($safe_update_on || $reinstall_on) {
-                    (new SafeUpdateAdmin())->register();
-                }
-                if ($safe_update_on) {
-                    (new SafeUpdateAjax())->register();
-                }
+                // Safe Update has no AJAX handler of its own: safe-update.js
+                // backs up through the normal export endpoints, then submits
+                // WordPress's own update form. (A deployguard_safe_upgrade
+                // endpoint existed but nothing ever called it, and it could
+                // update code while skipping the backup — removed, audit P2-M3.)
                 if ($reinstall_on) {
                     (new ReinstallAjax())->register();
                 }

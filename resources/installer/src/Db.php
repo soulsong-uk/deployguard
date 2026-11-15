@@ -39,6 +39,55 @@ class Db
         return $result;
     }
 
+    /**
+     * DB_PASSWORD from this site's wp-config.php, for the installer's
+     * optional database-password gate (State::verifyDbPassword()). Unlike
+     * readWpConfigDb() above, handles escaped quotes inside the literal
+     * ('pa\'ss', "pa\"ss"), since a truncated value here would lock the
+     * owner out. Returns null when there's no wp-config.php or DB_PASSWORD
+     * isn't a plain string literal (e.g. getenv()).
+     */
+    public static function readWpConfigDbPassword(): ?string
+    {
+        $path = DEPLOYGUARD_INSTALLER_ROOT . DIRECTORY_SEPARATOR . 'wp-config.php';
+        if (!file_exists($path)) { return null; }
+        $content = @file_get_contents($path);
+        if ($content === false) { return null; }
+        return self::parseDbPassword($content);
+    }
+
+    /** Pure parser behind readWpConfigDbPassword(), separate so it can be tested. */
+    public static function parseDbPassword(string $content): ?string
+    {
+        if (preg_match("/define\s*\(\s*['\"]DB_PASSWORD['\"]\s*,\s*'((?:[^'\\\\]|\\\\.)*)'\s*\)/s", $content, $m)) {
+            // Single-quoted PHP literal: only \' and \\ are escapes.
+            return strtr($m[1], ["\\'" => "'", '\\\\' => '\\']);
+        }
+        if (preg_match('/define\s*\(\s*[\'"]DB_PASSWORD[\'"]\s*,\s*"((?:[^"\\\\]|\\\\.)*)"\s*\)/s', $content, $m)) {
+            // Double-quoted: a "$" would mean interpolation, which can't be
+            // resolved here, so treat it as unreadable rather than guess.
+            if (preg_match('/(?<!\\\\)\$/', $m[1])) {
+                return null;
+            }
+            return stripcslashes($m[1]);
+        }
+        return null;
+    }
+
+    /**
+     * Whether $url is a real WordPress.org plugin download
+     * (https://downloads.wordpress.org/…). Mirrors the plugin's
+     * PluginVersionResolver::isWordPressOrgDownloadUrl() — keep both in sync.
+     */
+    public static function isWordPressOrgDownload(string $url): bool
+    {
+        $parts = parse_url($url);
+        return is_array($parts)
+            && strtolower((string) ($parts['scheme'] ?? '')) === 'https'
+            && strtolower((string) ($parts['host'] ?? '')) === 'downloads.wordpress.org'
+            && !isset($parts['user']) && !isset($parts['pass']) && !isset($parts['port']);
+    }
+
     public static function dbConnect(string $host, string $user, string $pass, string $name): \mysqli
     {
         $conn = @mysqli_connect($host, $user, $pass, $name);

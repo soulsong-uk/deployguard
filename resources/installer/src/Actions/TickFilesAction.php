@@ -97,7 +97,7 @@ class TickFilesAction
                 $rel = Environment::safeRelPath($rel);
                 if ($rel === null) { continue; }
                 $dest = $dest_dir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-                $this->streamZipEntryToDisk($zip, $name, $dest);
+                if (!$this->streamZipEntryToDisk($zip, $name, $dest)) { State::noteFileFailure($state, $rel); }
             }
             $zip->close();
             $state['files_index'] = $idx;
@@ -216,7 +216,7 @@ class TickFilesAction
             $rel = Environment::safeRelPath($rel);
             if ($rel === null) { continue; }
             $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-            $this->streamZipEntryToDisk($zip, $name, $dest);
+            if (!$this->streamZipEntryToDisk($zip, $name, $dest)) { State::noteFileFailure($state, $rel); }
         }
         $zip->close();
         $state['files_index'] = $idx;
@@ -326,11 +326,17 @@ class TickFilesAction
             }
 
             if (!file_exists($plugin_zip)) {
-                $result = Db::downloadUrlToFile((string) ($entry['download_url'] ?? ''), $plugin_zip);
+                // Only a real WordPress.org download is fetched straight from
+                // the manifest; anything else is treated as a failed download,
+                // so the lookup by slug below gets the URL from WordPress.org.
+                $manifest_url = (string) ($entry['download_url'] ?? '');
+                $result = Db::isWordPressOrgDownload($manifest_url)
+                    ? Db::downloadUrlToFile($manifest_url, $plugin_zip)
+                    : ['ok' => false];
                 if (!$result['ok']) {
                     $latest = self::fetchLatestPluginInfo($slug);
                     $fallback_ok = false;
-                    if ($latest !== null && !empty($latest['download_link'])) {
+                    if ($latest !== null && !empty($latest['download_link']) && Db::isWordPressOrgDownload((string) $latest['download_link'])) {
                         $fallback_result = Db::downloadUrlToFile($latest['download_link'], $plugin_zip);
                         if ($fallback_result['ok']) {
                             $fallback_ok = true;
@@ -391,7 +397,7 @@ class TickFilesAction
                 $rel = Environment::safeRelPath($rel);
                 if ($rel === null) { continue; }
                 $dest = $dest_base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-                $this->streamZipEntryToDisk($zip, $entry_name, $dest);
+                if (!$this->streamZipEntryToDisk($zip, $entry_name, $dest)) { State::noteFileFailure($state, $rel); }
             }
             $zip->close();
             $state['files_index'] = $idx2;
@@ -436,7 +442,7 @@ class TickFilesAction
                     Maintenance::disable();
                 }
                 State::write($state);
-                return ['done' => true, 'progress' => 100, 'message' => $msg !== '' ? $msg : 'Files restored.'];
+                return ['done' => true, 'progress' => 100, 'message' => $msg !== '' ? $msg : 'Files restored.', 'warnings' => State::problemWarnings($state)];
             }
             $state['phase'] = 'sql';
             State::write($state);
@@ -525,7 +531,7 @@ class TickFilesAction
             $rel = Environment::safeRelPath(substr($name, $prefix_len));
             if ($rel === null || substr($rel, -1) === '/') { continue; }
             $dest = rtrim($dest_base, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-            $this->streamZipEntryToDisk($zip, $name, $dest);
+            if (!$this->streamZipEntryToDisk($zip, $name, $dest)) { State::noteFileFailure($state, $rel); }
         }
         $zip->close();
         $state['files_index'] = $idx;
@@ -563,7 +569,7 @@ class TickFilesAction
                 Maintenance::disable();
             }
             State::write($state);
-            return ['done' => true, 'progress' => 100, 'message' => 'Files restored.'];
+            return ['done' => true, 'progress' => 100, 'message' => 'Files restored.', 'warnings' => State::problemWarnings($state)];
         }
 
         State::write($state);
@@ -581,38 +587,78 @@ class TickFilesAction
      * to skip, e.g. wp-config.php during core extraction, a ZIP's own
      * unpredictable top-level folder during a plugin download).
      */
-    private function streamZipEntryToDisk(\ZipArchive $zip, string $entry_name, string $dest): void
+    /** @return bool Whether the file was written (callers record a failure — audit P2-M1). */
+    private function streamZipEntryToDisk(\ZipArchive $zip, string $entry_name, string $dest): bool
     {
         @mkdir(dirname($dest), 0755, true);
         $stream = $zip->getStream($entry_name);
-        if ($stream !== false) {
-            $fp = @fopen($dest, 'wb');
-            if ($fp) { stream_copy_to_stream($stream, $fp); fclose($fp); }
-            fclose($stream);
+        if ($stream === false) {
+            return false;
         }
+        $fp = @fopen($dest, 'wb');
+        $ok = false;
+        if ($fp) {
+            $ok = stream_copy_to_stream($stream, $fp) !== false;
+            $ok = fclose($fp) && $ok;
+        }
+        fclose($stream);
+        return $ok;
+    }
+
+    private const SALT_KEYS = ['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'];
+
+    /**
+     * Reads the eight key/salt values out of an api.wordpress.org
+     * secret-key response and rebuilds the define() lines from them. Returns
+     * null unless every key is present exactly once with a plausible value
+     * (no quote or backslash, at least 32 characters), so nothing else from
+     * the response can reach wp-config.php.
+     */
+    public static function parseSaltResponse(string $body): ?string
+    {
+        if ($body === '') {
+            return null;
+        }
+        $lines = [];
+        foreach (self::SALT_KEYS as $key) {
+            $count = preg_match_all("/define\\(\\s*'" . $key . "'\\s*,\\s*'([^'\\\\]{32,})'\\s*\\)\\s*;/", $body, $m);
+            if ($count !== 1) {
+                return null;
+            }
+            $lines[] = "define( '{$key}', '{$m[1][0]}' );";
+        }
+        return implode("\n", $lines);
     }
 
     private function writeWpConfig(array $state): void
     {
+        // api.wordpress.org's response is treated as data, never pasted in as
+        // code (audit P2-M2): an error page or a proxy's HTML page used to land
+        // in wp-config.php verbatim and break the restored site. Only an HTTP
+        // 200 whose eight values all parse is used (parseSaltResponse());
+        // anything else falls back to local random values.
         $salts = '';
         if (Environment::canDownload()) {
             try {
+                $body = '';
                 if (function_exists('curl_init')) {
                     $ch = curl_init('https://api.wordpress.org/secret-key/1.1/salt/');
                     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
-                    $r = curl_exec($ch);
+                    $r    = curl_exec($ch);
+                    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
                     curl_close($ch);
-                    if ($r) { $salts = $r; }
+                    if (is_string($r) && $code === 200) { $body = $r; }
                 } else {
                     $r = @file_get_contents('https://api.wordpress.org/secret-key/1.1/salt/');
-                    if ($r) { $salts = $r; }
+                    $status = isset($http_response_header[0]) ? (string) $http_response_header[0] : '';
+                    if (is_string($r) && preg_match('#\s200\s#', $status . ' ')) { $body = $r; }
                 }
+                $salts = self::parseSaltResponse($body) ?? '';
             } catch (\Throwable $e) { /* fall through to local generation */ }
         }
-        if (empty($salts)) {
-            $keys  = ['AUTH_KEY','SECURE_AUTH_KEY','LOGGED_IN_KEY','NONCE_KEY','AUTH_SALT','SECURE_AUTH_SALT','LOGGED_IN_SALT','NONCE_SALT'];
+        if ($salts === '') {
             $lines = [];
-            foreach ($keys as $k) {
+            foreach (self::SALT_KEYS as $k) {
                 $val    = bin2hex(random_bytes(32));
                 $lines[] = "define( '{$k}', '{$val}' );";
             }

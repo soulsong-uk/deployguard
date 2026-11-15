@@ -7,7 +7,7 @@ defined('ABSPATH') || exit;
 /**
  * Opens a .deployguard.zip and parses manifest.json for the Import Wizard's
  * analyse step — read-only, no state is created and no DB rows are touched.
- * detectConflicts() only counts existing live posts per post_type as a
+ * detectConflicts() counts the package's posts that already exist here by slug as a
  * heads-up; it does not resolve individual slug/ID conflicts (that happens
  * later, per-row, in SqlImporter/ConflictResolver during the actual import).
  */
@@ -182,23 +182,36 @@ class PackageReader
             return $conflicts;
         }
 
-        // We need to check slugs, so we need to get posts from the package by querying the zip SQL
-        // For the analysis step we simply note that conflicts may exist; full conflict
-        // resolution happens during SqlImporter. Here we just count live posts per type.
-        $post_types = $manifest['content']['post_types'] ?? [];
+        // How many of the package's posts already exist here with the same slug
+        // (and type) — an indexed post_name lookup against the slugs the export
+        // recorded in the manifest (ManifestBuilder::postSlugsByType()). Before
+        // 2026-11-15 this counted EVERY live post of the type and called that
+        // "potentially matching slugs" (13 pages reported for a 1-page package
+        // with 1 real match). Packages without content.post_slugs (made before
+        // then) get no message rather than a wrong one. Per-row resolution
+        // still happens during the import (SqlImporter/ConflictResolver).
+        $post_slugs = (array) ($manifest['content']['post_slugs'] ?? []);
 
-        foreach ($post_types as $type) {
-            $count = (int) $wpdb->get_var(
-                $wpdb->prepare(
-                    "SELECT COUNT(*) FROM `{$wpdb->prefix}posts` WHERE post_type = %s AND post_status != 'trash'",
-                    $type
-                )
-            );
+        foreach ($post_slugs as $type => $slugs) {
+            $slugs = array_values(array_unique(array_filter(array_map('strval', (array) $slugs))));
+            if ($slugs === []) {
+                continue;
+            }
+            $count = 0;
+            foreach (array_chunk($slugs, 500) as $batch) {
+                $marks  = implode(',', array_fill(0, count($batch), '%s'));
+                // Placeholder list built from array_fill(); every value goes through prepare().
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+                $count += (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM %i WHERE post_type = %s AND post_status <> 'trash' AND post_name IN ($marks)",
+                    array_merge([$wpdb->posts, (string) $type], $batch)
+                ));
+            }
             if ($count > 0) {
                 $conflicts[] = [
-                    'post_type'   => $type,
+                    'post_type'   => (string) $type,
                     'live_count'  => $count,
-                    'description' => "Live site has {$count} existing {$type} post(s) with potentially matching slugs — see Conflict Strategy below for how these will be handled.",
+                    'description' => "{$count} {$type} post(s) in this package already exist on this site with the same slug — see Conflict Strategy below for how they'll be handled.",
                 ];
             }
         }

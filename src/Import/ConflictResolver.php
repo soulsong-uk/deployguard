@@ -88,7 +88,7 @@ class ConflictResolver
      * through TableSwapper::mergeIntoLive()'s default branch. The fresh-ID
      * reassignment `overwriteBySlug()` already does for this case is the
      * correct, safe outcome — only the user-facing PROMPT was wrong. Also
-     * worth noting: TableSwapper::clearStaleMenus() already deletes every
+     * worth noting: TableSwapper::upsert() already deletes every
      * live nav_menu_item before the merge loop runs on a menus import, so a
      * nav_menu_item's live-ID "collision" was never a real merge target to
      * begin with.
@@ -234,7 +234,7 @@ class ConflictResolver
     {
         switch ($this->strategy) {
             case 'overwrite_by_id':
-                return $row; // use incoming ID as-is; swap will overwrite
+                return $this->overwriteById($row);
 
             case 'skip_existing':
                 return $this->skipExisting($row);
@@ -449,6 +449,48 @@ class ConflictResolver
         return false;
     }
 
+    /**
+     * "Overwrite by ID": keeps the incoming post's ID, so the import replaces
+     * the live post with that ID — but only when that live row is the same
+     * post type (or nothing is there). A different kind of content at that ID
+     * (an order, a product, another post type) is never overwritten: the
+     * incoming post gets a fresh ID instead, tracked through the same
+     * pending-capture/id_remap path as overwriteBySlug()'s collisions so its
+     * postmeta and references still follow it (audit P3-H2).
+     */
+    private function overwriteById(array $row): array
+    {
+        $post_type = $row['post_type'] ?? 'post';
+        $source_id = (int) ($row['ID'] ?? 0);
+        if (!$source_id || !$this->idExistsInLive($source_id)) {
+            return $row;
+        }
+        $live_info = $this->getLiveRowInfo($source_id);
+        if ($live_info !== null && ($live_info['post_type'] ?? '') === $post_type) {
+            return $row;
+        }
+
+        if ($this->pending_insert_id_source !== null) {
+            error_log('[DEPLOYGUARD] overwriteById(): pending_insert_id_source was already set (source_id=' . $this->pending_insert_id_source . ') when resolving source_id=' . $source_id . '.');
+        }
+        $row['ID'] = null;
+        $this->pending_insert_id_source = $source_id;
+        $this->new_posts[] = [
+            'type'             => $post_type,
+            'slug'             => $row['post_name'] ?? '',
+            'source_id'        => $source_id,
+            'id_collision'     => true,
+            'assigned_id'      => null,
+            'source_title'     => $row['post_title'] ?? '',
+            'live_title'       => $live_info['post_title'] ?? '',
+            'live_slug'        => $live_info['post_name'] ?? '',
+            'live_post_type'   => $live_info['post_type'] ?? '',
+            'live_post_status' => $live_info['post_status'] ?? '',
+            'decidable'        => false, // different post type — never offered as "update in place"
+        ];
+        return $row;
+    }
+
     private function overwriteBySlug(array $row): array
     {
         $post_type = $row['post_type'] ?? 'post';
@@ -477,21 +519,28 @@ class ConflictResolver
         }
 
         $id_in_live = $source_id && $this->idExistsInLive($source_id);
+        $live_info  = $id_in_live ? $this->getLiveRowInfo($source_id) : null;
+        // Whether the live row at this ID is the same KIND of content. Every
+        // in-place update below requires it: the same ID on a live site can
+        // belong to anything — an order (WooCommerce stores them as posts
+        // unless HPOS is on), a product, another page — and REPLACE INTO
+        // would overwrite it wholesale (audit P3-H1).
+        $same_type_live = $live_info !== null && ($live_info['post_type'] ?? '') === $post_type;
 
-        if ($id_in_live && $slug === '') {
+        if ($id_in_live && $slug === '' && $same_type_live) {
             // Empty slug — can't match by slug, but the same ID already exists in the
-            // destination (it's the same row from the original copy). Treat as an in-place
-            // update: keep the source ID so REPLACE INTO overwrites the correct dest row and
-            // postmeta at post_id=source_id stays correctly associated.
+            // destination as the same post type (it's the same row from the original
+            // copy). Treat as an in-place update: keep the source ID so REPLACE INTO
+            // overwrites the correct dest row and postmeta at post_id=source_id stays
+            // correctly associated. A different post type at that ID falls through to
+            // the collision handling below and gets a fresh ID.
             return $row;
         }
 
         // No slug match. If the source ID already exists in the destination (a DIFFERENT post
         // owns that ID), set ID to NULL so MySQL auto-assigns a fresh ID rather than silently
         // replacing unrelated content. NULL for an AUTO_INCREMENT column triggers auto-increment.
-        $live_info = null;
         if ($id_in_live) {
-            $live_info = $this->getLiveRowInfo($source_id);
 
             // The destination's row at this exact ID is the SAME object, just sitting in the
             // Trash: WordPress rewrites a trashed post's post_name to "{slug}__trashed"
@@ -514,7 +563,8 @@ class ConflictResolver
             // suppression above), then this row is provably that same live post, just
             // renamed. Update it in place instead of flagging a spurious new-post/collision.
             $live_slug = $live_info['post_name'] ?? '';
-            if ($live_slug !== ''
+            if ($same_type_live
+                && $live_slug !== ''
                 && isset($this->package_post_slugs[$post_type][$live_slug])
                 && $this->package_post_slugs[$post_type][$live_slug] !== $source_id
             ) {
@@ -557,17 +607,47 @@ class ConflictResolver
             'live_slug'     => $live_info['post_name'] ?? '',
             'live_post_type' => $live_info['post_type'] ?? '',
             'live_post_status' => $live_info['post_status'] ?? '',
+            // Same creation date as the live post at this ID: a renamed page keeps
+            // its original date, while two pages created separately on each site
+            // practically never share it to the second. The Preview pre-selects
+            // "update in place" when true, "create as new" otherwise (2026-11-15).
+            'same_created'  => $id_in_live && $same_type_live && self::sameCreationDate($row, (array) $live_info),
             // Whether this collision is actually worth asking the user
             // about — id_collision above stays true regardless (it's still
             // the signal that drives the fresh-ID reassignment/console
             // diagnostic), this is purely about whether ImportManager
             // should surface it on the Preview screen at all. See
             // NON_DECIDABLE_POST_TYPES's own docblock.
+            // Same post type required: choosing "update in place" turns this
+            // row back into a whole-row REPLACE of whatever is live at that
+            // ID, so a different kind of content there (an order, a product)
+            // must never be offered (audit P3-H1). ImportManager only acts on
+            // rows marked decidable (applyAmbiguousMatchDecisions()).
             'decidable' => $id_in_live
+                && $same_type_live
                 && !in_array($post_type, self::NON_DECIDABLE_POST_TYPES, true)
                 && !in_array($live_info['post_type'] ?? '', self::NON_DECIDABLE_POST_TYPES, true),
         ];
         return $row;
+    }
+
+    /**
+     * Whether two post rows were created at the same moment: post_date_gmt when
+     * both have one, else post_date (a draft never published keeps
+     * post_date_gmt at all zeros, so two unrelated drafts would "match" on it).
+     * Empty or zero dates never match.
+     */
+    private static function sameCreationDate(array $incoming, array $live): bool
+    {
+        $zero  = '0000-00-00 00:00:00';
+        $in_g  = (string) ($incoming['post_date_gmt'] ?? '');
+        $lv_g  = (string) ($live['post_date_gmt'] ?? '');
+        if ($in_g !== '' && $lv_g !== '' && $in_g !== $zero && $lv_g !== $zero) {
+            return $in_g === $lv_g;
+        }
+        $in_l = (string) ($incoming['post_date'] ?? '');
+        $lv_l = (string) ($live['post_date'] ?? '');
+        return $in_l !== '' && $in_l !== $zero && $in_l === $lv_l;
     }
 
     /**
@@ -576,7 +656,7 @@ class ConflictResolver
      * once per row (no repeat-query risk, but cheap insurance against a pathological package
      * with duplicate source IDs).
      *
-     * @return array{post_title:string,post_name:string,post_type:string,post_status:string}|null
+     * @return array{post_title:string,post_name:string,post_type:string,post_status:string,post_date:string,post_date_gmt:string}|null
      */
     private function getLiveRowInfo(int $id): ?array
     {
@@ -586,7 +666,7 @@ class ConflictResolver
         global $wpdb;
         $row = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT post_title, post_name, post_type, post_status FROM `{$wpdb->posts}` WHERE ID = %d",
+                "SELECT post_title, post_name, post_type, post_status, post_date, post_date_gmt FROM `{$wpdb->posts}` WHERE ID = %d",
                 $id
             ),
             ARRAY_A
@@ -647,6 +727,15 @@ class ConflictResolver
         $source_id = (int) ($row['term_id'] ?? 0);
         $live_id   = $this->findLiveTermIdBySlug($slug, $taxonomy);
 
+        // Menus: a slug match onto a live ID that another incoming menu uses
+        // as its own source ID is skipped (that menu keeps the ID, see the
+        // nav_menu branch below). Happens when the source gave a destination
+        // menu's slug to a different menu; both would otherwise land on one ID.
+        if ($live_id && $taxonomy === 'nav_menu' && $live_id !== $source_id
+            && in_array($live_id, $this->package_term_ids, true)) {
+            $live_id = null;
+        }
+
         if ($live_id) {
             $row['term_id'] = $live_id;
             if ($source_id && $source_id !== $live_id) {
@@ -659,6 +748,19 @@ class ConflictResolver
         }
 
         $id_in_live = $source_id && $this->termIdExistsInLive($source_id);
+        if ($id_in_live && $taxonomy === 'nav_menu' && $this->liveTermIdIsOnlyNavMenu($source_id)) {
+            // A menu whose ID is taken on the destination only by another menu
+            // keeps its source ID, with no Preview prompt: a menu import backs up
+            // and deletes EVERY live menu before merging (TableSwapper::
+            // backupStaleMenus(), restored by Rollback), so the ID is free by the
+            // time this row lands. A fresh ID ("Update", the old default) only
+            // broke things that store the menu's ID (Navigation Menu widgets,
+            // Divi Menu modules), and asking was pointless either way.
+            if ($slug !== '') {
+                $this->term_slug_map[$taxonomy][$slug] = $source_id;
+            }
+            return $row;
+        }
         if ($id_in_live) {
             // Source ID collides with an unrelated live term — allocate a genuinely
             // free one (see allocateFreeTermId()'s docblock for why this can't just be
@@ -893,6 +995,26 @@ class ConflictResolver
         foreach ($rows as $r) {
             $this->live_term_taxonomy[$taxonomy][(int) $r['term_id']] = (int) $r['term_taxonomy_id'];
         }
+    }
+
+    /**
+     * True when every live term_taxonomy row for this term_id is a nav_menu
+     * (and there is at least one). A term shared with a category/tag (pre-4.3
+     * shared terms) or a non-menu term returns false, so its collision still
+     * goes to the Preview prompt.
+     */
+    private function liveTermIdIsOnlyNavMenu(int $term_id): bool
+    {
+        global $wpdb;
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT COUNT(*) AS total, SUM(`taxonomy` = 'nav_menu') AS menus
+                 FROM `{$wpdb->prefix}term_taxonomy` WHERE `term_id` = %d",
+                $term_id
+            ),
+            ARRAY_A
+        );
+        return $row && (int) $row['total'] > 0 && (int) $row['total'] === (int) $row['menus'];
     }
 
     private function termTaxonomyIdExistsInLive(int $id): bool

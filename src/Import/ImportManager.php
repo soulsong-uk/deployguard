@@ -3,6 +3,7 @@
 namespace DeployGuard\Import;
 
 use DeployGuard\Export\DeployTracker;
+use DeployGuard\Export\ExportManager;
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Licensing\Tier;
 use DeployGuard\Media\ThumbnailRegenerator;
@@ -202,6 +203,9 @@ class ImportManager
             // full_restore and selective branches below; the file-only modes
             // above never stage any DB tables at all.
             (new TableSwapper())->invalidateStagedTables();
+            // From here the staging tables are this job's — see
+            // TableSwapper::STAGING_OWNER_OPTION and stagingProblem().
+            TableSwapper::claimStaging($state->id());
 
             if ($job->full_restore) {
                 $source_prefix = $manifest['source']['db_prefix'] ?? $wpdb->prefix;
@@ -325,6 +329,16 @@ class ImportManager
     // Tick dispatcher
     // =========================================================================
 
+    /** Ticks that read the package ZIP itself (the SQL ticks read files extracted at init). */
+    private const PACKAGE_READING_TICKS = [
+        'plugin_files_scan_import', 'plugin_files_batch_import',
+        'theme_files_scan_import', 'theme_files_batch_import',
+        'media_scan_import', 'media_batch_import',
+        'restore_files_scan', 'restore_files_batch',
+        'restore_backup_scan', 'restore_backup_batch',
+        'restore_plugin_scan', 'restore_plugin_batch',
+    ];
+
     public function tick(string $job_id): array
     {
         $state = ImportState::load($job_id);
@@ -345,6 +359,17 @@ class ImportManager
             $job         = ImportJob::fromArray($data['job']);
             $tick        = $data['next_tick'];
             $import_mode = ($data['manifest']['mode'] ?? 'selective');
+
+            // The file steps read straight from the package ZIP, and every
+            // FileImporter call treats a ZIP it can't open as "no files" — so
+            // a package removed mid-import used to finish with nothing
+            // restored and no warning (manual test P5-H1 step 7). Stop
+            // instead; cancel() puts back settings this import already wrote.
+            if (in_array($tick, self::PACKAGE_READING_TICKS, true)
+                && !is_file((string) ($data['job']['package_path'] ?? ''))) {
+                $this->cancel($job_id);
+                return ['error' => 'The package file is no longer on the server, so the import stopped before restoring its files. Settings it had already written were put back; files it had already copied stay in place. Upload the package again to retry.', 'done' => true];
+            }
 
             if (in_array($import_mode, ['plugin_backup', 'theme_backup', 'core_backup', 'media_backup'], true)) {
                 $result = $this->tickBackupRestore($state, $data, $job, $tick, $import_mode);
@@ -588,6 +613,7 @@ class ImportManager
                 // to the PHP ZipArchive path below instead of being silently ignored.
                 foreach ($selected_slugs as $slug) {
                     $result = $importer->extractAllViaExec($zip_path, $prefix . $slug . '/', $dest . '/' . $slug, $tmp_dir);
+                    $this->recordFileProblems($state, $result);
                     if (!$result['success']) {
                         $unzip_ok = false;
                         break;
@@ -595,6 +621,7 @@ class ImportManager
                 }
             } else {
                 $result   = $importer->extractAllViaExec($zip_path, $prefix, $dest, $tmp_dir);
+                $this->recordFileProblems($state, $result);
                 $unzip_ok = $result['success'];
             }
 
@@ -679,6 +706,7 @@ class ImportManager
 
         $importer = new FileImporter();
         $result   = $importer->extractBatch($zip_path, $list_file, $offset, $dest);
+        $this->recordFileProblems($state, $result);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -832,7 +860,11 @@ class ImportManager
         $item_message = '';
 
         $installed = false;
-        if (class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader') && !empty($entry['download_url'])) {
+        // Only a real WordPress.org download URL is installed straight from
+        // the manifest; anything else falls through to the plugins_api()
+        // lookup by slug below, which gets its URL from WordPress.org itself.
+        if (class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader') && !empty($entry['download_url'])
+            && \DeployGuard\Export\PluginVersionResolver::isWordPressOrgDownloadUrl((string) $entry['download_url'])) {
             $skin     = new \WP_Ajax_Upgrader_Skin();
             $upgrader = new \Plugin_Upgrader($skin);
             $result   = $upgrader->install((string) $entry['download_url'], ['overwrite_package' => true]);
@@ -846,7 +878,8 @@ class ImportManager
             $latest = \DeployGuard\Export\PluginVersionResolver::resolveDownloadUrl($info, (string) ($entry['version'] ?? ''), 'latest');
             $fallback_installed = false;
 
-            if (!empty($latest['download_url']) && class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader')) {
+            if (!empty($latest['download_url']) && class_exists('\WP_Ajax_Upgrader_Skin') && class_exists('\Plugin_Upgrader')
+                && \DeployGuard\Export\PluginVersionResolver::isWordPressOrgDownloadUrl((string) $latest['download_url'])) {
                 $skin2     = new \WP_Ajax_Upgrader_Skin();
                 $upgrader2 = new \Plugin_Upgrader($skin2);
                 $result2   = $upgrader2->install($latest['download_url'], ['overwrite_package' => true]);
@@ -927,6 +960,7 @@ class ImportManager
         // Extract into wp-content/plugins/ — FileImporter strips the leading plugin slug
         // from the relative path, so plugins/woocommerce/woocommerce.php → WP_PLUGIN_DIR/woocommerce/woocommerce.php
         $result = $importer->extractBatch($zip_path, $list_file, $offset, WP_PLUGIN_DIR);
+        $this->recordFileProblems($state, $result);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1016,6 +1050,7 @@ class ImportManager
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
         }
+        $this->recordRowProblems($state, $short, $result);
 
         $progress = (int) (($table_index / max($total, 1)) * 60);
 
@@ -1138,6 +1173,7 @@ class ImportManager
 
         $importer = new FileImporter();
         $result   = $importer->extractBatch($zip_path, $list_file, $offset, WP_CONTENT_DIR);
+        $this->recordFileProblems($state, $result);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1255,7 +1291,12 @@ class ImportManager
 
     private function tickSelective(ImportState $state, array $data, ImportJob $job, string $tick): array
     {
-        $url_replacer      = new UrlReplacer($job->source_url, $job->destination_url);
+        $url_replacer      = new UrlReplacer(
+            $job->source_url,
+            $job->destination_url,
+            (string) ($data['manifest']['source']['uploads_url'] ?? ''),
+            (string) (wp_get_upload_dir()['baseurl'] ?? '')
+        );
         $conflict_resolver = new ConflictResolver($job->conflict_strategy);
         $author_mapper     = new AuthorMapper($job->author_strategy);
         $importer          = new SqlImporter($url_replacer, $conflict_resolver, $author_mapper);
@@ -1319,6 +1360,14 @@ class ImportManager
 
                 $current_tick = $next;
             }
+        }
+
+        // Pro option "Back up the plugins and themes this import replaces":
+        // runs before the first plugin/theme file is written (whichever file
+        // stage comes first), one item per tick, then lets that stage start.
+        if (($tick === 'plugin_files_scan_import' || $tick === 'theme_files_scan_import')
+            && !empty($data['job']['backup_replaced_files']) && empty($data['pre_import_backup_done'])) {
+            return $this->tickPreImportBackup($state, $data, $tick);
         }
 
         if ($tick === 'plugin_files_scan_import') {
@@ -1407,7 +1456,10 @@ class ImportManager
 
         // Snapshot current option values before the first options tick so rollback can restore them.
         if ($direct_upsert && $byte_offset === 0) {
-            $this->snapshotOptions($data['manifest']['options_keys'] ?? []);
+            // Recorded even when there is nothing to snapshot: the same tick
+            // can still write Customizer CSS, which has its own snapshot.
+            update_option(self::OPTS_OWNER_OPTION, $state->id(), false);
+            $this->snapshotOptions($data['manifest']['options_keys'] ?? [], (string) $source_prefix);
         }
 
         $result = $importer->importFile($sql_file, $table, $byte_offset, false, $direct_upsert, $source_prefix);
@@ -1628,16 +1680,10 @@ class ImportManager
             $response['message'] = $current['progress_message'];
         }
 
-        // Surface per-row failures instead of silently dropping them — this is exactly
-        // why a prior prefix-mismatch bug went unnoticed even in the raw AJAX response:
-        // every row was being skipped, but nothing here ever forwarded that fact.
-        if (!empty($result['upsert_skipped'])) {
-            $response['upsert_skipped'] = $result['upsert_skipped'];
-        }
-        if (!empty($result['upsert_failed'])) {
-            $response['upsert_failed'] = $result['upsert_failed'];
-            $response['upsert_error']  = $result['upsert_error'] ?? '';
-        }
+        // Per-row problems are added up in state and shown on the finished
+        // screen (rowProblemWarnings()). They used to be forwarded here as
+        // upsert_* fields that no script ever read, so they were invisible.
+        $this->recordRowProblems($state, $table, $result);
 
         if ($table === 'posts') {
             $response['new_posts'] = $importer->getNewPosts();
@@ -1769,6 +1815,7 @@ class ImportManager
             $count  = 0;
             foreach ($selected_slugs as $slug) {
                 $result = $importer->extractAllViaExec($zip_path, $kind->zipPrefix . $slug . '/', $dest_dir . '/' . $slug, $tmp_dir);
+                $this->recordFileProblems($state, $result);
                 if (!$result['success']) {
                     $all_ok = false;
                     break;
@@ -1824,6 +1871,7 @@ class ImportManager
         // "woocommerce/woocommerce.php" for plugins), so extracting into
         // $dest_dir reconstructs the plugin/theme's own layout.
         $result = $importer->extractBatch($zip_path, $list_file, $offset, $dest_dir);
+        $this->recordFileProblems($state, $result);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1855,7 +1903,10 @@ class ImportManager
         $importer = new FileImporter();
 
         if ($importer->canUseSystemUnzip()) {
-            $result = $importer->extractAllViaExec($zip_path, 'files/wp-content/uploads/', WP_CONTENT_DIR . '/uploads', $tmp_dir);
+            // The site's real uploads folder (custom UPLOADS path or upload_path
+            // option), as the export and Media Backup restore use (audit P5-L1).
+            $result = $importer->extractAllViaExec($zip_path, 'files/wp-content/uploads/', $this->backupPrefixDest('media_backup')['dest'], $tmp_dir);
+            $this->recordFileProblems($state, $result);
             if ($result['success']) {
                 $next = $this->selectiveNextTick(
                     'media_batch_import',
@@ -1888,8 +1939,9 @@ class ImportManager
 
         $importer = new FileImporter();
         // Relative paths in the list are like "2024/01/image.jpg" (prefix "files/wp-content/uploads/" was stripped).
-        // Extract into wp-content/uploads/ so the final path is wp-content/uploads/2024/01/image.jpg.
-        $result   = $importer->extractBatch($zip_path, $list_file, $offset, WP_CONTENT_DIR . '/uploads');
+        // Extract into the real uploads folder, so the final path is <uploads>/2024/01/image.jpg.
+        $result   = $importer->extractBatch($zip_path, $list_file, $offset, $this->backupPrefixDest('media_backup')['dest']);
+        $this->recordFileProblems($state, $result);
 
         if (!empty($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1988,6 +2040,9 @@ class ImportManager
 
     private function tickDone(ImportState $state, string $job_id, ImportJob $job): array
     {
+        // Read before the state is deleted. ($warnings used to be checked
+        // below without ever being set, so this screen never had any.)
+        $warnings = array_merge($this->rowProblemWarnings($state->get() ?? []), $this->preImportBackupNotes($state->get() ?? []));
         $state->delete();
         $tmp_dir = $this->tmpDir($job_id);
         if (is_dir($tmp_dir)) {
@@ -2262,6 +2317,222 @@ class ImportManager
      *
      * @return string[] Human-readable warning messages, empty if nothing looks broken.
      */
+    /**
+     * The import's source-ID → live-ID map as it stands after the Preview's
+     * "update in place" choices. The tick loop recorded a fresh ID for every
+     * colliding post; applyAmbiguousMatchDecisions() moves the chosen ones
+     * back to their source ID, so those entries no longer apply. Only
+     * choices that function would really have applied are dropped (the
+     * same "this import flagged it" check), so a crafted request can't
+     * remove a genuine remap. Used by everything that reads id_remap after
+     * the merge (audit P5-L2).
+     *
+     * @param int[] $merge_source_ids
+     * @return array<int,int>
+     */
+    private function finalIdRemap(array $data, array $merge_source_ids): array
+    {
+        $remap = [];
+        foreach ((array) ($data['id_remap'] ?? []) as $source => $dest) {
+            $remap[(int) $source] = (int) $dest;
+        }
+        $flagged = array_map('intval', array_column((array) ($data['ambiguous_matches'] ?? []), 'source_id'));
+        foreach ($merge_source_ids as $kept) {
+            $kept = (int) $kept;
+            if (in_array($kept, $flagged, true)) {
+                unset($remap[$kept]);
+            }
+        }
+        return $remap;
+    }
+
+    /**
+     * Settings that hold a post or attachment ID, and what that ID must be.
+     * WordPress's own; theme mods are handled separately (see
+     * remapSettingIds()).
+     */
+    private const ID_SETTINGS = [
+        'site_icon'                  => ['attachment', 'site icon'],
+        // WordPress 5.8+ keeps this in step with the Customizer logo and, when
+        // set, it overrides theme_mods custom_logo (core's
+        // _override_custom_logo_theme_mod filter) — see remapSettingIds().
+        'site_logo'                  => ['attachment', 'site logo'],
+        'page_on_front'              => ['page', 'homepage'],
+        'page_for_posts'             => ['page', 'posts page'],
+        'wp_page_for_privacy_policy' => ['page', 'privacy policy page'],
+    ];
+
+    /**
+     * Selective imports write settings with the SOURCE site's values, but an
+     * imported post or image can get a fresh ID here (its ID was taken —
+     * ConflictResolver). Settings that store such an ID then pointed at the
+     * wrong item or at nothing: a missing site icon or logo, the wrong
+     * homepage (audit P5-M4). This rewrites them through the import's
+     * id_remap — minus the "update in place" choices, which kept the source
+     * ID — for the settings this package actually carried, and returns a
+     * warning for any that still point at something not on this site.
+     * Covers site_icon, the Reading/Privacy page settings, and the
+     * Customizer logo and header image inside theme_mods_*. Favicons a theme
+     * keeps as a URL need no remap: the file keeps its path and the URL
+     * replacement fixes the host.
+     *
+     * Direct SQL like rollback(): update_option() fires theme hooks (Divi
+     * rebuilds CSS on theme_mods) that can break the AJAX response. The
+     * settings snapshot taken before the options tick still covers these
+     * names, so Rollback reverts this too.
+     *
+     * @param int[] $merge_source_ids "update in place" choices from the Preview
+     * @return string[] warnings
+     */
+    private function remapSettingIds(array $data, array $merge_source_ids): array
+    {
+        $names = array_values(array_filter((array) ($data['manifest']['options_keys'] ?? []), 'is_string'));
+        if (empty($names)) {
+            return [];
+        }
+        global $wpdb;
+
+        $remap     = $this->finalIdRemap($data, $merge_source_ids);
+        $translate = static fn(int $id): int => $remap[$id] ?? $id;
+
+        $read = static function (string $name) use ($wpdb) {
+            return $wpdb->get_var($wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s", $name));
+        };
+        $write = static function (string $name, string $value) use ($wpdb): void {
+            $wpdb->query($wpdb->prepare("UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name = %s", $value, $name));
+            wp_cache_delete($name, 'options');
+        };
+        // An image also needs its file: a package made with media off still
+        // carries the images' Media Library rows (so the IDs resolve) but not
+        // the files, so on a site without them the icon/logo pointed at a
+        // real attachment whose image was missing, and nothing said so
+        // (manual test P5-M4 step 5).
+        $uploads = wp_get_upload_dir();
+        $basedir = is_array($uploads) ? (string) ($uploads['basedir'] ?? '') : '';
+        $is_type = static function (int $id, string $type) use ($wpdb, $basedir): bool {
+            if ($id <= 0 || (string) $wpdb->get_var($wpdb->prepare("SELECT post_type FROM `{$wpdb->posts}` WHERE ID = %d", $id)) !== $type) {
+                return false;
+            }
+            if ($type !== 'attachment' || $basedir === '') {
+                return true;
+            }
+            $file = (string) $wpdb->get_var($wpdb->prepare("SELECT meta_value FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_wp_attached_file'", $id));
+            return $file !== '' && strpos('/' . $file . '/', '/../') === false && file_exists(trailingslashit($basedir) . $file);
+        };
+
+        $warnings     = [];
+        $changed      = false;
+        $active_theme = (string) $read('stylesheet');
+        $active_logo  = null; // the active theme's imported Customizer logo, after remapping
+
+        foreach (self::ID_SETTINGS as $name => [$type, $label]) {
+            if (!in_array($name, $names, true)) {
+                continue;
+            }
+            $raw = $read($name);
+            if (!is_string($raw) || !ctype_digit($raw) || (int) $raw === 0) {
+                continue;
+            }
+            $new = $translate((int) $raw);
+            if ($new !== (int) $raw) {
+                $write($name, (string) $new);
+                $changed = true;
+            }
+            // The homepage/posts page settings only matter when the site
+            // shows a static front page.
+            $matters = $type === 'attachment' || $name === 'wp_page_for_privacy_policy'
+                || (string) $read('show_on_front') === 'page';
+            if ($matters && !$is_type($new, $type)) {
+                $warnings[] = sprintf(
+                    /* translators: 1: what the setting is for (e.g. "site icon"), 2: the ID it holds. */
+                    __('The %1$s setting points at an item that is not on this site (ID %2$d). Set it again under Settings or Appearance.', 'deployguard'),
+                    $label,
+                    $new
+                );
+            }
+        }
+
+        foreach ($names as $name) {
+            if (strncmp($name, 'theme_mods_', 11) !== 0) {
+                continue;
+            }
+            $raw  = $read($name);
+            $mods = is_string($raw) ? @unserialize($raw, ['allowed_classes' => ['stdClass']]) : false;
+            if (!is_array($mods)) {
+                continue;
+            }
+            $mods_changed = false;
+
+            if (!empty($mods['custom_logo']) && is_numeric($mods['custom_logo'])) {
+                $new = $translate((int) $mods['custom_logo']);
+                if ($new !== (int) $mods['custom_logo']) {
+                    $mods['custom_logo'] = $new;
+                    $mods_changed = true;
+                }
+                if ($name === 'theme_mods_' . $active_theme) {
+                    $active_logo = $new;
+                }
+                // With site_logo in the package its own check below reports
+                // a missing image, so this one would only repeat it.
+                if (!in_array('site_logo', $names, true) && !$is_type($new, 'attachment')) {
+                    $warnings[] = sprintf(
+                        /* translators: %d: the attachment ID the logo setting holds. */
+                        __('The site logo points at an image that is not on this site (ID %d). Set it again under Appearance → Customize.', 'deployguard'),
+                        $new
+                    );
+                }
+            }
+
+            $header = $mods['header_image_data'] ?? null;
+            if (is_object($header) && isset($header->attachment_id) && is_numeric($header->attachment_id)) {
+                $new = $translate((int) $header->attachment_id);
+                if ($new !== (int) $header->attachment_id) {
+                    $header->attachment_id = $new;
+                    $mods_changed = true;
+                }
+            } elseif (is_array($header) && isset($header['attachment_id']) && is_numeric($header['attachment_id'])) {
+                $new = $translate((int) $header['attachment_id']);
+                if ($new !== (int) $header['attachment_id']) {
+                    $mods['header_image_data']['attachment_id'] = $new;
+                    $mods_changed = true;
+                }
+            }
+
+            if ($mods_changed) {
+                $write($name, serialize($mods));
+                $changed = true;
+            }
+        }
+
+        // WordPress keeps site_logo equal to the Customizer logo when the
+        // logo is saved (_sync_custom_logo_to_site_logo), and a set site_logo
+        // overrides custom_logo wherever the logo is shown. These writes are
+        // direct SQL, so that sync never ran: the site kept showing its old
+        // logo (manual test P5-M4). Mirror it — but only when the package
+        // carried site_logo, so the settings snapshot covers it and Rollback
+        // reverts it; otherwise say why the logo may not change.
+        if ($active_logo !== null) {
+            $site_logo = $read('site_logo');
+            if (in_array('site_logo', $names, true)) {
+                if ((string) $site_logo !== (string) $active_logo && $site_logo !== null) {
+                    $write('site_logo', (string) $active_logo);
+                    $changed = true;
+                }
+            } elseif (is_string($site_logo) && ctype_digit($site_logo) && (int) $site_logo > 0 && (int) $site_logo !== $active_logo) {
+                $warnings[] = sprintf(
+                    /* translators: %d: the attachment ID in this site's own site_logo setting. */
+                    __('This site\'s own logo setting (site_logo, image ID %d) overrides the imported Customizer logo, so the old logo may still show. Include WordPress Settings in the package, or set the logo again under Appearance → Customize.', 'deployguard'),
+                    (int) $site_logo
+                );
+            }
+        }
+
+        if ($changed) {
+            wp_cache_delete('alloptions', 'options');
+        }
+        return $warnings;
+    }
+
     private function checkMenuItemReferences(array $data): array
     {
         $slug_to_id    = $data['term_slug_map']['nav_menu'] ?? [];
@@ -2452,9 +2723,34 @@ class ImportManager
         // holding it across the tick loop's polls did.
         MaintenanceMode::enable();
 
+        $owns_staging = false;
         try {
             $job     = ImportJob::fromArray($data['job']);
             $swapper = new TableSwapper();
+
+            // Checked before anything live is touched: TableSwapper skips a
+            // staging table that isn't there, so staged data that was dropped
+            // or replaced since the ticks finished would otherwise "apply"
+            // nothing and still report success (audit P4-H1).
+            $staging_problem = $this->stagingProblem($job_id, $data, $job);
+            if ($staging_problem !== '') {
+                return ['error' => $staging_problem, 'done' => true];
+            }
+            $owns_staging = true;
+
+            // A settings snapshot owned by a DIFFERENT import is a leftover
+            // (an import abandoned at its Preview: this job now owns the
+            // staging tables, so that one can never be applied). Drop it, or
+            // this import's Rollback would put back that import's old values
+            // — TableSwapper::commitBackup() keeps a snapshot while an owner
+            // is set (audit P5-L4).
+            $snapshot_owner = (string) get_option(self::OPTS_OWNER_OPTION, '');
+            if ($snapshot_owner !== '' && $snapshot_owner !== $job_id) {
+                delete_option('deployguard_opts_pre_import');
+                delete_option(self::OPTS_CREATED_OPTION);
+                delete_option('deployguard_customcss_pre_import');
+                delete_option(self::OPTS_OWNER_OPTION);
+            }
 
             if ($job->full_restore) {
                 // A Full Restore replaces wp_options wholesale along with every other
@@ -2563,9 +2859,14 @@ class ImportManager
                 return $result;
             }
 
+            $setting_id_warnings = [];
             if (!$job->full_restore) {
                 $this->restoreMenuSettings($data);
                 $this->invalidateTermPostCaches($data);
+                // After the merge, so the items the settings point at exist,
+                // and after the "update in place" choices, which decide the
+                // final IDs (audit P5-M4).
+                $setting_id_warnings = $this->remapSettingIds($data, $merge_source_ids);
             }
 
             // DeployTracker baselining — covers BOTH the full_restore branch
@@ -2575,7 +2876,10 @@ class ImportManager
             // (it is, by this point — the merge above is complete) and only
             // once the merge has genuinely succeeded (the early return on
             // $result['error'] above already guarantees that).
-            $this->baselineDeployTracker($job, $data);
+            // With the final ID map: after an "update in place" choice the
+            // post kept its source ID, and baselining the discarded fresh ID
+            // left it showing as changed on the next check (audit P5-L2).
+            $this->baselineDeployTracker($job, array_merge($data, ['id_remap' => $this->finalIdRemap($data, $merge_source_ids)]));
 
             // Scope for post-import thumbnail regeneration — resolved here
             // (after upsert() so attachment rows exist, before the package
@@ -2669,7 +2973,7 @@ class ImportManager
             // reliably reached and isn't a safe place for this. Live tables are fully
             // updated by this point (menus included, via restoreMenuSettings() just above).
             if (!$job->full_restore) {
-                $warnings = $this->checkMenuItemReferences($data);
+                $warnings = array_merge($setting_id_warnings, $this->checkMenuItemReferences($data));
                 if (!empty($warnings)) {
                     $response['warnings'] = $warnings;
                 }
@@ -2682,6 +2986,13 @@ class ImportManager
                 // can produce a real, worth-surfacing failure without
                 // aborting the restore itself.
                 $response['warnings'] = $admin_account_warnings;
+            }
+
+            // Rows that couldn't be read or written during staging (see
+            // recordRowProblems()) — first, as they mean content is missing.
+            $row_warnings = array_merge($this->rowProblemWarnings($data), $this->preImportBackupNotes($data));
+            if (!empty($row_warnings)) {
+                $response['warnings'] = array_merge($row_warnings, (array) ($response['warnings'] ?? []));
             }
 
             return $response;
@@ -2706,6 +3017,15 @@ class ImportManager
             $this->cancel($job_id);
             return ['error' => 'The restore failed unexpectedly (' . $e->getMessage() . ') and any partial data has been cleaned up.', 'done' => true];
         } finally {
+            // Applied (or failed part-way): either way this job's claim on the
+            // staging tables is spent. Never released when the check above
+            // refused, since the claim then belongs to another import.
+            if ($owns_staging) {
+                TableSwapper::releaseStaging($job_id);
+                // From here the settings snapshot belongs to Rollback, not
+                // to cancel() — see cancel().
+                delete_option(self::OPTS_OWNER_OPTION);
+            }
             MaintenanceMode::disable();
             // swap() is the actual end of the restore for both the interactive
             // Preview → Confirm & Apply path and the auto-applied path (neither
@@ -2713,6 +3033,79 @@ class ImportManager
             // continuous front-end flag here too.
             MaintenanceMode::endRestore();
         }
+    }
+
+    /**
+     * Why this job's staged data can't be applied, or '' when it can. Two
+     * checks, both before swap() changes anything: this job must still own
+     * the shared dgrd_tmp_* tables (a newer import takes them over when it
+     * starts), and every table it staged must still exist. A Full Restore
+     * stages every table in its list; a Selective import stages one per .sql
+     * file extracted into its temp folder (options are written directly and
+     * have no staging table).
+     */
+    private function stagingProblem(string $job_id, array $data, ImportJob $job): string
+    {
+        $restart = ' ' . $this->notAppliedNote($job_id, $data, $job) . ' Start the import again.';
+
+        if (TableSwapper::stagingOwner() !== $job_id) {
+            return 'This import can no longer be applied: another import was started after it and replaced its staged data.' . $restart;
+        }
+
+        global $wpdb;
+        $expected = [];
+        if ($job->full_restore) {
+            $expected = array_unique(array_values($data['short_tables'] ?? []));
+        } else {
+            $tmp_dir = $this->tmpDir($job_id);
+            foreach (self::SQL_FILES as [, $table]) {
+                if ($table !== 'options' && file_exists($tmp_dir . '/' . $table . '.sql')) {
+                    $expected[] = $table;
+                }
+            }
+        }
+
+        $missing = [];
+        foreach (array_unique($expected) as $short) {
+            if (!$this->helper->tableExists($wpdb->prefix . TableSwapper::TMP_PREFIX . $short)) {
+                $missing[] = $short;
+            }
+        }
+        if (!empty($missing)) {
+            return 'This import can no longer be applied: its staged data is missing ('
+                . implode(', ', array_slice($missing, 0, 5)) . (count($missing) > 5 ? ', …' : '') . ').' . $restart;
+        }
+
+        return '';
+    }
+
+    /**
+     * What a refused import already left on the site. Settings (Selective)
+     * and files are written before the Preview, so "nothing was changed" is
+     * only true when neither happened. Settings are still this job's to put
+     * back while it owns the snapshot (cancel() restores them); files stay.
+     */
+    private function notAppliedNote(string $job_id, array $data, ImportJob $job): string
+    {
+        $content  = $data['manifest']['content'] ?? [];
+        $settings = !$job->full_restore && (string) get_option(self::OPTS_OWNER_OPTION, '') === $job_id;
+        $files    = $job->full_restore
+            ? (($data['manifest']['full_backup']['include_files'] ?? true) !== false)
+            : (!empty($content['include_media'])
+                || (!empty($content['include_plugins']) && !empty($content['plugin_slugs']))
+                || (!empty($content['include_themes']) && !empty($content['theme_slugs'])));
+
+        if (!$settings && !$files) {
+            return 'Nothing on this site was changed.';
+        }
+        $note = $job->full_restore ? 'The database was not restored.' : 'Its pages, posts and menus were not applied.';
+        if ($settings) {
+            $note .= ' The settings it already wrote are still in place: click Cancel Import to put them back.';
+        }
+        if ($files) {
+            $note .= ' Files it already copied to this site stay in place.';
+        }
+        return $note;
     }
 
     /**
@@ -3015,6 +3408,102 @@ class ImportManager
      * not selected for export, or the rare exact-ID-collision case documented in
      * ConflictResolver::resolveTerm()) is safely skipped.
      */
+    /**
+     * Adds one SqlImporter::importFile() tick's skipped/failed row counts to
+     * this import's running totals (state 'row_problems', per table), so the
+     * finished screen can say what didn't make it (rowProblemWarnings()).
+     */
+    private function recordRowProblems(ImportState $state, string $table, array $result): void
+    {
+        $skipped  = (int) ($result['rows_skipped'] ?? 0);
+        $failed   = (int) ($result['rows_failed'] ?? 0);
+        $fallback = (string) ($result['schema_fallback'] ?? '');
+        if ($skipped === 0 && $failed === 0 && $fallback === '') {
+            return;
+        }
+        $problems = (array) (($state->get() ?? [])['row_problems'] ?? []);
+        $entry    = (array) ($problems[$table] ?? []);
+        $entry['skipped'] = (int) ($entry['skipped'] ?? 0) + $skipped;
+        $entry['failed']  = (int) ($entry['failed'] ?? 0) + $failed;
+        if (!empty($result['row_error'])) {
+            $entry['error'] = (string) $result['row_error'];
+        }
+        // Full Restore: the package's table layout was refused and this
+        // site's was used instead (SqlImporter::ensureTempTable()).
+        if ($fallback !== '') {
+            $entry['schema_fallback'] = $fallback;
+        }
+        $problems[$table] = $entry;
+        $state->update(['row_problems' => $problems]);
+    }
+
+    /**
+     * Adds one FileImporter extraction's count of files it couldn't write
+     * (plus a few example paths) to this import's running total (state
+     * 'file_problems'), for rowProblemWarnings() (audit M2).
+     */
+    private function recordFileProblems(ImportState $state, array $result): void
+    {
+        $failed = (int) ($result['failed'] ?? 0);
+        if ($failed === 0) {
+            return;
+        }
+        $problems = (array) (($state->get() ?? [])['file_problems'] ?? []);
+        $problems['failed'] = (int) ($problems['failed'] ?? 0) + $failed;
+        $examples = array_merge((array) ($problems['examples'] ?? []), (array) ($result['failed_paths'] ?? []));
+        $problems['examples'] = array_slice(array_values(array_unique($examples)), 0, FileImporter::MAX_FAILED_PATHS);
+        $state->update(['file_problems' => $problems]);
+    }
+
+    /**
+     * One plain-English warning per table that had rows skipped or failed
+     * during this import (see recordRowProblems()), plus one for files that
+     * couldn't be written (recordFileProblems()). Shown on the finished
+     * screen alongside the import's other warnings.
+     *
+     * @return string[]
+     */
+    private function rowProblemWarnings(array $data): array
+    {
+        $warnings = [];
+        $files = (array) ($data['file_problems'] ?? []);
+        if (!empty($files['failed'])) {
+            $warnings[] = sprintf(
+                '%d file(s) could not be written and were not restored — usually a folder the web server isn\'t allowed to write to. For example: %s',
+                (int) $files['failed'],
+                implode(', ', (array) ($files['examples'] ?? []))
+            );
+        }
+        foreach ((array) ($data['row_problems'] ?? []) as $table => $p) {
+            $label   = $this->tableLabel((string) $table);
+            $skipped = (int) ($p['skipped'] ?? 0);
+            $failed  = (int) ($p['failed'] ?? 0);
+            if (!empty($p['schema_fallback'])) {
+                $warnings[] = sprintf(
+                    'The %s table could not be restored with its backed-up layout, so this site\'s current layout was used (database said: %s). Its columns may differ from the backup; any rows that didn\'t fit are listed below.',
+                    $label,
+                    (string) $p['schema_fallback']
+                );
+            }
+            if ($skipped > 0) {
+                $warnings[] = sprintf(
+                    '%d %s row(s) in the package could not be read and were not imported — usually because that table has different columns on this site (for example a different plugin version). Those items are missing from this import.',
+                    $skipped,
+                    $label
+                );
+            }
+            if ($failed > 0) {
+                $warnings[] = sprintf(
+                    '%d %s row(s) could not be written and were not imported%s.',
+                    $failed,
+                    $label,
+                    !empty($p['error']) ? ' (database said: ' . $p['error'] . ')' : ''
+                );
+            }
+        }
+        return $warnings;
+    }
+
     private function restoreMenuSettings(array $data): void
     {
         $slug_map = $data['term_slug_map']['nav_menu'] ?? [];
@@ -3142,22 +3631,7 @@ class ImportManager
             // Use direct SQL rather than update_option() — plugins like Divi hook update_option_et_divi
             // and update_option_theme_mods_* to rebuild CSS/caches, which causes fatal errors in the
             // AJAX context before wp_send_json_success() can run.
-            $snapshot = get_option('deployguard_opts_pre_import', null);
-            if (is_array($snapshot) && !empty($snapshot)) {
-                global $wpdb;
-                foreach ($snapshot as $name => $value) {
-                    $wpdb->query(
-                        $wpdb->prepare(
-                            "UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name = %s",
-                            $value,
-                            $name
-                        )
-                    );
-                }
-                wp_cache_delete('alloptions', 'options');
-                wp_cache_delete('notoptions', 'options');
-                delete_option('deployguard_opts_pre_import');
-            }
+            $this->restoreSettingsSnapshot();
 
             $this->rollbackCustomCss();
 
@@ -3184,6 +3658,63 @@ class ImportManager
         }
     }
 
+    /** The import job whose settings snapshot is currently stored (see cancel()). */
+    public const OPTS_OWNER_OPTION = 'deployguard_opts_snapshot_owner';
+
+    /**
+     * Puts wp_options back to how the settings snapshot recorded it: restores
+     * changed values and removes settings the import created. Shared by
+     * rollback() and cancel(). Returns true when a snapshot existed.
+     *
+     * Direct SQL rather than update_option() — plugins like Divi hook
+     * update_option_et_divi and update_option_theme_mods_* to rebuild
+     * CSS/caches, which causes fatal errors in the AJAX context before
+     * wp_send_json_success() can run.
+     */
+    private function restoreSettingsSnapshot(): bool
+    {
+        {
+            global $wpdb;
+            $snapshot = get_option('deployguard_opts_pre_import', null);
+            $created  = get_option(self::OPTS_CREATED_OPTION, null);
+            if (is_array($snapshot) && !empty($snapshot)) {
+                foreach ($snapshot as $name => $value) {
+                    $wpdb->query(
+                        $wpdb->prepare(
+                            "UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name = %s",
+                            $value,
+                            $name
+                        )
+                    );
+                    wp_cache_delete((string) $name, 'options');
+                }
+            }
+            // Settings the import CREATED (absent before it ran) have no old
+            // value to put back — undoing them means removing them, or a
+            // rolled-back import leaves its new settings live (audit P4-L2).
+            if (is_array($created)) {
+                foreach ($created as $name) {
+                    if (!is_string($name) || $name === '' || self::isOwnOption($name)) {
+                        continue;
+                    }
+                    $wpdb->query(
+                        $wpdb->prepare("DELETE FROM `{$wpdb->options}` WHERE option_name = %s", $name)
+                    );
+                    wp_cache_delete($name, 'options');
+                }
+            }
+            if (is_array($snapshot) || is_array($created)) {
+                wp_cache_delete('alloptions', 'options');
+                wp_cache_delete('notoptions', 'options');
+                delete_option('deployguard_opts_pre_import');
+                delete_option(self::OPTS_CREATED_OPTION);
+            }
+            delete_option(self::OPTS_OWNER_OPTION);
+
+            return is_array($snapshot) || is_array($created);
+        }
+    }
+
     /**
      * Discards an import that finished ticking (package extracted, tmp tables
      * populated) but was never confirmed — the preview/"awaiting a decision"
@@ -3199,8 +3730,24 @@ class ImportManager
      * cleanup point regardless, but this explicit call still means a cancelled
      * import doesn't leave debris sitting around in the meantime.
      */
-    public function cancel(string $job_id): void
+    public function cancel(string $job_id): array
     {
+        // Settings are written straight to wp_options while the import runs,
+        // before the Preview — so discarding an import means putting them
+        // back, not just dropping staged tables (audit P5-H1). Only for the
+        // import that took the snapshot (a stale job cancelled from another
+        // tab must not revert a different import's settings), only while its
+        // state still exists, and never once anything has been applied: from
+        // then on Rollback is the way back (swap() clears the owner).
+        $settings_restored = false;
+        if (get_option(self::OPTS_OWNER_OPTION, '') === $job_id
+            && ImportState::load($job_id)->get() !== null
+            && !(new TableSwapper())->hasPendingBackup()
+        ) {
+            $settings_restored = $this->restoreSettingsSnapshot();
+            $this->rollbackCustomCss();
+        }
+
         // cancel() is itself a lifecycle-ending operation (same category as
         // rollback()/tickDone()/swap() — see MaintenanceMode's docblock) but,
         // unlike those, is never wrapped by tick()'s own enable()/finally-disable()
@@ -3222,7 +3769,10 @@ class ImportManager
         // (deployguard_last_backup_timestamp empty) is guaranteed true here,
         // since that option is only ever set inside TableSwapper::swap()/
         // upsert(), neither of which has run yet at this point in the flow.
-        (new ImportCleanupHooks())->sweepIfNoPendingRollback();
+        // Passing $job_id limits the drop to staging tables THIS job owns (or
+        // that nobody does) — cancelling a stale job from another tab must
+        // not empty a different import that is waiting to be applied.
+        (new ImportCleanupHooks())->sweepIfNoPendingRollback($job_id);
 
         // Same realpath() confinement ExportManager::cleanupJob() applies —
         // this is a RECURSIVE delete of a path built directly from a POSTed
@@ -3252,6 +3802,8 @@ class ImportManager
         }
 
         $state->delete();
+
+        return ['settings_restored' => $settings_restored];
     }
 
     /**
@@ -3310,13 +3862,32 @@ class ImportManager
     /**
      * Snapshot current values of the given option names so they can be restored on rollback.
      * Only runs on the first options tick (byte_offset === 0).
+     *
+     * Names with no row yet are recorded separately (OPTS_CREATED_OPTION):
+     * the import is about to create them, and rollback() removes them again.
+     * $source_prefix lets the one prefix-renamed option ({prefix}user_roles,
+     * see SqlImporter::PREFIXED_OPTION_SUFFIXES) be looked up under the name
+     * it will actually be written as on this site.
      */
-    private function snapshotOptions(array $option_names): void
+    private function snapshotOptions(array $option_names, string $source_prefix = ''): void
     {
         if (empty($option_names)) {
             return;
         }
         global $wpdb;
+        $option_names = array_values(array_unique(array_filter(array_map(
+            static function ($name) use ($source_prefix, $wpdb) {
+                if (!is_string($name) || $name === '') {
+                    return '';
+                }
+                if ($source_prefix !== '' && $source_prefix !== $wpdb->prefix && $name === $source_prefix . 'user_roles') {
+                    return $wpdb->prefix . 'user_roles';
+                }
+                return $name;
+            },
+            $option_names
+        ), 'strlen')));
+        $complete = true;
         $snapshot = [];
         // Chunked rather than one query with a placeholder per option name: a large
         // Selective export (WordPress Settings + Plugin + Other Settings combined) can carry
@@ -3336,12 +3907,39 @@ class ImportManager
             );
             if (!empty($wpdb->last_error)) {
                 error_log('DeployGuard: snapshotOptions() chunk failed: ' . $wpdb->last_error);
+                $complete = false;
             }
-            foreach ($rows as $row) {
+            foreach ((array) $rows as $row) {
                 $snapshot[$row['option_name']] = $row['option_value'];
             }
         }
         update_option('deployguard_opts_pre_import', $snapshot, false);
+
+        // If any lookup failed, "not in the snapshot" no longer means "did not
+        // exist" — record nothing rather than risk deleting a real setting.
+        $created = [];
+        if ($complete) {
+            foreach ($option_names as $name) {
+                if (!array_key_exists($name, $snapshot) && !self::isOwnOption($name)) {
+                    $created[] = $name;
+                }
+            }
+        }
+        update_option(self::OPTS_CREATED_OPTION, $created, false);
+    }
+
+    /** Settings a Selective import is about to create, so Rollback can remove them. */
+    public const OPTS_CREATED_OPTION = 'deployguard_opts_created_by_import';
+
+    /**
+     * DeployGuard's own bookkeeping is never removed by a Rollback: the
+     * rollback markers (deployguard_last_backup_*) are created AFTER the
+     * snapshot, so a package naming one would otherwise have it deleted just
+     * before TableSwapper::rollback() needs it.
+     */
+    private static function isOwnOption(string $name): bool
+    {
+        return strncmp($name, 'deployguard_', 12) === 0;
     }
 
     /**
@@ -3374,6 +3972,17 @@ class ImportManager
         // rollback (only tracks the exported dgrd_tmp_* tables, and the custom_css post isn't
         // one of them since it's applied here via direct SQL, not the normal row-merge path).
         $mods_key_for_snapshot = 'theme_mods_' . $stylesheet;
+        // This runs after the options tick, so when the package carried this
+        // theme's mods the row already holds the IMPORTED value. Taking that
+        // as "before" made Rollback (rollbackCustomCss() runs after
+        // restoreSettingsSnapshot()) write the import's theme mods back over
+        // the correctly restored ones — the logo ID stayed the source's
+        // (manual test P5-M4 step 6). The settings snapshot has the real
+        // pre-import value whenever it covers this name.
+        $settings_snapshot = get_option('deployguard_opts_pre_import', null);
+        $mods_before       = is_array($settings_snapshot) && array_key_exists($mods_key_for_snapshot, $settings_snapshot)
+            ? $settings_snapshot[$mods_key_for_snapshot]
+            : $wpdb->get_var($wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s", $mods_key_for_snapshot));
         update_option('deployguard_customcss_pre_import', [
             'existed'     => (bool) $post_id,
             'post_id'     => $post_id,
@@ -3382,9 +3991,7 @@ class ImportManager
             ) : '',
             'created_id'  => 0,
             'mods_key'    => $mods_key_for_snapshot,
-            'mods_before' => $wpdb->get_var(
-                $wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s", $mods_key_for_snapshot)
-            ),
+            'mods_before' => $mods_before,
         ], false);
 
         $now     = current_time('mysql');
@@ -3993,6 +4600,87 @@ class ImportManager
         }
 
         return $preview;
+    }
+
+    /**
+     * Pro option "Back up the plugins and themes this import replaces"
+     * (2026-11-15). Before a Selective import writes any plugin/theme file,
+     * each one the package will overwrite that is installed here gets a normal
+     * pre-update style backup (ExportManager::createPreImportBackup(): listed
+     * under Packages > Automatic Backups, restorable with the Import Wizard or
+     * the standalone installer) — one item per tick, within time limits.
+     * Rollback does not restore files; the finished screen lists the backups.
+     *
+     * A backup that fails stops the import here, before any file has been
+     * written, and cancel() puts back the settings already imported — the user
+     * asked not to have files replaced without a copy.
+     */
+    private function tickPreImportBackup(ImportState $state, array $data, string $tick): array
+    {
+        $progress = (int) ($data['progress'] ?? 0);
+        if (!isset($data['pre_import_backup_queue'])) {
+            $queue = $this->preImportBackupQueue((array) ($data['manifest'] ?? []));
+            $state->update(['pre_import_backup_queue' => $queue, 'pre_import_backups' => [], 'pre_import_backup_done' => $queue === [], 'next_tick' => $tick]);
+            return ['tick' => $tick, 'done' => false, 'progress' => $progress, 'next_tick' => $tick,
+                    'message' => $queue === []
+                        ? 'Nothing installed here will be replaced, so no backup is needed.'
+                        : sprintf('Backing up %d installed plugin(s)/theme(s) this import replaces…', count($queue))];
+        }
+
+        $queue = (array) $data['pre_import_backup_queue'];
+        $item  = array_shift($queue);
+        $label = ($item['type'] === 'plugin' ? 'plugin ' : 'theme ') . $item['slug'];
+        $bundle = !empty($data['job']['backup_bundle_plugin_files']);
+        $result = (new ExportManager())->createPreImportBackup($item['type'], $item['slug'], $bundle);
+        if (!$result['ok']) {
+            $this->cancel($state->id());
+            return ['error' => sprintf('Could not back up the %s before replacing it, so the import was stopped and nothing was replaced. Settings it had already imported were put back. Try again, or untick "Back up the plugins and themes this import replaces".', $label), 'done' => true];
+        }
+        $made   = (array) ($data['pre_import_backups'] ?? []);
+        $made[] = ['type' => $item['type'], 'slug' => $item['slug'], 'package' => $result['package']];
+        $state->update(['pre_import_backup_queue' => $queue, 'pre_import_backups' => $made, 'pre_import_backup_done' => $queue === [], 'next_tick' => $tick]);
+        return ['tick' => $tick, 'done' => false, 'progress' => $progress, 'next_tick' => $tick,
+                'message' => sprintf('Backed up the %s', $label)];
+    }
+
+    /**
+     * The installed plugins and themes this package will overwrite: its bundled
+     * plugins and its WordPress.org downloads (both replace the folder), and
+     * its themes — as the wizard narrowed them (the manifest is the user's
+     * filtered copy). Not-installed ones are new, so there's nothing to keep;
+     * DeployGuard itself is never backed up this way (see PluginDirs).
+     *
+     * @return array<int, array{type:string, slug:string}>
+     */
+    private function preImportBackupQueue(array $manifest): array
+    {
+        $content = (array) ($manifest['content'] ?? []);
+        $queue   = [];
+        if (!empty($content['include_plugins'])) {
+            $slugs = array_merge((array) ($content['plugin_slugs'] ?? []), array_keys((array) ($content['plugins_from_repo'] ?? [])));
+            foreach (ExportManager::pluginInfo(array_values(array_unique($slugs))) as $p) {
+                if (strtolower($p['slug']) !== 'deployguard') {
+                    $queue[] = ['type' => 'plugin', 'slug' => $p['slug']];
+                }
+            }
+        }
+        if (!empty($content['include_themes'])) {
+            foreach (ExportManager::themeInfo((array) ($content['theme_slugs'] ?? [])) as $t) {
+                $queue[] = ['type' => 'theme', 'slug' => $t['slug']];
+            }
+        }
+        return $queue;
+    }
+
+    /** Finished-screen note listing the pre-import backups made (if any). */
+    private function preImportBackupNotes(array $data): array
+    {
+        $made = (array) ($data['pre_import_backups'] ?? []);
+        if ($made === []) {
+            return [];
+        }
+        $names = array_map(static fn($b) => $b['slug'], $made);
+        return [sprintf('Backed up before this import replaced them: %s. Rollback does not put files back; to restore one, use Packages > Automatic Backups.', implode(', ', $names))];
     }
 
     private function selectiveNextTick(

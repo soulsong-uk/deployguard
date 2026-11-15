@@ -24,6 +24,7 @@ class TableHelper
 {
     private array $column_cache = [];
     private array $primary_key_cache = [];
+    private array $column_type_cache = [];
 
     public function backquote(string $name): string
     {
@@ -73,6 +74,84 @@ class TableHelper
             return '';
         }
         return ' ORDER BY ' . implode(', ', array_map([$this, 'backquote'], $cols));
+    }
+
+    /**
+     * Keyset ("rows after the last one exported") condition for $table's
+     * primary key, without the WHERE keyword: for key (a, b) and last row
+     * (x, y) it is `(a > x) OR (a = x AND b > y)`. Paging this way can't be
+     * shifted by rows deleted behind the cursor between ticks, which
+     * LIMIT offset paging can (it silently skips a row — audit P5-M3).
+     *
+     * Integer/decimal key values are emitted as validated numeric literals
+     * (comparing a numeric column to a quoted string is evaluated as a
+     * double); anything else goes through $wpdb->prepare('%s') so it compares
+     * in the column's own collation, the same one ORDER BY uses. Returns ''
+     * when the table has no primary key or $after_key doesn't match it, so
+     * the caller can fall back to offset paging.
+     *
+     * @param array<int,string|int|float|null> $after_key values of the last exported row's primary key, in key order
+     */
+    public function keysetCondition(string $table, array $after_key): string
+    {
+        $cols = $this->getPrimaryKeyColumns($table);
+        $after_key = array_values($after_key);
+        if (empty($cols) || count($cols) !== count($after_key)) {
+            return '';
+        }
+        global $wpdb;
+        $types = $this->getColumnTypes($table);
+
+        $literals = [];
+        foreach ($cols as $i => $col) {
+            $value = $after_key[$i];
+            if ($value === null) {
+                return '';
+            }
+            $value = (string) $value;
+            $type  = strtolower($types[$col] ?? '');
+            if (preg_match('/^(tinyint|smallint|mediumint|int|integer|bigint)\b/', $type)) {
+                if (!preg_match('/^-?\d+$/', $value)) {
+                    return '';
+                }
+                $literals[] = $value;
+            } elseif (preg_match('/^(decimal|numeric)\b/', $type)) {
+                if (!preg_match('/^-?\d+(\.\d+)?$/', $value)) {
+                    return '';
+                }
+                $literals[] = $value;
+            } else {
+                $literals[] = $wpdb->prepare('%s', $value);
+            }
+        }
+
+        $ors = [];
+        foreach ($cols as $i => $col) {
+            $ands = [];
+            for ($j = 0; $j < $i; $j++) {
+                $ands[] = $this->backquote($cols[$j]) . ' = ' . $literals[$j];
+            }
+            $ands[] = $this->backquote($col) . ' > ' . $literals[$i];
+            $ors[]  = '(' . implode(' AND ', $ands) . ')';
+        }
+        return '(' . implode(' OR ', $ors) . ')';
+    }
+
+    /** @return array<string,string> column name => its MySQL type (e.g. 'bigint(20) unsigned') */
+    public function getColumnTypes(string $table): array
+    {
+        if (!isset($this->column_type_cache[$table])) {
+            global $wpdb;
+            $types = [];
+            $rows  = $wpdb->get_results("DESCRIBE {$this->backquote($table)}", ARRAY_A);
+            if (is_array($rows)) {
+                foreach ($rows as $row) {
+                    $types[(string) $row['Field']] = (string) $row['Type'];
+                }
+            }
+            $this->column_type_cache[$table] = $types;
+        }
+        return $this->column_type_cache[$table];
     }
 
     public function escapeValue($value): string

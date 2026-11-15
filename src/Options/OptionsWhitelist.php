@@ -86,7 +86,9 @@ class OptionsWhitelist
                 'description' => 'General, Writing, Reading, Discussion, Media, Permalinks, Connectors and Privacy — everything under the WordPress Settings menu.',
                 'keys'        => [
                     // General
-                    'blogname', 'blogdescription', 'custom_logo', 'site_icon', 'site_icon_url', 'header_textcolor',
+                    // site_logo: WordPress 5.8+ copy of the Customizer logo that
+                    // overrides it when set — must travel with it (P5-M4).
+                    'blogname', 'blogdescription', 'custom_logo', 'site_logo', 'site_icon', 'site_icon_url', 'header_textcolor',
                     'blog_public', 'users_can_register',
                     'WPLANG', 'timezone_string', 'gmt_offset', 'blog_charset', 'default_role',
                     // Writing
