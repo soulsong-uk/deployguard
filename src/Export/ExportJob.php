@@ -47,6 +47,10 @@ class ExportJob
     // attachment whose recorded size file isn't actually on disk.
     public bool   $include_image_sizes = false;
     public bool   $database_only     = false; // full backup: skip all file export, database tables only
+    // Full backup, opt-in: visitors, outside writes and scheduled tasks wait
+    // while the database tables are read, so the backup matches one moment
+    // (MaintenanceMode::startBackupPause()). Files are copied after it ends.
+    public bool   $pause_site        = false;
     // Opt-in "Chunked Build (Large Sites)" — spreads the file-listing walk and the
     // system-zip archiving step (the two unchunked, single-request operations in an
     // otherwise fully chunked build) across multiple ticks instead of one, avoiding

@@ -165,6 +165,8 @@ class Strings
         // Full backup panel
         'database_only_label' => 'Database Only',
         'database_only_desc' => 'Export the database only — no wp-content or WordPress core files. The options below do not apply and are hidden while this is checked.',
+        'pause_site_label' => 'Pause the Site While the Database Is Read',
+        'pause_site_desc' => 'On a busy live site, changes made during an export may be only partly included. Export at a quiet time, or tick this to take the site offline while the database is read.',
         'include_core_label' => 'Include WordPress Core Files',
         'include_core_desc' => 'Include WordPress core files (wp-admin/wp-includes — large; the latest WordPress is installed if not included). Other content at your WordPress root is always included regardless of this checkbox — exclude specific folders below.',
         'include_plugin_files_label' => 'Include Plugin Files',

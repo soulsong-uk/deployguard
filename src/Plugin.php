@@ -107,7 +107,15 @@ class Plugin
         // or wp-admin, so it can never collide with the Import Wizard's own
         // tick loop the way holding WordPress's own .maintenance file open
         // across requests would.
-        add_action('template_redirect', [MaintenanceMode::class, 'maybeBlockFrontend']);
+        // Priority -1000 so it runs before WooCommerce's wc-ajax handler
+        // (template_redirect, priority 0), which takes shop requests such as
+        // the classic checkout. The same blocking covers REST requests from
+        // non-admins and holds scheduled tasks while a restore or a paused
+        // Full Backup runs (MaintenanceMode::isBlockingActive()).
+        add_action('template_redirect', [MaintenanceMode::class, 'maybeBlockFrontend'], -1000);
+        add_filter('rest_pre_dispatch', [MaintenanceMode::class, 'maybeBlockRest'], 10, 1);
+        add_filter('pre_get_ready_cron_jobs', [MaintenanceMode::class, 'maybeHoldCron']);
+        add_filter('action_scheduler_allow_async_request_runner', [MaintenanceMode::class, 'maybeHoldAsyncRunner']);
 
         if (is_admin()) {
             (new AdminMenu())->register();

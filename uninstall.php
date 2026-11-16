@@ -51,6 +51,7 @@ $deployguard_option_prefixes = [
     'deployguard_customcss_pre_import',
     'deployguard_import_history',
     'deployguard_restore_active_at',
+    'deployguard_backup_pause_at',
     // Covers both deployguard_thumbnail_regen_status and
     // deployguard_thumbnail_regen_scope (scoped post-import regeneration).
     'deployguard_thumbnail_regen_',

@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.83
+Stable tag: 1.8.84
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -66,6 +66,9 @@ If a plugin's settings matter for your dev-to-live workflow and it stores them i
 = Which database tables does a Full Backup include? =
 Every table that belongs to this site — the ones whose names start with the site's table prefix (usually wp_), including tables created by your plugins. If several sites share one database, the other sites' tables are never included. A plugin that creates its tables without the WordPress prefix (rare, and against WordPress's own guidelines) won't be backed up.
 
+= Will a backup or export of a busy site match one exact moment? =
+Only if nothing changes while it runs. A backup or Selective/Tracking Deploy export reads the database one table at a time, so an order, sign-up or edit made during those seconds may be only partly included. For a backup that matches one exact moment, run it at a quiet time, or tick "Pause the Site While the Database Is Read": visitors see a short "back in a minute" page, and new orders, sign-ups and scheduled tasks wait until the database has been read (usually seconds to a minute). Files are copied afterwards with the site back up, and if the export fails or is cancelled the site comes back straight away. Other administrators can still work in wp-admin, so ask them to wait.
+
 = Can someone download my backups from the web? =
 Backups are stored in wp-content/deployguard-packages/. On Apache and LiteSpeed, DeployGuard blocks web access to that folder automatically. Every backup's file name also ends in a random code, so it can't be found by guessing.
 
@@ -74,6 +77,10 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 `location ~* ^/wp-content/deployguard-(packages|imports|tmp|quarantine)/ { deny all; }`
 
 == Changelog ==
+
+= 1.8.84 =
+* Add: Full Backups and Selective/Tracking Deploys can take the site offline while the database is read, so an export of a busy live site matches one exact moment. The site comes back on its own if the export fails or is cancelled.
+* Change: During restores, shop checkouts, outside apps and scheduled tasks now wait as well as visitor pages.
 
 = 1.8.83 =
 * Fix: Deployed site logos now show on the destination, and Rollback puts the previous logo back.

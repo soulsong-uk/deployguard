@@ -5,6 +5,7 @@ namespace DeployGuard\Export;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Filesystem\Fs;
+use DeployGuard\Import\MaintenanceMode;
 use DeployGuard\Options\OptionsWhitelist;
 use DeployGuard\Runtime\ServerLimits;
 use DeployGuard\Sql\TableHelper;
@@ -1184,6 +1185,13 @@ class ExportManager
         // ExportAjax::download_package() and ImportAjax::resolveRawPackagePath()
         // already use. Fs::delete() is symlink-safe but has no notion of path
         // confinement — see Fs::delete()'s own docblock.
+        //
+        // A failed or cancelled Full Backup must not leave the site paused.
+        $state_data = ExportState::load($job_id)->get();
+        if (is_array($state_data) && !empty($state_data['job']['pause_site'])) {
+            MaintenanceMode::endBackupPause();
+        }
+
         $tmp_dir = $this->tmpDirForJob($job_id);
         if (is_dir($tmp_dir) && self::pathIsInside($tmp_dir, $this->tmpDir())) {
             Fs::delete($tmp_dir, true);
@@ -1290,6 +1298,18 @@ class ExportManager
         $table_offset = (int) ($data['table_offset'] ?? 0);
         $total_tables = count($all_tables);
 
+        // Opt-in pause: on (and refreshed) for every database tick, off as
+        // soon as the last table is read, so files are copied with the site
+        // back up. Failure/cancel clear it in cleanupJob(), a crash through
+        // MaintenanceMode's shutdown check, and an abandoned run expires.
+        if ($job->pause_site) {
+            if ($table_index < $total_tables) {
+                MaintenanceMode::startBackupPause();
+            } else {
+                MaintenanceMode::endBackupPause();
+            }
+        }
+
         if ($table_index >= $total_tables) {
             // Database Only skips files_scan/files_batch/files_zip_exec entirely —
             // tickManifest() already falls straight through to 'done' on its own
@@ -1352,6 +1372,9 @@ class ExportManager
 
         if ($result['done']) {
             $is_last_table = ($table_index + 1 >= $total_tables);
+            if ($is_last_table && $job->pause_site) {
+                MaintenanceMode::endBackupPause();
+            }
             $state->update([
                 'table_index'  => $table_index + 1,
                 'table_offset' => 0,
@@ -2011,6 +2034,20 @@ class ExportManager
     private function tickSelective(ExportState $state, array $data, ExportJob $job, string $tick, string $job_id): array
     {
         $tmp_dir = $this->tmpDirForJob($job_id);
+
+        // Opt-in pause (Selective/Tracking Deploy): on, and refreshed, for
+        // every step that reads the database; off for every other step, so
+        // plugin/theme/media files are copied with the site back up. The
+        // short sql_attach step between file steps pauses again briefly.
+        // Failure/cancel/crash/expiry as for Full Backup (cleanupJob(),
+        // MaintenanceMode::clearOnFatal(), MAX_AGE).
+        if ($job->pause_site) {
+            if (strncmp($tick, 'sql_', 4) === 0) {
+                MaintenanceMode::startBackupPause();
+            } else {
+                MaintenanceMode::endBackupPause();
+            }
+        }
 
         switch ($tick) {
             case 'sql_posts':

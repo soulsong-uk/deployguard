@@ -46,6 +46,20 @@ class MaintenanceMode
     private const MAX_AGE = 600; // 10 minutes — matches wp_maintenance()'s own staleness window.
 
     /**
+     * The opt-in "Pause the site while the database is backed up" flag of a
+     * Full Backup — separate from the restore flag so neither one's end can
+     * clear the other, enforced by the same blocks (isBlockingActive()) and
+     * self-expiring the same way (MAX_AGE since its last refresh, i.e. the
+     * last export tick).
+     */
+    private const BACKUP_OPTION = 'deployguard_backup_pause_at';
+
+    /** Set this request: which flags a fatal error must clear (see clearOnFatal()). */
+    private static bool $restore_this_request = false;
+    private static bool $backup_this_request  = false;
+    private static bool $fatal_cleanup_registered = false;
+
+    /**
      * Written into every .maintenance file DeployGuard creates, so disable()
      * only ever removes its own (audit L1): a .maintenance file without it
      * belongs to someone else — usually WordPress itself mid-update — and is
@@ -114,12 +128,72 @@ class MaintenanceMode
     public static function startRestore(): void
     {
         update_option(self::OPTION, time(), false);
+        self::$restore_this_request = true;
+        self::registerFatalCleanup();
     }
 
     public static function isRestoreActive(): bool
     {
         $ts = (int) get_option(self::OPTION, 0);
         return $ts > 0 && (time() - $ts) < self::MAX_AGE;
+    }
+
+    /** Starts (or extends) a Full Backup's opt-in pause — called on every database tick. */
+    public static function startBackupPause(): void
+    {
+        update_option(self::BACKUP_OPTION, time(), false);
+        self::$backup_this_request = true;
+        self::registerFatalCleanup();
+    }
+
+    public static function endBackupPause(): void
+    {
+        delete_option(self::BACKUP_OPTION);
+    }
+
+    public static function isBackupPauseActive(): bool
+    {
+        $ts = (int) get_option(self::BACKUP_OPTION, 0);
+        return $ts > 0 && (time() - $ts) < self::MAX_AGE;
+    }
+
+    /** A restore or a paused backup is under way: visitors, outside writes and scheduled tasks wait. */
+    public static function isBlockingActive(): bool
+    {
+        return self::isRestoreActive() || self::isBackupPauseActive();
+    }
+
+    /**
+     * Like the .maintenance file (enable()'s shutdown function), the
+     * continuous flags must not outlive a crash: a fatal error or timeout in
+     * the request that set them clears them at once, instead of leaving the
+     * site blocked for up to MAX_AGE. A normal end of the request leaves them
+     * alone — the next tick refreshes them, and the real end of the backup or
+     * restore clears them.
+     */
+    private static function registerFatalCleanup(): void
+    {
+        if (self::$fatal_cleanup_registered || !function_exists('register_shutdown_function')) {
+            return;
+        }
+        self::$fatal_cleanup_registered = true;
+        register_shutdown_function([self::class, 'clearOnFatal']);
+    }
+
+    /** @internal shutdown handler, public only so register_shutdown_function() can call it */
+    public static function clearOnFatal(?array $error = null): void
+    {
+        $error = $error ?? error_get_last();
+        $fatal = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR;
+        if (!is_array($error) || !((int) ($error['type'] ?? 0) & $fatal)) {
+            return;
+        }
+        if (self::$backup_this_request) {
+            self::endBackupPause();
+        }
+        if (self::$restore_this_request) {
+            self::endRestore();
+        }
     }
 
     /**
@@ -143,7 +217,7 @@ class MaintenanceMode
      */
     public static function maybeBlockFrontend(): void
     {
-        if (!self::isRestoreActive()) {
+        if (!self::isBlockingActive()) {
             return;
         }
 
@@ -155,5 +229,45 @@ class MaintenanceMode
             . esc_html__('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'deployguard')
             . '</h1></body></html>';
         exit;
+    }
+
+    /**
+     * rest_pre_dispatch: REST requests from anyone but an administrator wait
+     * too — that is where the block checkout (WooCommerce Store API) and
+     * outside apps write orders and form entries, and template_redirect never
+     * sees them. Administrators keep the REST API (the block editor uses it).
+     *
+     * @param mixed $result
+     * @return mixed
+     */
+    public static function maybeBlockRest($result)
+    {
+        if ($result !== null || !self::isBlockingActive() || current_user_can('manage_options')) {
+            return $result;
+        }
+        return new \WP_Error(
+            'deployguard_maintenance',
+            __('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'deployguard'),
+            ['status' => 503]
+        );
+    }
+
+    /**
+     * pre_get_ready_cron_jobs: scheduled tasks (WP-Cron, and through it
+     * Action Scheduler) are held back while blocking is on; they stay
+     * scheduled and run on the first cron request afterwards.
+     *
+     * @param mixed $pre
+     * @return mixed
+     */
+    public static function maybeHoldCron($pre)
+    {
+        return self::isBlockingActive() ? [] : $pre;
+    }
+
+    /** action_scheduler_allow_async_request_runner: Action Scheduler's own async runner waits too. */
+    public static function maybeHoldAsyncRunner($allow)
+    {
+        return self::isBlockingActive() ? false : $allow;
     }
 }

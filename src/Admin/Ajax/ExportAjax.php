@@ -818,6 +818,10 @@ PHP;
         $raw['include_plugin_files'] = !empty($_POST['include_plugin_files']);
         $raw['include_image_sizes'] = !empty($_POST['include_image_sizes']);
         $raw['database_only']       = !empty($_POST['database_only']);
+        // Any export that reads the database (Full Backup, Selective and
+        // Tracking Deploy); never the file-only backups.
+        $raw['pause_site']          = !empty($_POST['pause_site'])
+            && !$raw['plugin_backup'] && !$raw['theme_backup'] && !$raw['core_backup'] && !$raw['media_backup'];
         $raw['chunked_build']       = !empty($_POST['chunked_build']);
         $raw['post_types']      = array_map('sanitize_text_field', (array) ($_POST['post_types'] ?? []));
         // Legacy field — the wizard no longer sends this (Pages now travel

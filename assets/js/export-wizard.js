@@ -1722,6 +1722,7 @@
             theme_slugs:          themeSlugs,
             plugin_slugs:         pluginSlugs,
             package_name:         nameEl ? nameEl.value.trim() : '',
+            pause_site:           (document.getElementById('deployguard-pause-site-tracking') || {}).checked ? '1' : '',
             option_groups:        option_groups,
             exclude_extensions:   [],
             tracking:             '1'
@@ -2408,6 +2409,11 @@
                 include_plugin_files: deployguardChecked('deployguard-include-plugin-files') ? '1' : '',
                 include_image_sizes: deployguardChecked('deployguard-include-image-sizes') ? '1' : '',
                 database_only:      document.getElementById('deployguard-database-only').checked ? '1' : '',
+                // Never remembered between visits (unlike the options above):
+                // pausing a live site should be a deliberate choice each time.
+                // Read directly: deployguardChecked() treats a missing box as
+                // ticked, and a pause must never start by default.
+                pause_site:         (document.getElementById('deployguard-pause-site') || {}).checked ? '1' : '',
                 package_name:       document.getElementById('deployguard-package-name-full').value.trim(),
                 exclude_extensions: exts,
                 exclude_folders:    gatherExcludeFolders()
@@ -2520,6 +2526,7 @@
             theme_slugs:        gatherThemeSlugs(),
             plugin_slugs:       gatherPluginFileSlugs(),
             package_name:       document.getElementById('deployguard-package-name').value.trim(),
+            pause_site:         (document.getElementById('deployguard-pause-site-selective') || {}).checked ? '1' : '',
             option_groups:      gatherOptionGroups(),
             exclude_extensions: exts
         };

@@ -277,6 +277,14 @@ $deployguard_tooltip = function (string $full): string {
 
                     <hr class="deployguard-wizard-only">
 
+                    <div class="deployguard-section">
+                        <p class="deployguard-option-section"><?php echo esc_html(Strings::get('pause_site_label')); ?></p>
+                        <label>
+                            <input type="checkbox" id="deployguard-pause-site-selective" />
+                            <?php echo esc_html(Strings::get('pause_site_desc')); ?>
+                        </label>
+                    </div>
+
                     <p>
                         <label for="deployguard-package-name"><strong><?php echo esc_html(Strings::get('package_name_label')); ?></strong></label><br>
                         <input type="text" id="deployguard-package-name" class="regular-text" placeholder="my-site-content" style="margin-top:4px" autocomplete="off" />
@@ -395,6 +403,14 @@ $deployguard_tooltip = function (string $full): string {
                     <label>
                         <input type="checkbox" id="deployguard-database-only" />
                         <?php echo esc_html(Strings::get('database_only_desc')); ?>
+                    </label>
+                </div>
+
+                <div class="deployguard-section">
+                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('pause_site_label')); ?></p>
+                    <label>
+                        <input type="checkbox" id="deployguard-pause-site" />
+                        <?php echo esc_html(Strings::get('pause_site_desc')); ?>
                     </label>
                 </div>
 
