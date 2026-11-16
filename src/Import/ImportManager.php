@@ -4659,8 +4659,9 @@ class ImportManager
         if (!empty($content['include_plugins'])) {
             $slugs = array_merge((array) ($content['plugin_slugs'] ?? []), array_keys((array) ($content['plugins_from_repo'] ?? [])));
             foreach (ExportManager::pluginInfo(array_values(array_unique($slugs))) as $p) {
-                // This copy's own folder, plus the old 'deployguard' folder name.
-                if (!in_array(strtolower($p['slug']), [strtolower(\DeployGuard\Export\PluginDirs::selfSlug()), 'deployguard'], true)) {
+                // This copy's own folder, plus every other DeployGuard copy's
+                // folder (old name, free, Freemius "-premium").
+                if (!\DeployGuard\Export\PluginDirs::isDeployGuardSlug((string) $p['slug'])) {
                     $queue[] = ['type' => 'plugin', 'slug' => $p['slug']];
                 }
             }

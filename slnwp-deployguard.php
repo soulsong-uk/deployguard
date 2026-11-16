@@ -3,7 +3,7 @@
  * Plugin Name: SLNWP DeployGuard
  * Plugin URI:  https://github.com/deployguard/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Every update backs up automatically and can be restored even if wp-admin won't load.
- * Version:     1.8.85
+ * Version:     1.8.86
  * Requires at least: 6.2
  * Requires PHP: 8.2
  * Author:      James Harvey
@@ -26,17 +26,34 @@ defined('ABSPATH') || exit;
  * the autoloader registered is the OTHER copy's, reading its own src/.
  */
 if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
-    // The old deployguard/ copy loaded first. This is the request activating
-    // this copy (or a page load right after both were left active), so switch
-    // the old one off now: it has no check like this one. Silent, so its
-    // deactivation hook doesn't clear the cron events this copy keeps using.
-    // LegacySlug::finishTakeover() completes the job on the next admin load.
-    if (plugin_basename(DEPLOYGUARD_PLUGIN_FILE) === 'deployguard/deployguard.php'
-        && function_exists('deactivate_plugins')
-    ) {
-        deactivate_plugins('deployguard/deployguard.php', true);
-        set_transient('deployguard_legacy_copy_replaced', 1, HOUR_IN_SECONDS);
+    // Another copy loaded first. Which one is switched off:
+    //   - the old deployguard/ copy (always): it has no check like this one;
+    //   - (Pro only) a free copy: Freemius installs Pro in its own
+    //     slnwp-deployguard-premium/ folder, which loads after the free
+    //     slnwp-deployguard/ one, so Pro arrives as a second plugin.
+    // Silent, so the other copy's deactivation hook doesn't clear the cron
+    // events this copy keeps using. LegacySlug::finishTakeover() completes the
+    // job on the next admin load (runs this copy's activation setup, notice).
+    $deployguard_other_copy = plugin_basename(DEPLOYGUARD_PLUGIN_FILE);
+    $deployguard_replace    = '';
+    if ($deployguard_other_copy === 'deployguard/deployguard.php') {
+        $deployguard_replace = 'legacy';
     }
+    if ($deployguard_replace !== '') {
+        $deployguard_takeover = static function () use ($deployguard_other_copy, $deployguard_replace): void {
+            deactivate_plugins($deployguard_other_copy, true);
+            set_transient('deployguard_legacy_copy_replaced', $deployguard_replace, HOUR_IN_SECONDS);
+        };
+        // deactivate_plugins() exists while plugins load only on the request
+        // that activates this copy; on any other wp-admin request it is loaded
+        // just after, so finish there instead.
+        if (function_exists('deactivate_plugins')) {
+            $deployguard_takeover();
+        } else {
+            add_action('admin_init', $deployguard_takeover);
+        }
+    }
+    unset($deployguard_other_copy, $deployguard_replace, $deployguard_takeover);
 } else {
 
 /**
@@ -49,7 +66,7 @@ if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
  * from Plugin::boot(), not from this file.
  */
 
-define('DEPLOYGUARD_VERSION',   '1.8.85');
+define('DEPLOYGUARD_VERSION',   '1.8.86');
 // Bump after manually verifying Safe Update / Reinstall / Auto-backup against
 // a new WordPress major release (see CLAUDE.md "Forward-compatibility watch list").
 define('DEPLOYGUARD_TESTED_UP_TO', '7.1');
@@ -61,6 +78,8 @@ define('DEPLOYGUARD_MIN_PHP_VERSION', '8.2');
 define('DEPLOYGUARD_PLUGIN_FILE', __FILE__);
 define('DEPLOYGUARD_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('DEPLOYGUARD_PLUGIN_URL', plugin_dir_url(__FILE__));
+
+
 
 /**
  * True when the running PHP satisfies DEPLOYGUARD_MIN_PHP_VERSION. Deliberately

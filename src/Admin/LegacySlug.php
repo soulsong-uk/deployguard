@@ -19,10 +19,21 @@ defined('ABSPATH') || exit;
  *     which by default deletes the settings, import history, change-tracking
  *     baseline and pending-rollback state this copy is using.
  *     keepSharedDataOnLegacyUninstall() stops it deleting any of that.
+ *
+ * The same applies to the free copy once Pro is installed: Freemius puts Pro
+ * in slnwp-deployguard-premium/, a second plugin beside the free
+ * slnwp-deployguard/. The guard switches the free copy off (the transient then
+ * holds 'free' instead of 'legacy'/1) and deleting it later is protected too.
  */
 final class LegacySlug
 {
     public const LEGACY_FILE = 'deployguard/deployguard.php';
+    /** Every main-file path a DeployGuard copy can have (see PluginDirs::COPY_SLUGS). */
+    public const COPY_FILES = [
+        self::LEGACY_FILE,
+        'slnwp-deployguard/slnwp-deployguard.php',
+        'slnwp-deployguard-premium/slnwp-deployguard.php',
+    ];
     private const REPLACED_TRANSIENT = 'deployguard_legacy_copy_replaced';
 
     public function register(): void
@@ -59,11 +70,19 @@ final class LegacySlug
 
     public function noticeReplaced(): void
     {
-        if (!current_user_can('activate_plugins') || !get_transient(self::REPLACED_TRANSIENT)) {
+        $replaced = get_transient(self::REPLACED_TRANSIENT);
+        if (!current_user_can('activate_plugins') || !$replaced) {
             return;
         }
         delete_transient(self::REPLACED_TRANSIENT);
         delete_transient(self::REPLACED_TRANSIENT . '_setup');
+        if ($replaced === 'free') {
+            printf(
+                '<div class="notice notice-success is-dismissible"><p>%s</p></div>',
+                esc_html__('DeployGuard Pro has replaced the free version, which is now deactivated. Your settings, packages and import history are kept, and you can delete the free version from the Plugins page.', 'slnwp-deployguard')
+            );
+            return;
+        }
         printf(
             '<div class="notice notice-success is-dismissible"><p>%s</p></div>',
             esc_html__('DeployGuard has replaced the copy installed in its old "deployguard" folder, which is now deactivated. Your settings, packages and import history are kept, and you can delete the old copy from the Plugins page.', 'slnwp-deployguard')
@@ -87,7 +106,12 @@ final class LegacySlug
      */
     public function keepSharedDataOnLegacyUninstall($plugin): void
     {
-        if (plugin_basename((string) $plugin) !== self::LEGACY_FILE) {
+        // Any other DeployGuard copy, not just the old folder: once Pro (from
+        // Freemius, in slnwp-deployguard-premium/) has replaced the free copy,
+        // deleting the free one would wipe Pro's data the same way. The copy
+        // being deleted is never this one (WordPress only deletes inactive
+        // plugins), so no self check is needed.
+        if (!in_array(plugin_basename((string) $plugin), self::COPY_FILES, true)) {
             return;
         }
         $keep = static fn() => ['remove_database_data' => false, 'remove_packages' => false];

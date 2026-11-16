@@ -42,6 +42,19 @@ final class PluginDirs
         return dirname($self) === '.' ? basename($self, '.php') : dirname($self);
     }
 
+    /**
+     * Every folder a copy of DeployGuard can live in: the old name, the
+     * current one, and the "-premium" folder Freemius installs Pro into.
+     */
+    public const COPY_SLUGS = ['deployguard', 'slnwp-deployguard', 'slnwp-deployguard-premium'];
+
+    /** True for this copy's own folder or any other DeployGuard copy's folder. */
+    public static function isDeployGuardSlug(string $slug): bool
+    {
+        $slug = strtolower($slug);
+        return $slug === strtolower(self::selfSlug()) || in_array($slug, self::COPY_SLUGS, true);
+    }
+
     /** @return array<string,array{file:string,name:string,version:string}> dir slug => plugin info */
     public static function all(): array
     {

@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.85
+Stable tag: 1.8.86
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.86 =
+* Fix: Deleting a second, inactive copy of DeployGuard (for example the free version after installing Pro) can no longer remove the settings, packages and import history the active copy uses.
+
 = 1.8.85 =
 * Change: The site pause option is now on the scan results screen, next to Build Package, since it applies while the package is built.
 
@@ -111,7 +114,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 = 1.8.77 =
 * Fix: Plugin Settings change tracking false-flagged PMPro (visits/views/logins/library-conflicts) and Divi builder-cache options as 'changed' with no user action - excluded as diagnostic/cache noise
 * Security: excluded PMPro payment-gateway secret keys (Stripe/Braintree/Payflow/2Checkout/reCAPTCHA) from Selective Deploy's Plugin Settings group
-
-= 1.8.76 =
-* Add: the Import Wizard's compatibility check (WordPress/PHP/DeployGuard version comparison) now runs for every import mode, not just Full Backup
 
