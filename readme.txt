@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.84
+Stable tag: 1.8.85
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 `location ~* ^/wp-content/deployguard-(packages|imports|tmp|quarantine)/ { deny all; }`
 
 == Changelog ==
+
+= 1.8.85 =
+* Change: The site pause option is now on the scan results screen, next to Build Package, since it applies while the package is built.
 
 = 1.8.84 =
 * Add: Full Backups and Selective/Tracking Deploys can take the site offline while the database is read, so an export of a busy live site matches one exact moment. The site comes back on its own if the export fails or is cancelled.

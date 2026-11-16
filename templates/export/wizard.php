@@ -277,14 +277,6 @@ $deployguard_tooltip = function (string $full): string {
 
                     <hr class="deployguard-wizard-only">
 
-                    <div class="deployguard-section">
-                        <p class="deployguard-option-section"><?php echo esc_html(Strings::get('pause_site_label')); ?></p>
-                        <label>
-                            <input type="checkbox" id="deployguard-pause-site-selective" />
-                            <?php echo esc_html(Strings::get('pause_site_desc')); ?>
-                        </label>
-                    </div>
-
                     <p>
                         <label for="deployguard-package-name"><strong><?php echo esc_html(Strings::get('package_name_label')); ?></strong></label><br>
                         <input type="text" id="deployguard-package-name" class="regular-text" placeholder="my-site-content" style="margin-top:4px" autocomplete="off" />
@@ -406,14 +398,6 @@ $deployguard_tooltip = function (string $full): string {
                     </label>
                 </div>
 
-                <div class="deployguard-section">
-                    <p class="deployguard-option-section"><?php echo esc_html(Strings::get('pause_site_label')); ?></p>
-                    <label>
-                        <input type="checkbox" id="deployguard-pause-site" />
-                        <?php echo esc_html(Strings::get('pause_site_desc')); ?>
-                    </label>
-                </div>
-
                 <div class="deployguard-section deployguard-full-file-row">
                     <p class="deployguard-option-section"><?php echo esc_html(Strings::get('include_core_label')); ?></p>
                     <label>
@@ -492,6 +476,14 @@ $deployguard_tooltip = function (string $full): string {
         <div class="deployguard-results-panel" id="deployguard-results-panel" style="display:none">
             <p class="deployguard-panel-title"><?php echo esc_html(Strings::get('results_panel_title')); ?></p>
             <div id="deployguard-scan-results"></div>
+            <?php // Applies while the package is built, not during the scan, so it sits beside Build. Shown for the exports that read the database (export-wizard.js showResults()). ?>
+            <div class="deployguard-section" id="deployguard-pause-site-wrap" style="display:none">
+                <p class="deployguard-option-section"><?php echo esc_html(Strings::get('pause_site_label')); ?></p>
+                <label>
+                    <input type="checkbox" id="deployguard-pause-site" />
+                    <?php echo esc_html(Strings::get('pause_site_desc')); ?>
+                </label>
+            </div>
             <div class="deployguard-results-actions">
                 <button id="deployguard-btn-back-results" class="button">
                     &larr; <?php echo esc_html(Strings::get('back_to_options')); ?>

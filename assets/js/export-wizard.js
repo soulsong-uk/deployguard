@@ -199,6 +199,15 @@
     function showResults() {
         document.querySelector('.deployguard-config-panel').style.display = 'none';
         document.getElementById('deployguard-results-panel').style.display = '';
+        // The site pause applies during the build of an export that reads
+        // the database (Full Backup, Selective/Tracking Deploy) — never the
+        // file-only Plugin/Theme/Media backups.
+        var pauseWrap = document.getElementById('deployguard-pause-site-wrap');
+        if (pauseWrap) {
+            var readsDb = isFullBackup() || isTrackingDeploy() || getMode() === 'selective';
+            pauseWrap.style.display = readsDb ? '' : 'none';
+            if (!readsDb) { document.getElementById('deployguard-pause-site').checked = false; }
+        }
         document.getElementById('deployguard-progress-panel').style.display = 'none';
         document.getElementById('deployguard-error-banner').style.display = 'none';
         scrollToPanelTop();
@@ -1722,7 +1731,7 @@
             theme_slugs:          themeSlugs,
             plugin_slugs:         pluginSlugs,
             package_name:         nameEl ? nameEl.value.trim() : '',
-            pause_site:           (document.getElementById('deployguard-pause-site-tracking') || {}).checked ? '1' : '',
+            pause_site:           (document.getElementById('deployguard-pause-site') || {}).checked ? '1' : '',
             option_groups:        option_groups,
             exclude_extensions:   [],
             tracking:             '1'
@@ -2526,7 +2535,7 @@
             theme_slugs:        gatherThemeSlugs(),
             plugin_slugs:       gatherPluginFileSlugs(),
             package_name:       document.getElementById('deployguard-package-name').value.trim(),
-            pause_site:         (document.getElementById('deployguard-pause-site-selective') || {}).checked ? '1' : '',
+            pause_site:         (document.getElementById('deployguard-pause-site') || {}).checked ? '1' : '',
             option_groups:      gatherOptionGroups(),
             exclude_extensions: exts
         };
