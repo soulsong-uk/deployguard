@@ -220,6 +220,6 @@ class Strings
         // lines above in self::ALL, not a translator-hostile runtime-built
         // string.
         // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText
-        return __(self::ALL[$key] ?? $key, 'deployguard');
+        return __(self::ALL[$key] ?? $key, 'slnwp-deployguard');
     }
 }

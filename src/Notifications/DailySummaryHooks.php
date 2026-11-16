@@ -162,15 +162,15 @@ class DailySummaryHooks
             return $html . '</ul>';
         };
 
-        $body = '<p>' . esc_html__('Updates completed today:', 'deployguard') . '</p>'
+        $body = '<p>' . esc_html__('Updates completed today:', 'slnwp-deployguard') . '</p>'
               . $section(array_merge($groups['plugin'], $groups['theme']))
               . $section($groups['core']);
 
         $site = get_bloginfo('name') ?: get_site_url();
         // translators: %s is the site name (or URL, if no name is set).
-        $subject = sprintf(__('[%s] Daily Update Summary', 'deployguard'), $site);
+        $subject = sprintf(__('[%s] Daily Update Summary', 'slnwp-deployguard'), $site);
         $body   .= '<p><a href="' . esc_url(get_site_url()) . '">' . esc_html(get_site_url()) . '</a></p>'
-                 . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
+                 . '<p>' . esc_html__('— DeployGuard', 'slnwp-deployguard') . '</p>';
 
         add_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
         $sent = wp_mail($to, $subject, $body);

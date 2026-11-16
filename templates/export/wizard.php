@@ -25,6 +25,11 @@ defined('ABSPATH') || exit;
 
 use DeployGuard\Strings;
 
+// Plugin Check: this template is required from inside a method
+// (AdminMenu), so every variable below is local to that method, not a
+// global, and can't clash with another plugin. PHPCS can't see the include
+// context, hence one file-level exception rather than one per variable.
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
 // Dev-only visual aid (see DevPreview's own docblock) — '' for every real
 // user; only ever renders anything for the plugin's own developer, so this

@@ -202,10 +202,13 @@ class ThumbnailRegenerator
         }
 
         $placeholders = implode(',', array_fill(0, count($candidates), '%d'));
+        // Placeholder list built from array_fill(); every value goes through prepare().
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = 'attachment' AND ID IN ({$placeholders}) ORDER BY ID DESC",
-            $candidates
+            "SELECT ID FROM %i WHERE post_type = 'attachment' AND ID IN ({$placeholders}) ORDER BY ID DESC",
+            array_merge([$wpdb->posts], $candidates)
         ));
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 
         return [
             'ids'          => array_map(static fn($r): int => (int) $r->ID, (array) $rows),
@@ -242,10 +245,13 @@ class ThumbnailRegenerator
         $ids = [];
         foreach (array_chunk($candidates, 200) as $batch) {
             $placeholders = implode(',', array_fill(0, count($batch), '%s'));
+            // Placeholder list built from array_fill(); every value goes through prepare().
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             $found = $wpdb->get_col($wpdb->prepare(
                 "SELECT post_id FROM %i WHERE meta_key = %s AND meta_value IN ({$placeholders})",
                 array_merge([$wpdb->postmeta, '_wp_attached_file'], $batch)
             ));
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             foreach ((array) $found as $id) {
                 $ids[(int) $id] = true;
             }

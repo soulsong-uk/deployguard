@@ -11,15 +11,15 @@ defined('ABSPATH') || exit;
 ?>
 <div class="deployguard-card deployguard-card--columns deployguard-card--half-when-single">
 <div class="deployguard-section">
-<p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></p>
+<p class="deployguard-option-section"><?php esc_html_e('Regenerate Missing Image Sizes', 'slnwp-deployguard'); ?></p>
 <p class="description">
-    <?php esc_html_e('A Full Backup made with "Include Generated Image Sizes" unchecked regenerates thumbnail/medium/large sizes automatically during restore. Use this if that didn\'t complete on its own (e.g. WP-Cron not running), or to repair any attachment with missing image sizes for any other reason. Safe to run any time — it only regenerates what\'s actually missing on disk.', 'deployguard'); ?>
+    <?php esc_html_e('A Full Backup made with "Include Generated Image Sizes" unchecked regenerates thumbnail/medium/large sizes automatically during restore. Use this if that didn\'t complete on its own (e.g. WP-Cron not running), or to repair any attachment with missing image sizes for any other reason. Safe to run any time — it only regenerates what\'s actually missing on disk.', 'slnwp-deployguard'); ?>
 </p>
 <p>
-    <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'deployguard'); ?></button>
-    <button type="button" id="deployguard-regen-thumbs-pause-btn" class="button button-secondary" hidden><?php esc_html_e('Pause', 'deployguard'); ?></button>
-    <button type="button" id="deployguard-regen-thumbs-resume-btn" class="button button-secondary" hidden><?php esc_html_e('Resume', 'deployguard'); ?></button>
-    <button type="button" id="deployguard-regen-thumbs-cancel-btn" class="button" hidden><?php esc_html_e('Cancel', 'deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-btn" class="button button-secondary"><?php esc_html_e('Regenerate Missing Image Sizes', 'slnwp-deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-pause-btn" class="button button-secondary" hidden><?php esc_html_e('Pause', 'slnwp-deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-resume-btn" class="button button-secondary" hidden><?php esc_html_e('Resume', 'slnwp-deployguard'); ?></button>
+    <button type="button" id="deployguard-regen-thumbs-cancel-btn" class="button" hidden><?php esc_html_e('Cancel', 'slnwp-deployguard'); ?></button>
     <span id="deployguard-regen-thumbs-status" role="status" aria-live="polite" style="margin-left:8px"></span>
 </p>
 <!-- A previous/concurrent pass being interrupted or superseded (see
@@ -41,19 +41,19 @@ defined('ABSPATH') || exit;
 <div id="deployguard-regen-thumbs-results" class="notice notice-success inline" role="status" style="display:none;margin-left:0">
     <p>
         <span id="deployguard-regen-thumbs-results-text"></span>
-        <span class="deployguard-regen-dismiss" style="display:inline-block;margin-left:8px;font-size:16px;line-height:1;vertical-align:middle;opacity:.65;cursor:pointer" role="button" tabindex="0" aria-label="<?php esc_attr_e('Clear', 'deployguard'); ?>">&times;</span>
+        <span class="deployguard-regen-dismiss" style="display:inline-block;margin-left:8px;font-size:16px;line-height:1;vertical-align:middle;opacity:.65;cursor:pointer" role="button" tabindex="0" aria-label="<?php esc_attr_e('Clear', 'slnwp-deployguard'); ?>">&times;</span>
     </p>
 </div>
 </div>
 
 <?php if (!empty($deployguard_leftover_items)) : ?>
 <div class="deployguard-section">
-<p class="deployguard-option-section"><?php esc_html_e('Clean Up Leftover Installer Files', 'deployguard'); ?></p>
+<p class="deployguard-option-section"><?php esc_html_e('Clean Up Leftover Installer Files', 'slnwp-deployguard'); ?></p>
 <p class="description">
-    <?php esc_html_e('The standalone installer restore tool (its loader file and dg-installer-… folder) is normally removed via its own "Delete Installer" button once a restore finishes. These were found sitting in your WordPress root — leaving them in place means a live restore tool and/or a full site backup (database + files) stays publicly reachable indefinitely.', 'deployguard'); ?>
+    <?php esc_html_e('The standalone installer restore tool (its loader file and dg-installer-… folder) is normally removed via its own "Delete Installer" button once a restore finishes. These were found sitting in your WordPress root — leaving them in place means a live restore tool and/or a full site backup (database + files) stays publicly reachable indefinitely.', 'slnwp-deployguard'); ?>
 </p>
 
-<form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Permanently delete the selected leftover installer/backup files? This cannot be undone.', 'deployguard')); ?>');">
+<form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Permanently delete the selected leftover installer/backup files? This cannot be undone.', 'slnwp-deployguard')); ?>');">
     <?php wp_nonce_field('deployguard_cleanup_leftovers_nonce'); ?>
     <input type="hidden" name="action" value="deployguard_cleanup_leftovers" />
 
@@ -71,7 +71,7 @@ defined('ABSPATH') || exit;
         <?php endforeach; ?>
     </div>
 
-    <?php submit_button(__('Delete Selected', 'deployguard'), 'secondary', 'submit', false, ['style' => 'margin-top:20px']); ?>
+    <?php submit_button(__('Delete Selected', 'slnwp-deployguard'), 'secondary', 'submit', false, ['style' => 'margin-top:20px']); ?>
 </form>
 </div>
 <?php endif; ?>

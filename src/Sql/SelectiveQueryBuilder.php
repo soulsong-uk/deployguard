@@ -18,7 +18,16 @@ defined('ABSPATH') || exit;
  * query template — %i backtick-quotes the value itself, so this is both the
  * modern-recognized-safe form and avoids every prepare() call having a raw
  * variable baked into its own template string.
+ *
+ * Plugin Check: every query here interpolates only placeholder scaffolding
+ * ('%s'/'%d' lists from array_fill(), sized at runtime by how many post
+ * types/IDs were selected) and the hardcoded post_status list, and passes
+ * every value to prepare() as one args array. PHPCS can't count placeholders
+ * built at runtime or see inside an args array, so it reports
+ * InterpolatedNotPrepared/ReplacementsWrongNumber on every method; the whole
+ * class is that pattern, hence one file-level exception.
  */
+// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 class SelectiveQueryBuilder
 {
     private string $prefix;
@@ -310,7 +319,6 @@ class SelectiveQueryBuilder
         // PreparedSQL.InterpolatedNotPrepared as static-analysis false
         // positives — prepare() itself is still given the whole args array
         // correctly, just built dynamically.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         return $wpdb->prepare(
             "SELECT * FROM %i
              WHERE " . $where . "
@@ -318,7 +326,6 @@ class SelectiveQueryBuilder
              LIMIT %d, %d",
             $params
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
     }
 
     /**

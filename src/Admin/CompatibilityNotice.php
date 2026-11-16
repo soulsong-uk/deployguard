@@ -37,7 +37,7 @@ class CompatibilityNotice
             '<div class="notice notice-warning is-dismissible"><p>%s</p></div>',
             sprintf(
                 // translators: %1$s is the WordPress version DeployGuard has been tested up to, %2$s is the version this site is currently running.
-                esc_html__('DeployGuard has been tested up to WordPress %1$s — this site is running %2$s. Safe Update, Reinstall, and Auto-backup rely on internal WordPress upgrader classes and admin-screen markup that could change between versions; verify these still work as expected.', 'deployguard'),
+                esc_html__('DeployGuard has been tested up to WordPress %1$s — this site is running %2$s. Safe Update, Reinstall, and Auto-backup rely on internal WordPress upgrader classes and admin-screen markup that could change between versions; verify these still work as expected.', 'slnwp-deployguard'),
                 esc_html(DEPLOYGUARD_TESTED_UP_TO),
                 esc_html($running)
             )

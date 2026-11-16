@@ -9,6 +9,11 @@
  * switching is real page navigation (?tab=X), no JS needed.
  */
 defined('ABSPATH') || exit;
+// Plugin Check: this template is required from inside a method (AdminMenu, along with the tab-*.php files it requires), so
+// every variable below is local to that method, not a global, and can't
+// clash with another plugin. PHPCS can't see the include context, hence
+// one file-level exception rather than one per variable.
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $deployguard_is_pro = \DeployGuard\Licensing\Tier::isPro();
 // Dev-only visual aid (see DevPreview's own docblock) — '' for every real
 // user; only ever renders anything for the plugin's own developer, so this
@@ -22,14 +27,13 @@ $deployguard_pro_badge = \DeployGuard\Licensing\DevPreview::badge();
 $deployguard_leftover_items = \DeployGuard\Admin\SettingsAdmin::detectLeftoverInstallerFiles();
 
 $deployguard_tabs = [
-    'general'     => __('General', 'deployguard'),
-    'auto_update' => __('Automatic Updates', 'deployguard'),
-    'notify'      => __('Update Notifications', 'deployguard'),
+    'general'     => __('General', 'slnwp-deployguard'),
+    'notify'      => __('Update Notifications', 'slnwp-deployguard'),
     // 6th tab, deliberately positioned here (not appended at the end) —
     // see this feature's own design notes.
-    'security'    => __('Security', 'deployguard'),
-    'cleanup'     => __('Cleanup', 'deployguard'),
-    'misc'        => __('Misc', 'deployguard'),
+    'security'    => __('Security', 'slnwp-deployguard'),
+    'cleanup'     => __('Cleanup', 'slnwp-deployguard'),
+    'misc'        => __('Misc', 'slnwp-deployguard'),
 ];
 // Read-only tab navigation / "saved" notice display, not a state-changing
 // action — no nonce is needed per WordPress's own security guidance (nonces
@@ -86,29 +90,6 @@ $uninstall_settings = (array) get_option('deployguard_uninstall', []);
 $uninstall_remove_database_data = !isset($uninstall_settings['remove_database_data']) ? true : (bool) $uninstall_settings['remove_database_data'];
 $uninstall_remove_packages      = !empty($uninstall_settings['remove_packages']);
 
-$auto_update_defaults = ['core' => 'default', 'plugins' => 'default', 'themes' => 'default'];
-$auto_update_settings = array_merge($auto_update_defaults, (array) get_option('deployguard_auto_update', []));
-
-// DeployGuard's own policy above can only restrict/extend an item already
-// individually opted into WordPress's own native auto-update toggle — it can
-// never itself switch that native toggle on. These reflect whether anything
-// would actually happen right now, independent of the policy value.
-$current_stylesheet         = get_stylesheet();
-$native_auto_update_themes  = (array) get_site_option('auto_update_themes', []);
-$native_auto_update_plugins = (array) get_site_option('auto_update_plugins', []);
-// Read-only: this ONLY reads the filter's current effective value to show the
-// admin whether core auto-updates are actually enabled right now — it never
-// calls add_filter() to register a callback and change WordPress's own
-// update behavior. Flagged anyway since Plugin Check's update-modification
-// check can't distinguish reading a core update filter from mutating it.
-// 'allow_minor_auto_core_updates' is a WordPress CORE hook name (not one this
-// plugin defines), so PrefixAllGlobals.NonPrefixedHooknameFound is also a
-// false positive here — there's nothing to prefix, this isn't a new hook.
-// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-$core_native_enabled    = (($auto_update_settings['core'] ?? 'default') !== 'none')
-                            && (bool) apply_filters('allow_minor_auto_core_updates', true);
-$theme_native_enabled   = in_array($current_stylesheet, $native_auto_update_themes, true);
-$plugins_native_enabled = !empty($native_auto_update_plugins);
 
 $notify_settings   = (array) get_option('deployguard_update_notify', []);
 $notify_core       = !isset($notify_settings['notify_core']) ? false : (bool) $notify_settings['notify_core'];
@@ -151,10 +132,10 @@ $admin_account_reset_enabled  = !isset($admin_account_reset_settings['enabled'])
 $installer_require_db_password = !empty(((array) get_option('deployguard_installer_security', []))['require_db_password']);
 ?>
 <div class="wrap deployguard-wrap deployguard-settings-page">
-    <h1><?php esc_html_e('DeployGuard — Settings', 'deployguard'); ?></h1>
+    <h1><?php esc_html_e('DeployGuard — Settings', 'slnwp-deployguard'); ?></h1>
 
-    <?php if (!empty($_GET['updated'])) : ?>
-        <div class="notice notice-success is-dismissible"><p><?php esc_html_e('Settings saved.', 'deployguard'); ?></p></div>
+    <?php if (!empty($_GET['updated'])) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks whether to show the "Settings saved" notice after the nonce-checked save redirect; changes nothing. ?>
+        <div class="notice notice-success is-dismissible"><p><?php esc_html_e('Settings saved.', 'slnwp-deployguard'); ?></p></div>
     <?php endif; ?>
 
     <h2 class="nav-tab-wrapper">
@@ -171,9 +152,6 @@ $installer_require_db_password = !empty(((array) get_option('deployguard_install
 
 
 
-    <?php if ($active_tab === 'auto_update') : ?>
-        <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-auto-update.php'; ?>
-    <?php endif; ?>
 
     <?php if ($active_tab === 'notify') : ?>
         <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-notify.php'; ?>

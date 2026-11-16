@@ -34,8 +34,8 @@ class AdminMenu
     public function addMenuPages(): void
     {
         add_menu_page(
-            __('DeployGuard', 'deployguard'),
-            __('DeployGuard', 'deployguard'),
+            __('DeployGuard', 'slnwp-deployguard'),
+            __('DeployGuard', 'slnwp-deployguard'),
             'manage_options',
             'deployguard',
             [$this, 'renderExportPage'],
@@ -45,8 +45,8 @@ class AdminMenu
 
         add_submenu_page(
             'deployguard',
-            __('Export', 'deployguard'),
-            __('Export', 'deployguard'),
+            __('Export', 'slnwp-deployguard'),
+            __('Export', 'slnwp-deployguard'),
             'manage_options',
             'deployguard',
             [$this, 'renderExportPage']
@@ -54,8 +54,8 @@ class AdminMenu
 
         add_submenu_page(
             'deployguard',
-            __('Packages', 'deployguard'),
-            __('Packages', 'deployguard'),
+            __('Packages', 'slnwp-deployguard'),
+            __('Packages', 'slnwp-deployguard'),
             'manage_options',
             'deployguard-packages',
             [$this, 'renderPackagesPage']
@@ -63,8 +63,8 @@ class AdminMenu
 
         add_submenu_page(
             'deployguard',
-            __('Import', 'deployguard'),
-            __('Import', 'deployguard'),
+            __('Import', 'slnwp-deployguard'),
+            __('Import', 'slnwp-deployguard'),
             'manage_options',
             'deployguard-import',
             [$this, 'renderImportPage']
@@ -72,8 +72,8 @@ class AdminMenu
 
         add_submenu_page(
             'deployguard',
-            __('Imports', 'deployguard'),
-            __('Imports', 'deployguard'),
+            __('Imports', 'slnwp-deployguard'),
+            __('Imports', 'slnwp-deployguard'),
             'manage_options',
             'deployguard-import-history',
             [$this, 'renderImportHistoryPage']
@@ -81,8 +81,8 @@ class AdminMenu
 
         add_submenu_page(
             'deployguard',
-            __('Settings', 'deployguard'),
-            __('Settings', 'deployguard'),
+            __('Settings', 'slnwp-deployguard'),
+            __('Settings', 'slnwp-deployguard'),
             'manage_options',
             'deployguard-settings',
             [$this, 'renderSettingsPage']

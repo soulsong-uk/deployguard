@@ -525,7 +525,7 @@ class ImportManager
             [],
             'restored',
             time(),
-            __('Files restored — no database changes were made.', 'deployguard'),
+            __('Files restored — no database changes were made.', 'slnwp-deployguard'),
             $subjects,
             basename((string) ($data['job']['package_path'] ?? ''))
         );
@@ -2445,7 +2445,7 @@ class ImportManager
             if ($matters && !$is_type($new, $type)) {
                 $warnings[] = sprintf(
                     /* translators: 1: what the setting is for (e.g. "site icon"), 2: the ID it holds. */
-                    __('The %1$s setting points at an item that is not on this site (ID %2$d). Set it again under Settings or Appearance.', 'deployguard'),
+                    __('The %1$s setting points at an item that is not on this site (ID %2$d). Set it again under Settings or Appearance.', 'slnwp-deployguard'),
                     $label,
                     $new
                 );
@@ -2477,7 +2477,7 @@ class ImportManager
                 if (!in_array('site_logo', $names, true) && !$is_type($new, 'attachment')) {
                     $warnings[] = sprintf(
                         /* translators: %d: the attachment ID the logo setting holds. */
-                        __('The site logo points at an image that is not on this site (ID %d). Set it again under Appearance → Customize.', 'deployguard'),
+                        __('The site logo points at an image that is not on this site (ID %d). Set it again under Appearance → Customize.', 'slnwp-deployguard'),
                         $new
                     );
                 }
@@ -2521,7 +2521,7 @@ class ImportManager
             } elseif (is_string($site_logo) && ctype_digit($site_logo) && (int) $site_logo > 0 && (int) $site_logo !== $active_logo) {
                 $warnings[] = sprintf(
                     /* translators: %d: the attachment ID in this site's own site_logo setting. */
-                    __('This site\'s own logo setting (site_logo, image ID %d) overrides the imported Customizer logo, so the old logo may still show. Include WordPress Settings in the package, or set the logo again under Appearance → Customize.', 'deployguard'),
+                    __('This site\'s own logo setting (site_logo, image ID %d) overrides the imported Customizer logo, so the old logo may still show. Include WordPress Settings in the package, or set the logo again under Appearance → Customize.', 'slnwp-deployguard'),
                     (int) $site_logo
                 );
             }
@@ -2561,7 +2561,7 @@ class ImportManager
         if (!empty($missing_slugs)) {
             $warnings[] = sprintf(
                 /* translators: %s is a comma-separated list of navigation menu slugs. */
-                __('The following imported menu(s) could not be found on the destination right after the import finished and may not have applied: %s. If this keeps happening, try the import again; if it persists, something else (another plugin, or a manual "Delete Menu" action) may be removing the menu immediately after each import.', 'deployguard'),
+                __('The following imported menu(s) could not be found on the destination right after the import finished and may not have applied: %s. If this keeps happening, try the import again; if it persists, something else (another plugin, or a manual "Delete Menu" action) may be removing the menu immediately after each import.', 'slnwp-deployguard'),
                 implode(', ', $missing_slugs)
             );
         }
@@ -3342,7 +3342,7 @@ class ImportManager
         $password = (string) ($admin_account['password'] ?? '');
 
         if ($username === '' || !is_email($email) || strlen($password) < 8) {
-            return __('Could not create/reset the admin account: the username, email, or password did not pass validation.', 'deployguard');
+            return __('Could not create/reset the admin account: the username, email, or password did not pass validation.', 'slnwp-deployguard');
         }
 
         global $wpdb;
@@ -3381,11 +3381,11 @@ class ImportManager
             ]);
             if (is_wp_error($new_id)) {
                 // translators: %s is the underlying WordPress error message (e.g. "Sorry, that email address is already used!").
-                return sprintf(__('Could not create the admin account: %s', 'deployguard'), $new_id->get_error_message());
+                return sprintf(__('Could not create the admin account: %s', 'slnwp-deployguard'), $new_id->get_error_message());
             }
         } catch (\Throwable $e) {
             // translators: %s is the underlying PHP exception message.
-            return sprintf(__('Could not create/reset the admin account: %s', 'deployguard'), $e->getMessage());
+            return sprintf(__('Could not create/reset the admin account: %s', 'slnwp-deployguard'), $e->getMessage());
         }
 
         return '';
@@ -4659,7 +4659,8 @@ class ImportManager
         if (!empty($content['include_plugins'])) {
             $slugs = array_merge((array) ($content['plugin_slugs'] ?? []), array_keys((array) ($content['plugins_from_repo'] ?? [])));
             foreach (ExportManager::pluginInfo(array_values(array_unique($slugs))) as $p) {
-                if (strtolower($p['slug']) !== 'deployguard') {
+                // This copy's own folder, plus the old 'deployguard' folder name.
+                if (!in_array(strtolower($p['slug']), [strtolower(\DeployGuard\Export\PluginDirs::selfSlug()), 'deployguard'], true)) {
                     $queue[] = ['type' => 'plugin', 'slug' => $p['slug']];
                 }
             }

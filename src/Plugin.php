@@ -8,6 +8,7 @@ use DeployGuard\Admin\AdminMenu;
 use DeployGuard\Admin\PostDownload;
 use DeployGuard\Filesystem\Fs;
 use DeployGuard\Admin\CompatibilityNotice;
+use DeployGuard\Admin\LegacySlug;
 use DeployGuard\Admin\SettingsAdmin;
 use DeployGuard\Admin\SafeUpdateAdmin;
 use DeployGuard\Admin\UpgradeMenu;
@@ -21,7 +22,6 @@ use DeployGuard\Admin\Ajax\ThumbnailRegenAjax;
 use DeployGuard\Admin\Ajax\PluginIntegrityAjax;
 use DeployGuard\Export\DeployTracker;
 use DeployGuard\AutoBackup\AutoBackupHooks;
-use DeployGuard\AutoUpdate\AutoUpdateHooks;
 use DeployGuard\Import\ImportCleanupHooks;
 use DeployGuard\Import\MaintenanceMode;
 use DeployGuard\Licensing\Tier;
@@ -64,7 +64,7 @@ class Plugin
         // this explicit call for translations to work at all. Keeping it is
         // correct for a multi-channel-distributed plugin, not an oversight.
         // phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound
-        load_plugin_textdomain('deployguard', false, dirname(plugin_basename(DEPLOYGUARD_PLUGIN_FILE)) . '/languages');
+        load_plugin_textdomain('slnwp-deployguard', false, dirname(plugin_basename(DEPLOYGUARD_PLUGIN_FILE)) . '/languages');
 
         // Self-heals an in-place update that added a new cron event —
         // register_activation_hook() (activate()) never re-fires for those,
@@ -80,7 +80,6 @@ class Plugin
         if (Tier::isPro()) {
             (new AutoBackupHooks())->register();
         }
-        (new AutoUpdateHooks())->register();
         (new UpdateNotificationHooks())->register();
         (new DailySummaryHooks())->register();
         (new ImportCleanupHooks())->register();
@@ -120,6 +119,7 @@ class Plugin
         if (is_admin()) {
             (new AdminMenu())->register();
             (new CompatibilityNotice())->register();
+            (new LegacySlug())->register();
             (new SettingsAdmin())->register();
             (new ExportAjax())->register();
             (new ImportAjax())->register();

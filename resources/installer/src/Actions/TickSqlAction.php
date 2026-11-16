@@ -116,7 +116,7 @@ class TickSqlAction
                 // have caught this before the restore even began; logged here too as
                 // defense in depth in case that check is ever bypassed (e.g. a hand-edited
                 // state file resuming a run).
-                error_log('[DeployGuard] Table SQL not found in package, skipping: ' . $entry_name);
+                error_log('[DeployGuard] Table SQL not found in package, skipping: ' . $entry_name); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- server-side record of a restore problem (no WordPress debug log exists yet here); also shown on the completion screen.
                 // Also shown on the completion screen (audit P2-L2), so the
                 // restore can't report a clean success with a table missing.
                 $state['missing_tables'][] = $dest_table;
@@ -211,7 +211,7 @@ class TickSqlAction
                     }
                 } catch (\Throwable $e) {
                     State::noteRowFailure($state, $dest_table, $e->getMessage());
-                    error_log('[DeployGuard] Row import failed for ' . $dest_table . ': ' . $e->getMessage());
+                    error_log('[DeployGuard] Row import failed for ' . $dest_table . ': ' . $e->getMessage()); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- server-side record of a restore problem (no WordPress debug log exists yet here); also shown on the completion screen.
                 }
             }
         }

@@ -85,6 +85,7 @@ class SettingsRiskScanner
                 $result['credentials'][$name] = $fields;
             }
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- closes a ZipArchive::getStream() entry stream read line by line; WP_Filesystem has no API for reading inside a ZIP.
         fclose($stream);
         $zip->close();
 

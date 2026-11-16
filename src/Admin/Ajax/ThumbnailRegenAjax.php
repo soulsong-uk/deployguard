@@ -52,11 +52,11 @@ class ThumbnailRegenAjax
     {
         AjaxGuard::verify();
 
-        $last_id     = isset($_POST['last_id']) ? (int) $_POST['last_id'] : 0;
+        $last_id     = isset($_POST['last_id']) ? (int) $_POST['last_id'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked by AjaxGuard::verify() above.
         // Only import-wizard.js's automatic post-import poll ever sends
         // `scope` (on its own first tick) — the Cleanup tab's manual button
         // and regen-resume.js never do, so they stay full-library scans.
-        $use_scope   = !empty($_POST['scope']);
+        $use_scope   = !empty($_POST['scope']); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked by AjaxGuard::verify() above.
         $regenerator = new ThumbnailRegenerator();
 
         // A fresh start that didn't ask for scope must not inherit a leftover
@@ -116,7 +116,7 @@ class ThumbnailRegenAjax
             if (!empty($existing['running']) && !$was_paused) {
                 $note = sprintf(
                     /* translators: %1$d is how many attachments the interrupted pass had checked, %2$d is how many it had regenerated. */
-                    __('A previous image-regeneration pass was interrupted before finishing (%1$d checked, %2$d regenerated) — starting a new pass now.', 'deployguard'),
+                    __('A previous image-regeneration pass was interrupted before finishing (%1$d checked, %2$d regenerated) — starting a new pass now.', 'slnwp-deployguard'),
                     (int) ($existing['checked'] ?? 0),
                     (int) ($existing['regenerated'] ?? 0)
                 );
@@ -136,7 +136,7 @@ class ThumbnailRegenAjax
             if (!empty($existing['running']) && !$was_paused && ($existing['updated_at'] ?? 0) < (time() - self::STALE_SECONDS)) {
                 $note = sprintf(
                     /* translators: %1$d is how many attachments had been checked before the interruption, %2$d is how many had been regenerated. */
-                    __('Resumed an image-regeneration pass that was interrupted (the page driving it was likely closed or reloaded) — %1$d checked, %2$d regenerated so far were kept.', 'deployguard'),
+                    __('Resumed an image-regeneration pass that was interrupted (the page driving it was likely closed or reloaded) — %1$d checked, %2$d regenerated so far were kept.', 'slnwp-deployguard'),
                     (int) ($existing['checked'] ?? 0),
                     (int) ($existing['regenerated'] ?? 0)
                 );
@@ -362,20 +362,20 @@ class ThumbnailRegenAjax
             // settings.js's initFromPersistedStatus(), which restores the
             // same detail — with its own dismiss "x" — from this exact
             // $status data on a fresh page load).
-            $label   = __('Regeneration Finished', 'deployguard');
+            $label   = __('Regeneration Finished', 'slnwp-deployguard');
             $icon    = 'dashicons-yes-alt';
-            $tooltip = __('Image regeneration finished — click the label for details on the Cleanup tab, or the × to dismiss this notice.', 'deployguard');
+            $tooltip = __('Image regeneration finished — click the label for details on the Cleanup tab, or the × to dismiss this notice.', 'slnwp-deployguard');
         } else {
             $label   = !empty($status['paused'])
                 ? sprintf(
                     /* translators: %1$d is the number of attachments checked so far, %2$d is the number regenerated so far. */
-                    __('Image regeneration paused (%1$d checked, %2$d fixed)', 'deployguard'),
+                    __('Image regeneration paused (%1$d checked, %2$d fixed)', 'slnwp-deployguard'),
                     $checked,
                     $regenerated
                 )
                 : $this->formatBarLabel($checked, $regenerated);
             $icon    = 'dashicons-format-image';
-            $tooltip = __('DeployGuard is regenerating missing image sizes in the background — click to view on the Cleanup tab.', 'deployguard');
+            $tooltip = __('DeployGuard is regenerating missing image sizes in the background — click to view on the Cleanup tab.', 'slnwp-deployguard');
         }
 
         // The dismiss "×" only ever does anything for the completed state
@@ -403,7 +403,7 @@ class ThumbnailRegenAjax
             'title'  => '<span class="ab-icon dashicons ' . esc_attr($icon) . '" style="top:2px"></span><span class="ab-label">'
                 . esc_html($label)
                 . '</span><span class="deployguard-regen-dismiss" style="' . esc_attr($dismiss_style) . '" role="button" tabindex="0" aria-label="'
-                . esc_attr__('Dismiss', 'deployguard') . '">&times;</span>',
+                . esc_attr__('Dismiss', 'slnwp-deployguard') . '">&times;</span>',
             'href'   => admin_url('admin.php?page=deployguard-settings&tab=cleanup'),
             'meta'   => [
                 'title' => esc_attr($tooltip),
@@ -421,7 +421,7 @@ class ThumbnailRegenAjax
     {
         return sprintf(
             /* translators: %1$d is the number of attachments checked so far, %2$d is the number regenerated so far. */
-            __('Regenerating images… (%1$d checked, %2$d fixed)', 'deployguard'),
+            __('Regenerating images… (%1$d checked, %2$d fixed)', 'slnwp-deployguard'),
             $checked,
             $regenerated
         );

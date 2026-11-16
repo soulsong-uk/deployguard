@@ -14,9 +14,9 @@ defined('ABSPATH') || exit;
  * already used inline before this was extracted, so a picker's checked value
  * always maps onto exactly the directory that actually gets zipped.
  *
- * DeployGuard's own plugin is deliberately never included — mirrors
- * AutoUpdateHooks::filterPluginAutoUpdate()'s absolute self-exclusion from
- * WordPress's native auto-updater, for the same reason: a Plugin Files/Plugin
+ * DeployGuard's own plugin is deliberately never included — the same reason
+ * AutoUpdateHooks::filterPluginAutoUpdate() postpones DeployGuard's own
+ * auto-update while a job runs: a Plugin Files/Plugin
  * Backup restore overwrites plugin files one at a time (FileImporter), not as
  * an atomic directory swap, and the normal use case (dev -> live) already has
  * DeployGuard running on both ends — restoring its own files while its own

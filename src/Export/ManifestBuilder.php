@@ -294,11 +294,12 @@ class ManifestBuilder
             $id_marks   = implode(',', array_fill(0, count($batch), '%d'));
             $type_marks = implode(',', array_fill(0, count($post_types), '%s'));
             // Placeholder lists are built from array_fill(); every value goes through prepare().
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             $rows = $wpdb->get_results($wpdb->prepare(
                 "SELECT post_type, post_name FROM %i WHERE ID IN ($id_marks) AND post_type IN ($type_marks) AND post_name <> ''",
                 array_merge([$wpdb->posts], $batch, $post_types)
             ), ARRAY_A) ?: [];
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             foreach ($rows as $row) {
                 $slugs[(string) $row['post_type']][] = (string) $row['post_name'];
             }

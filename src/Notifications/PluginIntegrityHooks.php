@@ -160,22 +160,22 @@ class PluginIntegrityHooks
 
         $site = get_bloginfo('name') ?: get_site_url();
         // translators: %s is the site name (or URL, if no name is set).
-        $subject = sprintf(__('[%s] DeployGuard: possible hidden plugin detected', 'deployguard'), $site);
+        $subject = sprintf(__('[%s] DeployGuard: possible hidden plugin detected', 'slnwp-deployguard'), $site);
 
         $body = '<p>' . esc_html(_n(
             'DeployGuard found an item in your plugins folder that WordPress itself does not recognize as a plugin — a common way malware hides itself from the Plugins screen.',
             'DeployGuard found items in your plugins folder that WordPress itself does not recognize as plugins — a common way malware hides itself from the Plugins screen.',
             count($offenders),
-            'deployguard'
+            'slnwp-deployguard'
         )) . '</p><ul>';
         foreach ($offenders as $o) {
             $body .= '<li><code>' . esc_html('wp-content/plugins/' . $o['slug']) . '</code></li>';
         }
         $body .= '</ul>'
-            . '<p>' . esc_html__('Review and quarantine these from DeployGuard\'s Security tab before they can be exploited.', 'deployguard') . '</p>'
+            . '<p>' . esc_html__('Review and quarantine these from DeployGuard\'s Security tab before they can be exploited.', 'slnwp-deployguard') . '</p>'
             . '<p><a href="' . esc_url(admin_url('admin.php?page=deployguard-settings&tab=security')) . '">'
-            . esc_html__('Open the Security tab', 'deployguard') . '</a></p>'
-            . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
+            . esc_html__('Open the Security tab', 'slnwp-deployguard') . '</a></p>'
+            . '<p>' . esc_html__('— DeployGuard', 'slnwp-deployguard') . '</p>';
 
         return $this->sendHtmlMail($to, $subject, $body);
     }
@@ -195,13 +195,13 @@ class PluginIntegrityHooks
         if (!empty($quarantined)) {
             $subject = sprintf(
                 // translators: 1: the site name (or URL, if no name is set). 2: number of items quarantined.
-                _n('[%1$s] DeployGuard: %2$d hidden plugin item quarantined', '[%1$s] DeployGuard: %2$d hidden plugin items quarantined', count($quarantined), 'deployguard'),
+                _n('[%1$s] DeployGuard: %2$d hidden plugin item quarantined', '[%1$s] DeployGuard: %2$d hidden plugin items quarantined', count($quarantined), 'slnwp-deployguard'),
                 $site,
                 count($quarantined)
             );
         } else {
             // translators: %s is the site name (or URL, if no name is set).
-            $subject = sprintf(__('[%s] DeployGuard: hidden plugin could not be quarantined', 'deployguard'), $site);
+            $subject = sprintf(__('[%s] DeployGuard: hidden plugin could not be quarantined', 'slnwp-deployguard'), $site);
         }
 
         $body = '';
@@ -210,7 +210,7 @@ class PluginIntegrityHooks
                 'DeployGuard\'s hourly scan found an item in your plugins folder that WordPress itself does not recognize as a plugin — a common way malware hides itself from the Plugins screen — and automatically moved it into quarantine, where it can no longer run.',
                 'DeployGuard\'s hourly scan found items in your plugins folder that WordPress itself does not recognize as plugins — a common way malware hides itself from the Plugins screen — and automatically moved them into quarantine, where they can no longer run.',
                 count($quarantined),
-                'deployguard'
+                'slnwp-deployguard'
             )) . '</p><ul>';
             $format = get_option('date_format') . ' ' . get_option('time_format');
             foreach ($quarantined as $q) {
@@ -218,14 +218,14 @@ class PluginIntegrityHooks
                     . esc_html(wp_date($format, (int) $q['quarantined_at'])) . '</li>';
             }
             $body .= '</ul>'
-                . '<p>' . esc_html__('If one of these is a legitimate plugin (for example one with a damaged plugin header), restore it from the Quarantined Items list on DeployGuard\'s Security tab. Otherwise, permanently delete it there once you\'ve reviewed it.', 'deployguard') . '</p>';
+                . '<p>' . esc_html__('If one of these is a legitimate plugin (for example one with a damaged plugin header), restore it from the Quarantined Items list on DeployGuard\'s Security tab. Otherwise, permanently delete it there once you\'ve reviewed it.', 'slnwp-deployguard') . '</p>';
         }
         if (!empty($failed)) {
             $body .= '<p><strong>' . esc_html(_n(
                 'This item could NOT be quarantined and is still in your plugins folder — action needed:',
                 'These items could NOT be quarantined and are still in your plugins folder — action needed:',
                 count($failed),
-                'deployguard'
+                'slnwp-deployguard'
             )) . '</strong></p><ul>';
             foreach ($failed as $f) {
                 $body .= '<li><code>' . esc_html('wp-content/plugins/' . $f['slug']) . '</code> — ' . esc_html($f['error']) . '</li>';
@@ -233,8 +233,8 @@ class PluginIntegrityHooks
             $body .= '</ul>';
         }
         $body .= '<p><a href="' . esc_url(admin_url('admin.php?page=deployguard-settings&tab=security')) . '">'
-            . esc_html__('Open the Security tab', 'deployguard') . '</a></p>'
-            . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
+            . esc_html__('Open the Security tab', 'slnwp-deployguard') . '</a></p>'
+            . '<p>' . esc_html__('— DeployGuard', 'slnwp-deployguard') . '</p>';
 
         return $this->sendHtmlMail($to, $subject, $body);
     }

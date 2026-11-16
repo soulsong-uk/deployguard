@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: DeployGuard
+ * Plugin Name: SLNWP DeployGuard
  * Plugin URI:  https://github.com/deployguard/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Every update backs up automatically and can be restored even if wp-admin won't load.
  * Version:     1.8.85
@@ -8,10 +8,36 @@
  * Requires PHP: 8.2
  * Author:      James Harvey
  * License:     GPLv2 or later
- * Text Domain: deployguard
+ * Text Domain: slnwp-deployguard
  */
 
 defined('ABSPATH') || exit;
+
+/*
+ * Only one copy of DeployGuard may load. The plugin's folder used to be
+ * deployguard/ and is now slnwp-deployguard/, so WordPress treats the two as
+ * separate plugins and both can be active; loading the same functions and
+ * constants twice is a fatal error. WordPress loads plugins in folder-name
+ * order, so the old copy always loads first.
+ *
+ * The rest of this file sits inside the else on purpose: PHP declares
+ * top-level functions before it runs any code, so an early return here would
+ * not prevent that error. Nothing in this branch may use a DeployGuard\ class:
+ * the autoloader registered is the OTHER copy's, reading its own src/.
+ */
+if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
+    // The old deployguard/ copy loaded first. This is the request activating
+    // this copy (or a page load right after both were left active), so switch
+    // the old one off now: it has no check like this one. Silent, so its
+    // deactivation hook doesn't clear the cron events this copy keeps using.
+    // LegacySlug::finishTakeover() completes the job on the next admin load.
+    if (plugin_basename(DEPLOYGUARD_PLUGIN_FILE) === 'deployguard/deployguard.php'
+        && function_exists('deactivate_plugins')
+    ) {
+        deactivate_plugins('deployguard/deployguard.php', true);
+        set_transient('deployguard_legacy_copy_replaced', 1, HOUR_IN_SECONDS);
+    }
+} else {
 
 /**
  * Plugin bootstrap.
@@ -65,7 +91,7 @@ if (!deployguard_php_version_ok()) {
             '<div class="notice notice-error"><p>%s</p></div>',
             sprintf(
                 // translators: %1$s is the minimum PHP version required, %2$s is the PHP version this site is currently running.
-                esc_html__('DeployGuard requires PHP %1$s or higher and has not been loaded. This site is running PHP %2$s — ask your host to upgrade PHP, then reactivate DeployGuard.', 'deployguard'),
+                esc_html__('DeployGuard requires PHP %1$s or higher and has not been loaded. This site is running PHP %2$s — ask your host to upgrade PHP, then reactivate DeployGuard.', 'slnwp-deployguard'),
                 esc_html(DEPLOYGUARD_MIN_PHP_VERSION),
                 esc_html(PHP_VERSION)
             )
@@ -115,7 +141,7 @@ function deployguard_multisite_notice() {
     }
     printf(
         '<div class="notice notice-error"><p>%s</p></div>',
-        esc_html__('DeployGuard does not support WordPress multisite and has not been loaded. Deactivate it on this network.', 'deployguard')
+        esc_html__('DeployGuard does not support WordPress multisite and has not been loaded. Deactivate it on this network.', 'slnwp-deployguard')
     );
 }
 
@@ -129,8 +155,8 @@ function deployguard_activation_multisite_check() {
     }
     deactivate_plugins(plugin_basename(__FILE__), false, is_network_admin());
     wp_die(
-        esc_html__('DeployGuard does not support WordPress multisite. Its backups and restores are built for a single site, and on a network they would act on every site at once. The plugin has been deactivated.', 'deployguard'),
-        esc_html__('Plugin Activation Error', 'deployguard'),
+        esc_html__('DeployGuard does not support WordPress multisite. Its backups and restores are built for a single site, and on a network they would act on every site at once. The plugin has been deactivated.', 'slnwp-deployguard'),
+        esc_html__('Plugin Activation Error', 'slnwp-deployguard'),
         ['back_link' => true]
     );
 }
@@ -149,11 +175,11 @@ function deployguard_activation_php_check() {
     wp_die(
         sprintf(
             // translators: %1$s is the minimum PHP version required, %2$s is the PHP version this site is currently running.
-            esc_html__('DeployGuard requires PHP %1$s or higher — this site is running PHP %2$s. The plugin has been deactivated; ask your host to upgrade PHP, then activate DeployGuard again.', 'deployguard'),
+            esc_html__('DeployGuard requires PHP %1$s or higher — this site is running PHP %2$s. The plugin has been deactivated; ask your host to upgrade PHP, then activate DeployGuard again.', 'slnwp-deployguard'),
             esc_html(DEPLOYGUARD_MIN_PHP_VERSION),
             esc_html(PHP_VERSION)
         ),
-        esc_html__('Plugin Activation Error', 'deployguard'),
+        esc_html__('Plugin Activation Error', 'slnwp-deployguard'),
         ['back_link' => true]
     );
 }
@@ -162,3 +188,5 @@ register_activation_hook(__FILE__, 'deployguard_activation_php_check');
 register_activation_hook(__FILE__, 'deployguard_activation_multisite_check');
 register_activation_hook(__FILE__, [\DeployGuard\Plugin::class, 'activate']);
 register_deactivation_hook(__FILE__, [\DeployGuard\Plugin::class, 'deactivate']);
+
+} // End of the only-one-copy guard at the top of this file.

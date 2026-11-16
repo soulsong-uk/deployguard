@@ -52,13 +52,13 @@ class DiviCacheAjax
         AjaxGuard::verify();
 
         if (!self::isDiviActive()) {
-            wp_send_json_error(['message' => __('Divi does not appear to be active on this site.', 'deployguard')]);
+            wp_send_json_error(['message' => __('Divi does not appear to be active on this site.', 'slnwp-deployguard')]);
         }
 
         try {
             \ET_Core_PageResource::remove_static_resources('all', 'all');
         } catch (\Throwable $e) {
-            wp_send_json_error(['message' => __('Could not clear Divi\'s cache: ', 'deployguard') . $e->getMessage()]);
+            wp_send_json_error(['message' => __('Could not clear Divi\'s cache: ', 'slnwp-deployguard') . $e->getMessage()]);
         }
 
         wp_send_json_success(['cleared' => true]);

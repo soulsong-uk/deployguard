@@ -334,7 +334,7 @@ class ExportManager
      *
      * DeployGuard's own plugin is never a candidate here — inherited for free
      * from PluginDirs::all()'s own hard self-exclusion (same reasoning as
-     * AutoUpdateHooks's self-exclusion from WordPress's native auto-updater):
+     * AutoUpdateHooks postponing DeployGuard's own auto-update while a job runs):
      * replacing DeployGuard's own files while its own AJAX tick loop is
      * mid-restore risks a later tick loading a half-written copy of itself.
      * So DeployGuard's plugin is always backed up as real files, regardless
@@ -1115,9 +1115,12 @@ class ExportManager
         // both halves must be checked.
         $archive = new PackageArchive($zip_path);
         if (!$archive->open() || !$archive->close()) {
+            // Not HTML output: ExportAjax sends the message as JSON and the
+            // wizard shows it with textContent (util.js showError()), so
+            // escaping here would only put entities into the path shown.
             throw new \RuntimeException(
-                'Could not create the temporary package archive at ' . $zip_path
-                . ' (' . $archive->lastError() . '). Check that wp-content/deployguard-tmp is writable.'
+                'Could not create the temporary package archive at ' . $zip_path // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- see above.
+                . ' (' . $archive->lastError() . '). Check that wp-content/deployguard-tmp is writable.' // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- see above.
             );
         }
 
@@ -1361,7 +1364,7 @@ class ExportManager
         $after_key = isset($data['table_last_key']) && is_array($data['table_last_key']) ? $data['table_last_key'] : null;
         $result = $this->exporter->exportTableChunk($handle, $table, $table_offset, ServerLimits::tickBudget(SqlExporter::CHUNK_MAX_SECONDS), $after_key);
         fclose($handle);
-        // phpcs:enable
+        // phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
@@ -1470,7 +1473,7 @@ class ExportManager
             ftruncate($trunc_handle, $recorded_bytes);
             fclose($trunc_handle);
         }
-        // phpcs:enable
+        // phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
     }
 
     /**
@@ -3869,7 +3872,7 @@ class ExportManager
         if (!fclose($handle)) {
             $ok = false;
         }
-        // phpcs:enable
+        // phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
         return $ok;
     }
 

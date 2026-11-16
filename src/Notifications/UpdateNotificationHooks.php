@@ -43,7 +43,7 @@ use DeployGuard\AutoBackup\AutoBackupHooks;
  * and worse, get_plugins()/wp_get_theme() are themselves cached (wp_cache
  * group 'plugins', and WP_Theme's own 'themes' cache) — if anything earlier
  * in the same request already called them (e.g. AutoUpdateHooks's pre-update
- * version check, hooked to auto_update_plugin/auto_update_theme, which fire
+ * version check, hooked to WordPress's per-item plugin/theme auto-update filters, which fire
  * before the file swap), a naive post-update read here would silently return
  * that stale pre-update data instead of the new version. Both caches are
  * force-cleared before the post-update read to guard against exactly that.
@@ -371,7 +371,7 @@ class UpdateNotificationHooks
             $new  = $all[$file]['Version'] ?? '';
             $old  = $this->old_plugin_versions[$file] ?? '';
             // translators: %1$s is the plugin name, %2$s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
-            $lines[] = trim(sprintf(__('Plugin: %1$s %2$s', 'deployguard'), $name, $this->versionSuffix($old, $new)));
+            $lines[] = trim(sprintf(__('Plugin: %1$s %2$s', 'slnwp-deployguard'), $name, $this->versionSuffix($old, $new)));
         }
         return $lines;
     }
@@ -397,7 +397,7 @@ class UpdateNotificationHooks
             $new   = $theme->exists() ? $theme->get('Version') : '';
             $old   = $this->old_theme_versions[$slug] ?? '';
             // translators: %1$s is the theme name, %2$s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
-            $lines[] = trim(sprintf(__('Theme: %1$s %2$s', 'deployguard'), $name, $this->versionSuffix($old, $new)));
+            $lines[] = trim(sprintf(__('Theme: %1$s %2$s', 'slnwp-deployguard'), $name, $this->versionSuffix($old, $new)));
         }
         return $lines;
     }
@@ -407,7 +407,7 @@ class UpdateNotificationHooks
         $new = $this->installedCoreVersion();
         $old = $this->old_core_version ?? '';
         // translators: %s is the version-change suffix (e.g. "(1.2.0 → 1.3.0)"), see versionSuffix().
-        return trim(sprintf(__('WordPress Core %s', 'deployguard'), $this->versionSuffix($old, $new)));
+        return trim(sprintf(__('WordPress Core %s', 'slnwp-deployguard'), $this->versionSuffix($old, $new)));
     }
 
     /**
@@ -442,11 +442,11 @@ class UpdateNotificationHooks
     {
         if ($old !== '' && $new !== '' && $old !== $new) {
             // translators: %1$s is the version before the update, %2$s is the version after.
-            return sprintf(__('(%1$s → %2$s)', 'deployguard'), $old, $new);
+            return sprintf(__('(%1$s → %2$s)', 'slnwp-deployguard'), $old, $new);
         }
         if ($new !== '') {
             // translators: %s is the version now installed.
-            return sprintf(__('(now %s)', 'deployguard'), $new);
+            return sprintf(__('(now %s)', 'slnwp-deployguard'), $new);
         }
         return '';
     }
@@ -478,22 +478,22 @@ class UpdateNotificationHooks
         }
 
         $custom  = trim((string) ($settings['heading_text'] ?? ''));
-        $heading = $custom !== '' ? $custom : '<p>' . esc_html__('The following were updated:', 'deployguard') . '</p>';
+        $heading = $custom !== '' ? $custom : '<p>' . esc_html__('The following were updated:', 'slnwp-deployguard') . '</p>';
 
         $items_html = '<ul><li>' . implode('</li><li>', array_map('esc_html', $lines)) . '</li></ul>';
 
         $backup_html = '';
         if (!empty($backup_files)) {
-            $backup_html = '<p>' . esc_html__('Backup package(s) created for this update:', 'deployguard') . '</p>'
+            $backup_html = '<p>' . esc_html__('Backup package(s) created for this update:', 'slnwp-deployguard') . '</p>'
                 . '<ul><li>' . implode('</li><li>', array_map('esc_html', $backup_files)) . '</li></ul>';
         }
 
         $site    = get_bloginfo('name') ?: get_site_url();
         // translators: %s is the site name (or URL, if no name is set).
-        $subject = sprintf(__('[%s] Updates completed', 'deployguard'), $site);
+        $subject = sprintf(__('[%s] Updates completed', 'slnwp-deployguard'), $site);
         $body    = $heading . $items_html . $backup_html
                  . '<p><a href="' . esc_url(get_site_url()) . '">' . esc_html(get_site_url()) . '</a></p>'
-                 . '<p>' . esc_html__('— DeployGuard', 'deployguard') . '</p>';
+                 . '<p>' . esc_html__('— DeployGuard', 'slnwp-deployguard') . '</p>';
 
         add_filter('wp_mail_content_type', [$this, 'htmlMailContentType']);
         $sent = wp_mail($to, $subject, $body);

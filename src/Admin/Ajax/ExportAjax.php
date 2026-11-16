@@ -645,7 +645,7 @@ class ExportAjax
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- embedding a literal in generated PHP source, as in InstallerBundle::configContents().
         $define = "\ndefine('DEPLOYGUARD_INSTALLER_LOADER_TOKEN', " . var_export($token, true) . ");\n";
         if ($paired_filename !== '') {
-            $define .= "define('DEPLOYGUARD_INSTALLER_PACKAGE_FILE', " . var_export($paired_filename, true) . ");\n";
+            $define .= "define('DEPLOYGUARD_INSTALLER_PACKAGE_FILE', " . var_export($paired_filename, true) . ");\n"; // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- same as above.
         }
 
         return $open . "\n" . $define . <<<'PHP'
@@ -878,11 +878,14 @@ PHP;
         } else {
             global $wpdb;
             $ph = implode(',', array_fill(0, count($requested_media_ids), '%d'));
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            // Placeholder list built from array_fill(); every ID is absint()ed and goes through prepare().
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             $raw['media_ids'] = array_map('intval', $wpdb->get_col($wpdb->prepare(
-                "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = 'attachment' AND ID IN ({$ph})",
+                "SELECT ID FROM %i WHERE post_type = 'attachment' AND ID IN ({$ph})",
+                $wpdb->posts,
                 ...$requested_media_ids
             )));
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         }
         $raw['include_plugins'] = !empty($_POST['include_plugins']);
         $raw['include_themes']  = !empty($_POST['include_themes']);

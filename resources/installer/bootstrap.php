@@ -26,6 +26,14 @@
  * intentionally left unaddressed; "fixing" it would break the installer for
  * its primary use case.
  *
+ * Requesting this file where it ships, inside the plugin's own folder
+ * (wp-content/plugins/<plugin>/resources/installer/bootstrap.php), does
+ * nothing: there is no config.php there (it is generated per package), so
+ * it stops with an error before reading any input. Even with one, the
+ * folder-name check below only lets the installer run from a folder named
+ * dg-installer-<16+ random letters/digits>, which only the download loader
+ * creates; anywhere else every installer action is refused.
+ *
  * This file acts as both the AJAX endpoint (when $_POST['installer_action']
  * is set) and the HTML wizard UI (when loaded as a normal GET request) — it
  * only dispatches; the actual logic lives in the classes under src/.
@@ -88,12 +96,12 @@ spl_autoload_register(function (string $class): void {
 // Fails closed if it's missing rather than falling back to an empty secret
 // silently — matching the fail-closed philosophy documented on
 // State::verifySecret().
-$config_file = DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'config.php';
-if (!file_exists($config_file)) {
+$deployguard_config_file = DEPLOYGUARD_INSTALLER_SELF_DIR . DIRECTORY_SEPARATOR . 'config.php';
+if (!file_exists($deployguard_config_file)) {
     http_response_code(500);
     exit('DeployGuard Installer: config.php not found next to bootstrap.php. Re-download this installer from DeployGuard\'s Export Wizard or Packages screen — this copy is incomplete.');
 }
-require $config_file;
+require $deployguard_config_file;
 if (!defined('DEPLOYGUARD_INSTALLER_SECRET')) {
     define('DEPLOYGUARD_INSTALLER_SECRET', '');
 }
@@ -134,7 +142,7 @@ use DeployGuard\Installer\Wizard;
 if (isset($_POST['installer_action'])) {
     header('Content-Type: application/json');
     try {
-        $action = (string) $_POST['installer_action'];
+        $deployguard_action = (string) $_POST['installer_action'];
 
         if (!DEPLOYGUARD_INSTALLER_FOLDER_OK) {
             throw new \Exception('This installer folder must be renamed before it can run. Reload this page for instructions.');
@@ -145,32 +153,32 @@ if (isset($_POST['installer_action'])) {
         // (see State::verifyAccess()) — scan/preflight/start included.
         State::verifyAccess();
 
-        switch ($action) {
+        switch ($deployguard_action) {
             case 'scan':
-                $result = (new ScanAction())->run();
+                $deployguard_result = (new ScanAction())->run();
                 break;
             case 'preflight':
-                $result = (new PreflightAction())->run();
+                $deployguard_result = (new PreflightAction())->run();
                 break;
             case 'start':
-                $result = (new StartAction())->run();
+                $deployguard_result = (new StartAction())->run();
                 break;
             case 'tick_files':
                 State::verifyToken();
-                $result = (new TickFilesAction())->run();
+                $deployguard_result = (new TickFilesAction())->run();
                 break;
             case 'tick_sql':
                 State::verifyToken();
-                $result = (new TickSqlAction())->run();
+                $deployguard_result = (new TickSqlAction())->run();
                 break;
             case 'cleanup':
                 State::verifyToken();
-                $result = (new CleanupAction())->run();
+                $deployguard_result = (new CleanupAction())->run();
                 break;
             default:
-                throw new \Exception('Unknown action: ' . htmlspecialchars($action, ENT_QUOTES));
+                throw new \Exception('Unknown action: ' . htmlspecialchars($deployguard_action, ENT_QUOTES));
         }
-        echo json_encode(['success' => true, 'data' => $result]);
+        echo json_encode(['success' => true, 'data' => $deployguard_result]);
     } catch (\Throwable $e) {
         echo json_encode(['success' => false, 'message' => $e->getMessage()]);
     }

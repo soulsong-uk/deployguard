@@ -5,7 +5,6 @@ namespace DeployGuard\Admin;
 defined('ABSPATH') || exit;
 
 use DeployGuard\Admin\Ajax\AjaxGuard;
-use DeployGuard\AutoUpdate\AutoUpdateHooks;
 use DeployGuard\Export\DeployTracker;
 use DeployGuard\Export\ExportState;
 use DeployGuard\Filesystem\Fs;
@@ -58,7 +57,6 @@ class SettingsAdmin
         add_action('admin_post_deployguard_save_auto_backup', [$this, 'saveAutoBackup']);
         add_action('admin_post_deployguard_save_features', [$this, 'saveFeatures']);
         add_action('admin_post_deployguard_save_export_settings', [$this, 'saveExportSettings']);
-        add_action('admin_post_deployguard_save_auto_update', [$this, 'saveAutoUpdate']);
         add_action('admin_post_deployguard_save_update_notify', [$this, 'saveUpdateNotify']);
         add_action('admin_post_deployguard_save_plugin_integrity', [$this, 'savePluginIntegrity']);
         add_action('admin_post_deployguard_save_admin_account_reset', [$this, 'saveAdminAccountReset']);
@@ -68,7 +66,6 @@ class SettingsAdmin
         add_action('admin_post_deployguard_reset_deploy_baseline', [$this, 'resetDeployBaseline']);
         add_action('admin_post_deployguard_reset_settings', [$this, 'resetSettings']);
         add_action('admin_post_deployguard_cleanup_leftovers', [$this, 'cleanupLeftovers']);
-        add_action('admin_post_deployguard_enable_native_auto_update', [$this, 'enableNativeAutoUpdate']);
         add_action('wp_ajax_deployguard_toggle_verbose', [$this, 'ajaxToggleVerbose']);
     }
 
@@ -362,79 +359,6 @@ class SettingsAdmin
         exit;
     }
 
-    public function saveAutoUpdate(): void
-    {
-        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_auto_update_settings_nonce')) {
-            wp_die('Unauthorized');
-        }
-
-        $sanitize = static function (string $key): string {
-            $value = sanitize_key($_POST[$key] ?? '');
-            return in_array($value, AutoUpdateHooks::POLICIES, true) ? $value : AutoUpdateHooks::DEFAULT_POLICY;
-        };
-
-        update_option('deployguard_auto_update', [
-            'core'    => $sanitize('deployguard_au_core'),
-            'plugins' => $sanitize('deployguard_au_plugins'),
-            'themes'  => $sanitize('deployguard_au_themes'),
-        ]);
-
-        wp_safe_redirect(add_query_arg(
-            ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
-            admin_url('admin.php')
-        ));
-        exit;
-    }
-
-    /**
-     * Turns on WordPress's own native per-item auto-update toggle — the thing
-     * DeployGuard's own policy dropdowns can restrict but never themselves
-     * switch on (see AutoUpdateHooks's class docblock). One shared handler for
-     * all four "not actually on" notices on the Automatic Updates tab, since
-     * they're one operation family, not four independent settings forms.
-     */
-    public function enableNativeAutoUpdate(): void
-    {
-        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_enable_native_auto_update_nonce')) {
-            wp_die('Unauthorized');
-        }
-
-        switch (sanitize_key($_POST['target'] ?? '')) {
-            case 'core':
-                $auto_update = (array) get_option('deployguard_auto_update', []);
-                if (($auto_update['core'] ?? 'default') === 'none') {
-                    $auto_update['core'] = 'minor';
-                    update_option('deployguard_auto_update', $auto_update);
-                }
-                break;
-
-            case 'plugins':
-                if (!function_exists('get_plugins')) {
-                    require_once ABSPATH . 'wp-admin/includes/plugin.php';
-                }
-                update_site_option('auto_update_plugins', array_keys(get_plugins()));
-                break;
-
-            case 'theme_current':
-                $stylesheet = get_stylesheet();
-                $list = (array) get_site_option('auto_update_themes', []);
-                if (!in_array($stylesheet, $list, true)) {
-                    $list[] = $stylesheet;
-                    update_site_option('auto_update_themes', array_values(array_unique($list)));
-                }
-                break;
-
-            case 'themes_all':
-                update_site_option('auto_update_themes', array_keys(wp_get_themes()));
-                break;
-        }
-
-        wp_safe_redirect(add_query_arg(
-            ['page' => 'deployguard-settings', 'tab' => 'auto_update', 'updated' => '1'],
-            admin_url('admin.php')
-        ));
-        exit;
-    }
 
     /**
      * "On Uninstall" toggles — read by the standalone uninstall.php (which

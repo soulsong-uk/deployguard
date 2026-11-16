@@ -225,8 +225,8 @@ class MaintenanceMode
         status_header(503);
         header('Content-Type: text/html; charset=utf-8');
         echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>'
-            . esc_html__('Maintenance', 'deployguard') . '</title></head><body><h1>'
-            . esc_html__('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'deployguard')
+            . esc_html__('Maintenance', 'slnwp-deployguard') . '</title></head><body><h1>'
+            . esc_html__('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'slnwp-deployguard')
             . '</h1></body></html>';
         exit;
     }
@@ -247,7 +247,7 @@ class MaintenanceMode
         }
         return new \WP_Error(
             'deployguard_maintenance',
-            __('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'deployguard'),
+            __('Briefly unavailable for scheduled maintenance. Check back in a minute.', 'slnwp-deployguard'),
             ['status' => 503]
         );
     }

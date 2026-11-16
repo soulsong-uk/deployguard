@@ -626,6 +626,8 @@ class TableSwapper
         }
         $names        = array_map(fn($t) => $wpdb->prefix . $t, $shorts);
         $placeholders = implode(',', array_fill(0, count($names), '%s'));
+        // Placeholder list built from array_fill() above; every table name goes through prepare().
+        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         $rows = $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT `TABLE_NAME`, `ENGINE` FROM information_schema.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` IN ({$placeholders})",
@@ -633,6 +635,7 @@ class TableSwapper
             ),
             ARRAY_A
         );
+        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         if (!is_array($rows) || count($rows) !== count($names)) {
             return false;
         }

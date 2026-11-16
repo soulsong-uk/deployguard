@@ -78,10 +78,10 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
 </style>
 
 <div class="wrap deployguard-wrap">
-    <h1><?php esc_html_e('DeployGuard — Packages', 'deployguard'); ?></h1>
+    <h1><?php esc_html_e('DeployGuard — Packages', 'slnwp-deployguard'); ?></h1>
 
     <div id="deployguard-pkg-loading" role="status" aria-live="polite">
-        <p><?php esc_html_e('Loading packages…', 'deployguard'); ?></p>
+        <p><?php esc_html_e('Loading packages…', 'slnwp-deployguard'); ?></p>
     </div>
 
     <div id="deployguard-pkg-wrap" style="display:none">
@@ -89,19 +89,19 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
             <div class="alignleft actions bulkactions" style="display:flex;align-items:center;gap:10px">
                 <label style="display:inline-flex;align-items:center;gap:4px;margin:0">
                     <input type="checkbox" id="deployguard-cb-all" style="margin:0" />
-                    <?php esc_html_e('Select All', 'deployguard'); ?>
+                    <?php esc_html_e('Select All', 'slnwp-deployguard'); ?>
                 </label>
                 <select id="deployguard-bulk-action">
-                    <option value=""><?php esc_html_e('Bulk Actions', 'deployguard'); ?></option>
-                    <option value="delete"><?php esc_html_e('Delete', 'deployguard'); ?></option>
+                    <option value=""><?php esc_html_e('Bulk Actions', 'slnwp-deployguard'); ?></option>
+                    <option value="delete"><?php esc_html_e('Delete', 'slnwp-deployguard'); ?></option>
                 </select>
                 <button id="deployguard-bulk-apply" class="button action">
-                    <?php esc_html_e('Apply', 'deployguard'); ?>
+                    <?php esc_html_e('Apply', 'slnwp-deployguard'); ?>
                 </button>
             </div>
             <div class="alignright actions">
                 <a href="<?php echo esc_url(admin_url('admin.php?page=deployguard')); ?>" class="button button-primary">
-                    <?php esc_html_e('Export', 'deployguard'); ?>
+                    <?php esc_html_e('Export', 'slnwp-deployguard'); ?>
                 </a>
             </div>
             <br class="clear">
@@ -115,18 +115,18 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
              header row. -->
         <div class="deployguard-card" id="deployguard-packages-manual-card" style="display:none">
             <div class="deployguard-section">
-                <p class="deployguard-option-section"><?php esc_html_e('Manual Exports & Backups', 'deployguard'); ?></p>
-                <div class="deployguard-list" id="deployguard-packages-table-manual" role="table" aria-label="<?php esc_attr_e('Manual Exports & Backups', 'deployguard'); ?>">
+                <p class="deployguard-option-section"><?php esc_html_e('Manual Exports & Backups', 'slnwp-deployguard'); ?></p>
+                <div class="deployguard-list" id="deployguard-packages-table-manual" role="table" aria-label="<?php esc_attr_e('Manual Exports & Backups', 'slnwp-deployguard'); ?>">
                     <div class="deployguard-list-header" role="row">
                         <div class="deployguard-col deployguard-col-cb" role="columnheader">
-                            <input type="checkbox" id="deployguard-cb-all-manual" aria-label="<?php esc_attr_e('Select all manual exports & backups', 'deployguard'); ?>" />
+                            <input type="checkbox" id="deployguard-cb-all-manual" aria-label="<?php esc_attr_e('Select all manual exports & backups', 'slnwp-deployguard'); ?>" />
                         </div>
-                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'slnwp-deployguard'); ?></div>
                     </div>
                     <div id="deployguard-packages-tbody-manual"></div>
                 </div>
@@ -136,20 +136,20 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
         <div class="deployguard-card" id="deployguard-packages-auto-card" style="display:none;margin-top:20px">
             <div class="deployguard-section">
                 <p class="deployguard-option-section">
-                    <?php esc_html_e('Automatic Backups', 'deployguard'); ?>
+                    <?php esc_html_e('Automatic Backups', 'slnwp-deployguard'); ?>
                     <span id="deployguard-auto-retention-note" class="deployguard-pkg-group-note"></span>
                 </p>
-                <div class="deployguard-list" id="deployguard-packages-table-auto" role="table" aria-label="<?php esc_attr_e('Automatic Backups', 'deployguard'); ?>">
+                <div class="deployguard-list" id="deployguard-packages-table-auto" role="table" aria-label="<?php esc_attr_e('Automatic Backups', 'slnwp-deployguard'); ?>">
                     <div class="deployguard-list-header" role="row">
                         <div class="deployguard-col deployguard-col-cb" role="columnheader">
-                            <input type="checkbox" id="deployguard-cb-all-auto" aria-label="<?php esc_attr_e('Select all automatic backups', 'deployguard'); ?>" />
+                            <input type="checkbox" id="deployguard-cb-all-auto" aria-label="<?php esc_attr_e('Select all automatic backups', 'slnwp-deployguard'); ?>" />
                         </div>
-                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'deployguard'); ?></div>
-                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-name" role="columnheader"><?php esc_html_e('Name', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-type" role="columnheader"><?php esc_html_e('Type', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-size" role="columnheader"><?php esc_html_e('Size', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-created" role="columnheader"><?php esc_html_e('Created', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-downloads" role="columnheader"><?php esc_html_e('Downloads', 'slnwp-deployguard'); ?></div>
+                        <div class="deployguard-col deployguard-col-actions" role="columnheader"><?php esc_html_e('Actions', 'slnwp-deployguard'); ?></div>
                     </div>
                     <div id="deployguard-packages-tbody-auto"></div>
                 </div>
@@ -159,11 +159,11 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
         <div class="tablenav bottom">
             <div class="alignleft actions bulkactions">
                 <select class="deployguard-bulk-action-bottom">
-                    <option value=""><?php esc_html_e('Bulk Actions', 'deployguard'); ?></option>
-                    <option value="delete"><?php esc_html_e('Delete', 'deployguard'); ?></option>
+                    <option value=""><?php esc_html_e('Bulk Actions', 'slnwp-deployguard'); ?></option>
+                    <option value="delete"><?php esc_html_e('Delete', 'slnwp-deployguard'); ?></option>
                 </select>
                 <button class="deployguard-bulk-apply-bottom button action">
-                    <?php esc_html_e('Apply', 'deployguard'); ?>
+                    <?php esc_html_e('Apply', 'slnwp-deployguard'); ?>
                 </button>
             </div>
             <br class="clear">
@@ -171,7 +171,7 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
     </div>
 
     <p id="deployguard-pkg-empty" style="display:none">
-        <?php esc_html_e('No packages found. Create one via the Export page.', 'deployguard'); ?>
+        <?php esc_html_e('No packages found. Create one via the Export page.', 'slnwp-deployguard'); ?>
     </p>
 
     <div id="deployguard-pkg-error" class="notice notice-error" role="alert" aria-live="assertive" tabindex="-1" style="display:none">
@@ -187,7 +187,7 @@ body.dark-mode .deployguard-pkg-cat-detail td{border-bottom-color:#3c434a}
             <h2 id="deployguard-pkg-popup-title"></h2>
             <div id="deployguard-pkg-popup-body" class="deployguard-pkg-popup-body"></div>
             <div class="deployguard-pkg-popup-footer">
-                <button type="button" id="deployguard-pkg-popup-close" class="button"><?php esc_html_e('Close', 'deployguard'); ?></button>
+                <button type="button" id="deployguard-pkg-popup-close" class="button"><?php esc_html_e('Close', 'slnwp-deployguard'); ?></button>
             </div>
         </div>
     </div>

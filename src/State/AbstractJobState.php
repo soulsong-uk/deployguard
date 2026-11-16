@@ -108,6 +108,36 @@ abstract class AbstractJobState
         );
     }
 
+    /** How recently a job must have saved its state to count as running. */
+    const ACTIVE_WINDOW = 600; // 10 minutes; every tick saves state
+
+    /**
+     * True when any job of this kind saved its state within ACTIVE_WINDOW.
+     * set() stamps _expires = save time + EXPIRATION, so the save time is
+     * _expires - EXPIRATION. Used to postpone DeployGuard's own auto-update
+     * while a job runs (AutoUpdateHooks).
+     */
+    public static function anyActive(): bool
+    {
+        global $wpdb;
+        $rows = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+                $wpdb->esc_like(static::OPTION_PREFIX) . '%'
+            )
+        );
+        $since = time() - static::ACTIVE_WINDOW;
+        foreach ((array) $rows as $name) {
+            $data = get_option($name);
+            if (is_array($data) && isset($data['_expires'])
+                && ((int) $data['_expires'] - static::EXPIRATION) >= $since
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function cleanup(): void
     {
         global $wpdb;

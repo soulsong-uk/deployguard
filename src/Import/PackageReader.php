@@ -119,6 +119,7 @@ class PackageReader
             return false;
         }
 
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fread, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- copies one .sql entry out of the package ZIP in EXTRACT_CHUNK_BYTES chunks; WP_Filesystem's put_contents() needs the whole file in memory, and these files can be hundreds of MB (same reasoning as SqlImporter/ChunkedWriter; precedent: Duplicator's chunked dump).
         $out = fopen($dest_path, 'wb');
         if (!$out) {
             fclose($in);
@@ -161,12 +162,13 @@ class PackageReader
 
         fclose($in);
         fclose($out);
+        // phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fread, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
         $zip->close();
 
         if (!$ok) {
             // Never leave a truncated file for the caller to mistake for a
             // complete, valid extraction.
-            @unlink($dest_path);
+            wp_delete_file($dest_path);
         }
 
         return $ok;
@@ -201,11 +203,12 @@ class PackageReader
             foreach (array_chunk($slugs, 500) as $batch) {
                 $marks  = implode(',', array_fill(0, count($batch), '%s'));
                 // Placeholder list built from array_fill(); every value goes through prepare().
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
                 $count += (int) $wpdb->get_var($wpdb->prepare(
                     "SELECT COUNT(*) FROM %i WHERE post_type = %s AND post_status <> 'trash' AND post_name IN ($marks)",
                     array_merge([$wpdb->posts, (string) $type], $batch)
                 ));
+                // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
             }
             if ($count > 0) {
                 $conflicts[] = [
