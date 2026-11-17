@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.86
+Stable tag: 1.8.87
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,10 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.87 =
+* Fix: Backing up DeployGuard before updating DeployGuard itself now works. It used to stop with "Could not find on disk" and the update never ran.
+* Fix: Restoring that backup from wp-admin leaves DeployGuard's own files alone, since it can't replace itself while running, and the finished screen says so. The standalone installer restores them.
+
 = 1.8.86 =
 * Fix: Deleting a second, inactive copy of DeployGuard (for example the free version after installing Pro) can no longer remove the settings, packages and import history the active copy uses.
 
@@ -110,8 +114,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 = 1.8.78 =
 * Add: Security tab option to automatically quarantine hidden plugins found by the hourly scan, emailing a list of what was quarantined instead of a scan report (manual Scan Now still only reports)
 * Change: Admin Account Reset on Restore moved to the end of the Security tab
-
-= 1.8.77 =
-* Fix: Plugin Settings change tracking false-flagged PMPro (visits/views/logins/library-conflicts) and Divi builder-cache options as 'changed' with no user action - excluded as diagnostic/cache noise
-* Security: excluded PMPro payment-gateway secret keys (Stripe/Braintree/Payflow/2Checkout/reCAPTCHA) from Selective Deploy's Plugin Settings group
 

@@ -456,6 +456,7 @@ window.DeployGuardStrings = {
         errorTimedOut: 'This step took too long and your browser gave up waiting for a reply — the server may still be working, or the connection may have been silently dropped.',
         backupFailedStatus: 'Backup failed.',
         noChangesMadeLog: 'No changes were made. Use the standard Update button to update without a backup.',
+        noChangesMadeAutoBackupLog: 'No changes were made. To update without a backup, untick this type (Plugins, Themes or WordPress Core) under DeployGuard → Settings → Auto-backup, or untick "Block the update if the backup fails" there.',
         backupCompleteStatus: 'Backup complete.',
         backupSavedLog: 'Backup saved. Applying update…',
         tickError: 'Tick error.',

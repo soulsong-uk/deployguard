@@ -602,6 +602,30 @@ class ImportManager
         if ($mode === 'plugin_backup') {
             $plugins        = $data['manifest']['plugin_backup']['plugins'] ?? [];
             $selected_slugs = $this->sanitizeSlugs(array_column($plugins, 'slug'));
+
+            // A backup made before updating DeployGuard itself holds its own
+            // folder (ExportManager::resolveBackupDirs()). Never write it here:
+            // this restore runs inside DeployGuard's own AJAX ticks, and
+            // overwriting its files mid-run risks a later tick loading a half-
+            // written copy (same reason as the in-admin Full Restore's skip).
+            // The standalone installer restores it normally.
+            $kept = array_values(array_filter($selected_slugs, static fn(string $s): bool => !\DeployGuard\Export\PluginDirs::isDeployGuardSlug($s)));
+            if (count($kept) !== count($selected_slugs)) {
+                $state->update(['skipped_self_plugin' => true]);
+                $selected_slugs = $kept;
+                if (empty($kept)) {
+                    // DeployGuard was the only plugin in the backup: nothing to write.
+                    $next = $this->nextTickAfterBackupFiles($data, $mode);
+                    $state->update(['next_tick' => $next, 'progress' => 95]);
+                    return [
+                        'tick'      => 'restore_backup_scan',
+                        'done'      => false,
+                        'progress'  => 95,
+                        'next_tick' => $next,
+                        'message'   => 'Files restored',
+                    ];
+                }
+            }
         }
 
         if ($importer->canUseSystemUnzip()) {
@@ -3466,6 +3490,9 @@ class ImportManager
     private function rowProblemWarnings(array $data): array
     {
         $warnings = [];
+        if (!empty($data['skipped_self_plugin'])) {
+            $warnings[] = 'DeployGuard\'s own files were not restored: it can\'t replace itself while it is running. To go back to the DeployGuard version in this backup, use the standalone installer from the Packages page, or install that version\'s zip on the Plugins screen.';
+        }
         $files = (array) ($data['file_problems'] ?? []);
         if (!empty($files['failed'])) {
             $warnings[] = sprintf(

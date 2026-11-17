@@ -205,7 +205,7 @@ class AutoBackupHooks
         if (!$success && ($settings['block_on_failure'] ?? true)) {
             return new \WP_Error(
                 'deployguard_backup_failed',
-                __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Uncheck "Block update if backup fails" to allow updates without a backup.', 'slnwp-deployguard')
+                __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Untick "Block the update if the backup fails" to allow updates without a backup.', 'slnwp-deployguard')
             );
         }
 
@@ -296,7 +296,7 @@ class AutoBackupHooks
         if (!$success && ($settings['block_on_failure'] ?? true)) {
             return new \WP_Error(
                 'deployguard_backup_failed',
-                __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Uncheck "Block update if backup fails" to allow updates without a backup.', 'slnwp-deployguard')
+                __('Auto-backup failed. Update aborted (configured in DeployGuard → Settings). Untick "Block the update if the backup fails" to allow updates without a backup.', 'slnwp-deployguard')
             );
         }
 

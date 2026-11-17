@@ -39,6 +39,10 @@
     // (e.g. a large multi-plugin backup hitting a gateway timeout) instead of
     // leaving its temp dir/partial .tmp.zip/state option sitting for 4 hours.
     var currentJobId   = null;
+    // True while the running backup was started by an intercepted Update
+    // button (automatic backups on): the plain Update button is hidden then,
+    // so a failure must point at the Auto-backup settings instead.
+    var currentIsAutoBackup = false;
 
     // Set true when a reliable, content-independent piece of expected WP admin
     // markup is found (not dependent on which plugins/themes happen to be
@@ -196,7 +200,7 @@
         setProgress(100);
         statusEl.textContent = S.backupFailedStatus;
         appendLog(msg, 'deployguard-su-error');
-        appendLog(S.noChangesMadeLog);
+        appendLog(currentIsAutoBackup ? S.noChangesMadeAutoBackupLog : S.noChangesMadeLog);
         closeBtn.disabled = false;
         if (currentJobId) {
             cancelJob(currentJobId);
@@ -246,6 +250,7 @@
     function startBackup(title, initParams, completeFn, keepOpen) {
         onComplete    = completeFn;
         keepModalOpen = !!keepOpen;
+        currentIsAutoBackup = !!(initParams && initParams.auto_backup === '1');
         if (!keepOpen) {
             // Modal is already open when keepOpen is set (caller is mid-flow, e.g. reinstall) — don't reset the log.
             openModal(title);

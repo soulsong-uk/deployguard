@@ -4274,13 +4274,25 @@ class ExportManager
                 foreach ($all_plugins as $file => $data) {
                     $real_dir = dirname($file) === '.' ? basename($file, '.php') : dirname($file);
                     if (strtolower($real_dir) === $slug_lower || strtolower(basename($file, '.php')) === $slug_lower) {
-                        // DeployGuard's own plugin is deliberately never backed up this way —
-                        // see PluginDirs's class docblock for why. Treated the same as "not
-                        // found" so this reuses the existing missing-slug safety contract
-                        // (a caller — including Safe Update's own pre-update backup of
-                        // DeployGuard itself — treats a partial resolution as an outright
-                        // backup failure and refuses to proceed) rather than a new failure mode.
+                        // DeployGuard's own plugin is left out of every picker (see
+                        // PluginDirs's class docblock), but (2026-11-17) its own folder IS
+                        // backed up here,
+                        // as real files. Pickers never offer it, so it only gets here
+                        // when DeployGuard itself is being updated (Safe Update, the
+                        // intercepted Update button, AutoBackupHooks); skipping it
+                        // used to fail every such backup with "Could not find on
+                        // disk", blocking DeployGuard's own updates whenever automatic
+                        // backups were on. Copying files out is harmless; only an
+                        // in-admin RESTORE over itself is not, and
+                        // ImportManager::tickRestoreBackupScan() skips it there. Never
+                        // "fetch from WordPress.org" for it: that would be the free
+                        // edition, not this one.
                         if ($file === $self) {
+                            $real_path = WP_PLUGIN_DIR . DIRECTORY_SEPARATOR . $real_dir;
+                            if (is_dir($real_path)) {
+                                $dirs[$real_path] = 'plugins/' . $real_dir . '/';
+                                $found = true;
+                            }
                             break;
                         }
                         // "Include Plugin Files" unchecked for this slug (the
