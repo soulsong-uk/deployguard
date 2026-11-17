@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.88
+Stable tag: 1.8.89
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.89 =
+* Housekeeping: Internal maintenance.
+
 = 1.8.88 =
 * Housekeeping: Internal maintenance.
 
@@ -110,7 +113,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 = 1.8.80 =
 * Fix: "Automatic updates only" now really means that. You no longer get an email for updates you run yourself with "Update now" or Safe Update.
-
-= 1.8.79 =
-* Fix: Import Wizard no longer turns a setting, post or postmeta value of exactly "NULL" into an empty database NULL on import
 

@@ -948,3 +948,9 @@ body.dark-mode .deployguard-settings-page .deployguard-card .deployguard-section
         border-left: 4px solid #2271b1;
     }
 }
+
+/* Automatic Updates: per-option explanations (settings.js). [hidden] alone
+   loses to theme/plugin CSS that sets display on .description. */
+.deployguard-option-help [hidden] {
+    display: none !important;
+}

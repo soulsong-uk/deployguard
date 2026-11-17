@@ -656,3 +656,23 @@
 
     loadQuarantineList();
 })();
+
+// Settings → Automatic Updates: show only the explanation for the option
+// currently selected in each dropdown (templates/settings/tab-auto-update.php,
+// $deployguard_au_option_help). Its own block: the code above returns early
+// on every tab except Cleanup.
+(function () {
+    'use strict';
+    var selects = document.querySelectorAll('select[data-deployguard-option-help]');
+    Array.prototype.forEach.call(selects, function (select) {
+        var box = document.getElementById(select.getAttribute('data-deployguard-option-help'));
+        if (!box) { return; }
+        function show() {
+            Array.prototype.forEach.call(box.querySelectorAll('[data-option]'), function (p) {
+                p.hidden = p.getAttribute('data-option') !== select.value;
+            });
+        }
+        select.addEventListener('change', show);
+        show();
+    });
+})();
