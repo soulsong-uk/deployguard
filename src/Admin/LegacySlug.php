@@ -64,6 +64,12 @@ final class LegacySlug
         }
         if (get_transient(self::REPLACED_TRANSIENT) && !get_transient(self::REPLACED_TRANSIENT . '_setup')) {
             Plugin::activate();
+            // Pro with Freemius: its own activation step (which registers
+            // the uninstall callback that replaces uninstall.php in the Pro
+            // build) didn't run on the takeover request either.
+            if (function_exists('deployguard_fs') && deployguard_fs() && class_exists('Freemius')) {
+                register_uninstall_hook(DEPLOYGUARD_PLUGIN_FILE, ['Freemius', '_uninstall_plugin_hook']);
+            }
             set_transient(self::REPLACED_TRANSIENT . '_setup', 1, HOUR_IN_SECONDS);
         }
     }

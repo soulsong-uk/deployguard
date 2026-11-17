@@ -39,7 +39,12 @@ if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
     if ($deployguard_other_copy === 'deployguard/deployguard.php') {
         $deployguard_replace = 'legacy';
     }
-    if ($deployguard_replace !== '') {
+    // This copy is being DELETED, not activated: WordPress includes the main
+    // file of a plugin that has no uninstall.php (the Pro build, see
+    // resources/uninstall-cleanup.php) to run its uninstall callback, here
+    // while another copy is the active one. Never switch that one off.
+    $deployguard_uninstalling = function_exists('did_action') && did_action('pre_uninstall_plugin');
+    if ($deployguard_replace !== '' && !$deployguard_uninstalling) {
         $deployguard_takeover = static function () use ($deployguard_other_copy, $deployguard_replace): void {
             deactivate_plugins($deployguard_other_copy, true);
             set_transient('deployguard_legacy_copy_replaced', $deployguard_replace, HOUR_IN_SECONDS);
@@ -53,7 +58,7 @@ if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
             add_action('admin_init', $deployguard_takeover);
         }
     }
-    unset($deployguard_other_copy, $deployguard_replace, $deployguard_takeover);
+    unset($deployguard_other_copy, $deployguard_replace, $deployguard_takeover, $deployguard_uninstalling);
 } else {
 
 /**
