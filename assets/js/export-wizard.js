@@ -2085,7 +2085,26 @@
         'wp-content/deployguard-imports',
         'wp-content/backups-dup-lite',
         'wp-content/*cache*',
-        'wp-content/upgrade*'
+        'wp-content/upgrade*',
+        'wp-content/wflogs',
+        'wp-content/deployguard-quarantine',
+        'wp-content/duplicator-backups',
+        'wp-content/backups-dup-pro'
+    ];
+
+    // Defaults added after the first release of this picker. A browser that
+    // already saved its choices never sees DEFAULT_CHECKED_FOLDERS again (the
+    // saved choice wins), so these get ticked once on top of the saved
+    // choice, then FULL_DEFAULTS_VERSION is saved and the user's own choice
+    // rules from then on. Wordfence's wflogs (live firewall state), the
+    // quarantine folder (neutralised suspect code) and backup plugins' own
+    // backup folders don't belong in a restorable Full Backup.
+    var FULL_DEFAULTS_VERSION = 2;
+    var DEFAULTS_ADDED_V2 = [
+        'wp-content/wflogs',
+        'wp-content/deployguard-quarantine',
+        'wp-content/duplicator-backups',
+        'wp-content/backups-dup-pro'
     ];
 
     // Simple '*'-only glob match (no other special characters expected in a
@@ -2157,6 +2176,7 @@
         // reverted back to DEFAULT_CHECKED_FOLDERS.
         var hasSaved;
         try { hasSaved = localStorage.getItem(LS_KEY_FULL) !== null; } catch (e) { hasSaved = false; }
+        var needsDefaultsUpgrade = hasSaved && getSavedDefaultsVersion() < FULL_DEFAULTS_VERSION;
         var contentGrid = document.getElementById('deployguard-folder-grid-content');
         var rootGrid    = document.getElementById('deployguard-folder-grid-root');
         var wpDirs      = dirs.filter(function (d) { return d.section === 'wp-content'; });
@@ -2169,7 +2189,10 @@
         // Respect any prior explicit choice once one exists; only apply the
         // deployguard-folder default on a completely fresh session.
         function isChecked(path) {
-            if (hasSaved) { return saved.indexOf(path) !== -1; }
+            if (hasSaved) {
+                if (saved.indexOf(path) !== -1) { return true; }
+                return needsDefaultsUpgrade && DEFAULTS_ADDED_V2.indexOf(path) !== -1;
+            }
             // Fresh session: every "other root folder" starts ticked too.
             if (rootDirs.some(function (d) { return d.path === path; })) { return true; }
             return DEFAULT_CHECKED_FOLDERS.some(function (pattern) { return folderPatternMatches(path, pattern); });
@@ -2215,7 +2238,8 @@
 
         // Persist a fresh session's implicit defaults so they survive a reload
         // even if the user never touches another exclude-folder checkbox.
-        if (!hasSaved) { saveFullBackupSettings(); }
+        // Same for a saved choice that just had newer defaults ticked on top.
+        if (!hasSaved || needsDefaultsUpgrade) { saveFullBackupSettings(); }
     }
 
     /**
@@ -2296,6 +2320,13 @@
         return Array.isArray(s.exclude_folders) ? s.exclude_folders : [];
     }
 
+    function getSavedDefaultsVersion() {
+        var raw; try { raw = localStorage.getItem(LS_KEY_FULL); } catch (e) { return 0; }
+        if (!raw) { return 0; }
+        var s; try { s = JSON.parse(raw); } catch (e) { return 0; }
+        return (s && typeof s.defaults_version === 'number') ? s.defaults_version : 1;
+    }
+
     function gatherExcludeFolders() {
         var checked = Array.from(document.querySelectorAll('.deployguard-folder-checkbox:checked'))
             .map(function (el) { return el.value; });
@@ -2316,6 +2347,7 @@
             .filter(Boolean);
         var s = {
             exclude_folders: gatherExcludeFolders(),
+            defaults_version: FULL_DEFAULTS_VERSION,
             manual_folders:  manual,
             include_core:    document.getElementById('deployguard-include-core').checked,
             include_plugin_files: deployguardChecked('deployguard-include-plugin-files'),
