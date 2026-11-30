@@ -2855,6 +2855,13 @@ class ImportManager
                         $admin_account_warnings = [$admin_account_warning];
                     }
                 }
+
+                // Last: the steps above read this site's own pre-restore
+                // settings from the cache on purpose (the admin-account
+                // switch), but nothing after this point may.
+                if (empty($result['error'])) {
+                    $this->clearOptionCachesAfterFullRestore();
+                }
             } else {
                 // Must run BEFORE upsert() below merges tmp tables into live — corrects
                 // any ambiguous-match rows the user chose to merge back into their
@@ -3292,23 +3299,51 @@ class ImportManager
      * the in-admin equivalent of the standalone installer's identical
      * TickSqlAction.php step. Unlike the installer (which runs before
      * WordPress boots and has to hand-write the option's SQL UPDATE itself),
-     * this runs inside a fully live WordPress straight after the RENAME TABLE
-     * swap has made active_plugins live, so a plain get_option()/update_option()
-     * pair is enough — no raw SQL or manual unserialize needed.
+     * this runs inside a live WordPress straight after the RENAME TABLE swap.
+     *
+     * Reads and writes the row directly, never get_option()/update_option():
+     * WordPress loaded every autoloaded option (active_plugins included) into
+     * its 'alloptions' cache at the start of this request, BEFORE the swap,
+     * so get_option() here returns this site's old plugin list, not the
+     * restored one. Reported live (Wordfence ticked, stayed active): the old
+     * list didn't contain Wordfence, so nothing was removed; had it contained
+     * it, update_option() would have written the old site's whole plugin
+     * list over the restored one. The cache is cleared at the end of
+     * swap()'s full_restore branch (clearOptionCachesAfterFullRestore()).
      *
      * @param array<int,string> $plugins_to_disable plugin file paths, e.g. 'wordfence/wordfence.php'
      */
     private function disablePluginsAfterFullRestore(array $plugins_to_disable): void
     {
-        $active = get_option('active_plugins', []);
+        global $wpdb;
+
+        $raw = $wpdb->get_var($wpdb->prepare('SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'active_plugins'));
+        if (!is_string($raw)) {
+            return;
+        }
+        $active = maybe_unserialize($raw);
         if (!is_array($active)) {
             return;
         }
 
         $filtered = array_values(array_diff($active, $plugins_to_disable));
         if ($filtered !== array_values($active)) {
-            update_option('active_plugins', $filtered);
+            $wpdb->update($wpdb->options, ['option_value' => maybe_serialize($filtered)], ['option_name' => 'active_plugins']);
         }
+    }
+
+    /**
+     * Drops WordPress's cached options after a Full Restore swap, so nothing
+     * later in this request, and no later request on a site with a
+     * persistent object cache, keeps reading the pre-restore values (see
+     * disablePluginsAfterFullRestore()). Runs only after the swap and the
+     * steps that follow it have finished, never mid-swap.
+     */
+    private function clearOptionCachesAfterFullRestore(): void
+    {
+        wp_cache_delete('alloptions', 'options');
+        wp_cache_delete('notoptions', 'options');
+        wp_cache_delete('active_plugins', 'options');
     }
 
     /**
@@ -3396,6 +3431,19 @@ class ImportManager
                 }
                 return '';
             }
+
+            // wp_insert_user() refuses a username or email that
+            // username_exists()/email_exists() say is taken, and both read
+            // the user cache first. The admin running this restore was loaded
+            // into that cache at the start of the request, before the swap,
+            // so entering their own pre-restore username or email was refused
+            // ("already used") although the restored users table doesn't have
+            // it (reported live). Drop exactly those two keys; the direct
+            // query above already showed the username is free, and a real
+            // email clash in the restored table is still found by the query
+            // email_exists() then runs.
+            wp_cache_delete($username, 'userlogins');
+            wp_cache_delete($email, 'useremail');
 
             $new_id = wp_insert_user([
                 'user_login' => $username,
