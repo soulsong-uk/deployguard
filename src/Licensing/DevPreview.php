@@ -20,15 +20,11 @@ defined('ABSPATH') || exit;
  */
 class DevPreview
 {
-    private const DEV_EMAIL = 'james@soulsong.co.uk';
-
+    // The developer check exists only in the Pro build: free and WordPress.org
+    // builds ship no personal address and always return false.
     public static function isActive(): bool
     {
-        if (!function_exists('wp_get_current_user')) {
-            return false;
-        }
-        $user = wp_get_current_user();
-        return $user && $user->exists() && strtolower((string) $user->user_email) === self::DEV_EMAIL;
+        return false;
     }
 
     /**
