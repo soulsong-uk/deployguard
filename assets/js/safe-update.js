@@ -348,24 +348,68 @@
         return !!(deployguard.auto_backup && deployguard.auto_backup[type]);
     }
 
-    // "DeployGuard – …" so it isn't mistaken for a WordPress message. Where
-    // plugins are updated it also says how plugin files are kept (Settings >
-    // Auto-backup > "Bundle plugin files"); every note links to those settings.
+    // The "Back up before updating" switch in each note (2026-12-01): starts
+    // from Settings > Auto-backup, changes nothing saved, and lasts for this
+    // page view only. Read at click time, so flipping it applies at once.
+    var autoBackupSwitchedOff = {};
+    function autoBackupActive(type) {
+        return autoBackupCovers(type) && !autoBackupSwitchedOff[type];
+    }
+
+    // Switched off: tell the server to skip its silent automatic backup for
+    // exactly these items (AutoBackupHooks::ajaxSkipAutoBackup()), then run
+    // WordPress's own update. If the request fails, the update still runs and
+    // the server simply backs up as usual.
+    function skipBackupThenUpdate(type, slugs, run) {
+        post('deployguard_skip_auto_backup', { type: type, slugs: slugs }, function () { run(); });
+    }
+
+    // "DeployGuard – …" so it isn't mistaken for a WordPress message. One
+    // line that follows the setting and this page's override (2026-12-01):
+    // "Automatic backups are on: … Change backup settings", with
+    // "[ ] Override for this page" on the next line. Ticking Override switches backups off for updates started on
+    // this page only (nothing is saved) and the text says so; unticking puts
+    // the setting back. Where plugins are updated, the "on" text also says how
+    // plugin files are kept (Settings > Auto-backup > "Bundle plugin files").
+    // kind is 'plugins', 'themes' or 'core', the same keys as auto_backup.
     function makeAutoBackupNote(kind) {
         var note = document.createElement('p');
         note.className   = 'description deployguard-autobackup-note';
         note.style.clear = 'both'; // own line, not beside the Plugins screen's floated filter links
-        var text = S.autoBackupOnNote;
-        if (kind === 'plugins') {
-            text += ' ' + (deployguard.auto_backup_bundle ? S.autoBackupBundledStatus : S.autoBackupRepoStatus);
+
+        var status = document.createElement('span');
+        function showStatus() {
+            var text = autoBackupSwitchedOff[kind] ? S.autoBackupOverriddenNote : S.autoBackupOnNote;
+            if (!autoBackupSwitchedOff[kind] && kind === 'plugins') {
+                text += ' ' + (deployguard.auto_backup_bundle ? S.autoBackupBundledStatus : S.autoBackupRepoStatus);
+            }
+            status.textContent = text + ' ';
         }
-        note.appendChild(document.createTextNode(text + ' '));
+        showStatus();
+        note.appendChild(status);
+
         if (deployguard.auto_backup_settings_url) {
             var a = document.createElement('a');
             a.href        = deployguard.auto_backup_settings_url;
             a.textContent = S.autoBackupChangeLink;
             note.appendChild(a);
         }
+
+        // On its own line below the sentence (safe-update.css).
+        var label = document.createElement('label');
+        label.className = 'deployguard-autobackup-switch';
+        label.title     = S.autoBackupSwitchHint;
+        var cb = document.createElement('input');
+        cb.type    = 'checkbox';
+        cb.checked = !!autoBackupSwitchedOff[kind];
+        cb.addEventListener('change', function () {
+            autoBackupSwitchedOff[kind] = cb.checked;
+            showStatus();
+        });
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(' ' + S.autoBackupSwitchLabel));
+        note.appendChild(label);
+
         return note;
     }
 

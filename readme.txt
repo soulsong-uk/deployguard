@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.91
+Stable tag: 1.8.92
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.92 =
+* Housekeeping: Internal maintenance.
+
 = 1.8.91 =
 * Fix: Plugins ticked to be switched off during a Full Restore in wp-admin now really are switched off, instead of staying active (and the restored site's other plugins are no longer at risk of being replaced by this site's old list).
 
@@ -110,7 +113,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 * Fix: An import that loses its package file part-way now stops and puts the settings back, instead of finishing with nothing restored.
 * Fix: Large exports are no longer stopped by a false "export has stalled" warning.
 * Change: Clearer messages when an import can no longer be applied, and when settings use images that aren't included or are missing.
-
-= 1.8.82 =
-* Fix: Menu imports are now all-or-nothing: if an import fails part-way, your site keeps its existing menus and content instead of being left with no menus.
 

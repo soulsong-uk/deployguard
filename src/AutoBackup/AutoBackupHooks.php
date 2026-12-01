@@ -4,6 +4,7 @@ namespace DeployGuard\AutoBackup;
 
 defined('ABSPATH') || exit;
 
+use DeployGuard\Admin\Ajax\AjaxGuard;
 use DeployGuard\Export\ExportJob;
 use DeployGuard\Export\ExportManager;
 
@@ -21,6 +22,13 @@ use DeployGuard\Export\ExportManager;
  * hook_extra, so the core update is recognised by the upgrader object.
  *
  * WordPress's hook_extra shape differs by update path — see classify().
+ *
+ * Replacing a plugin/theme by uploading a zip ("Replace current with
+ * uploaded") is an INSTALL to WordPress (action 'install'), so
+ * upgrader_pre_install skips it, and at that point the zip's folder name
+ * isn't known yet. maybeBackupBeforeUploadReplace() covers it on
+ * upgrader_source_selection instead: the zip is unpacked, the old folder
+ * not yet deleted (see WP_Upgrader::install_package()).
  *
  * Dedup: if the Safe Update button already kicked off a manual backup for this
  * exact item, a transient keyed by slug is set and this hook skips to avoid a
@@ -47,6 +55,192 @@ class AutoBackupHooks
     {
         add_filter('upgrader_pre_install',  [$this, 'maybeBackupPluginTheme'], 1, 2);
         add_filter('upgrader_pre_download', [$this, 'maybeBackupCore'],        1, 4);
+        // Late, so WordPress's own package check (Plugin_Upgrader::
+        // check_package(), same filter) has already rejected a bad zip.
+        add_filter('upgrader_source_selection', [$this, 'maybeBackupBeforeUploadReplace'], 99, 4);
+        add_action('wp_ajax_deployguard_skip_auto_backup', [$this, 'ajaxSkipAutoBackup']);
+        // The "This plugin/theme is already installed" screen after an upload:
+        // the same automatic-backups note as the Plugins/Updates screens.
+        add_filter('install_plugin_overwrite_comparison', [$this, 'uploadReplaceNotePlugins'], 10, 1);
+        add_filter('install_theme_overwrite_comparison', [$this, 'uploadReplaceNoteThemes'], 10, 1);
+        add_action('admin_enqueue_scripts', [$this, 'enqueueUploadReplaceAssets']);
+    }
+
+    /** Query flag the note's Override tickbox adds to WordPress's Replace link. */
+    public const UPLOAD_SKIP_PARAM = 'deployguard_skip_backup';
+
+    /** @param string $table WordPress's Current/Uploaded comparison table. */
+    public function uploadReplaceNotePlugins($table)
+    {
+        return (string) $table . $this->uploadReplaceNote('plugins');
+    }
+
+    /** @param string $table WordPress's Current/Uploaded comparison table. */
+    public function uploadReplaceNoteThemes($table)
+    {
+        return (string) $table . $this->uploadReplaceNote('themes');
+    }
+
+    /**
+     * The automatic-backups note under the comparison table on the
+     * "already installed" screen of a plugin/theme zip upload (user request
+     * 2026-12-01): says the replace is backed up first
+     * (maybeBackupBeforeUploadReplace()), and offers "Override for this
+     * update", which upload-replace-note.js turns into a flag on WordPress's
+     * own "Replace current with uploaded" link. Same wording and look as
+     * safe-update.js's makeAutoBackupNote(). Nothing when automatic backups
+     * are off for that type.
+     */
+    private function uploadReplaceNote(string $type): string
+    {
+        $settings = (array) get_option('deployguard_auto_backup', []);
+        if (!($settings[$type] ?? true)) {
+            return '';
+        }
+        $on = __('DeployGuard – Automatic backups are on: this update is backed up before it runs.', 'slnwp-deployguard');
+        if ($type === 'plugins') {
+            $on .= ' ' . (($settings['bundle_plugin_files'] ?? true)
+                ? __('Bundle plugin files is ON.', 'slnwp-deployguard')
+                : __('Bundle plugin files is OFF.', 'slnwp-deployguard'));
+        }
+        $off = __('DeployGuard – Automatic backups are off for this update: it runs without a backup.', 'slnwp-deployguard');
+
+        return '<p class="description deployguard-autobackup-note deployguard-upload-replace-note"'
+            . ' data-on="' . esc_attr($on) . '" data-off="' . esc_attr($off) . '">'
+            . '<span class="deployguard-autobackup-status">' . esc_html($on) . ' </span>'
+            . '<a href="' . esc_url(admin_url('admin.php?page=deployguard-settings&tab=auto_backup')) . '">'
+            . esc_html__('Change backup settings', 'slnwp-deployguard') . '</a>'
+            . '<label class="deployguard-autobackup-switch" title="' . esc_attr__('Skips the backup for this update only. Your settings don\'t change.', 'slnwp-deployguard') . '">'
+            . '<input type="checkbox" class="deployguard-upload-replace-override"> '
+            . esc_html__('Override for this update', 'slnwp-deployguard') . '</label>'
+            . '</p>';
+    }
+
+    /** Loads the note's script and styles on update.php's upload screens only. */
+    public function enqueueUploadReplaceAssets($hook): void
+    {
+        $action = isset($_GET['action']) ? sanitize_key(wp_unslash($_GET['action'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which screen gets the script; nothing is changed
+        if ($hook !== 'update.php' || ($action !== 'upload-plugin' && $action !== 'upload-theme')) {
+            return;
+        }
+        wp_enqueue_style('deployguard-safe-update', DEPLOYGUARD_PLUGIN_URL . 'assets/css/safe-update.css', [], DEPLOYGUARD_VERSION);
+        wp_enqueue_script('deployguard-upload-replace-note', DEPLOYGUARD_PLUGIN_URL . 'assets/js/upload-replace-note.js', [], DEPLOYGUARD_VERSION, true);
+        wp_localize_script('deployguard-upload-replace-note', 'deployguardUploadReplace', ['param' => self::UPLOAD_SKIP_PARAM]);
+    }
+
+    /** Update capability each type's skip request needs. */
+    private const SKIP_CAPS = ['plugins' => 'update_plugins', 'themes' => 'update_themes', 'core' => 'update_core'];
+
+    /**
+     * "Back up before updating" switched off in the automatic-backups note on
+     * the Plugins, Themes or Updates screen (user request 2026-12-01): the
+     * switch starts from Settings > Auto-backup and changes nothing saved; off
+     * means the update the user is about to start runs with no backup.
+     * safe-update.js calls this just before letting WordPress's own update
+     * run, and it sets the same one-time skip flag a Safe Update backup sets
+     * (deployguard_su_dedup_*, 900s, consumed by maybeBackupPluginTheme()/
+     * maybeBackupCore() on first match), so the silent server-side backup
+     * is skipped too.
+     */
+    public function ajaxSkipAutoBackup(): void
+    {
+        AjaxGuard::verify();
+        $type = isset($_POST['type']) ? sanitize_key(wp_unslash($_POST['type'])) : '';
+        if (!isset(self::SKIP_CAPS[$type])) {
+            wp_send_json_error(['message' => __('Unknown update type.', 'slnwp-deployguard')], 400);
+        }
+        if (!current_user_can(self::SKIP_CAPS[$type])) {
+            wp_send_json_error(['message' => __('Insufficient permissions.', 'slnwp-deployguard')], 403);
+        }
+
+        if ($type === 'core') {
+            set_transient('deployguard_su_dedup_core', 1, 900);
+            wp_send_json_success(['skipped' => 1]);
+        }
+
+        // Folder names only (plugin folders keep their case, e.g. eventON);
+        // the key is lowercased like ExportAjax's.
+        $raw   = isset($_POST['slugs']) ? (array) wp_unslash($_POST['slugs']) : []; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each entry is whitelist-checked below
+        $count = 0;
+        foreach ($raw as $slug) {
+            $slug = is_string($slug) ? $slug : '';
+            if ($slug === '' || $slug === '.' || $slug === '..' || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
+                continue;
+            }
+            $prefix = $type === 'plugins' ? 'deployguard_su_dedup_plugin_' : 'deployguard_su_dedup_theme_';
+            set_transient($prefix . strtolower($slug), 1, 900);
+            $count++;
+        }
+        wp_send_json_success(['skipped' => $count]);
+    }
+
+    /**
+     * Backs up the installed copy before "Replace current with uploaded"
+     * (Plugins/Themes → Add New → Upload, then choosing to replace) deletes
+     * it (upgrader_source_selection; user request 2026-12-01).
+     *
+     * Acts only when the upgrader's skin carries the replace choice: the
+     * Plugin_Installer_Skin/Theme_Installer_Skin that wp-admin/update.php
+     * builds with 'overwrite' = update-/downgrade-plugin|theme. Every other
+     * install is left alone: a first upload of an existing folder (WordPress
+     * stops with "Destination folder already exists" and offers the replace
+     * screen), fresh installs, and DeployGuard's own Reinstall and restore
+     * downloads (WP_Ajax_Upgrader_Skin has no 'overwrite'; Reinstall skips the
+     * backup by its own setting).
+     *
+     * @param string|\WP_Error $source        Unpacked package folder.
+     * @param string           $remote_source Working folder (unused).
+     * @param object           $upgrader      WP_Upgrader instance.
+     * @param array            $hook_extra    Upgrader context.
+     * @return string|\WP_Error $source, or WP_Error to stop the replace when the backup failed and blocking is on.
+     */
+    public function maybeBackupBeforeUploadReplace($source, $remote_source = '', $upgrader = null, $hook_extra = [])
+    {
+        if (is_wp_error($source) || !is_string($source) || !is_array($hook_extra)) {
+            return $source;
+        }
+        if (($hook_extra['action'] ?? '') !== 'install') {
+            return $source;
+        }
+        $type = (string) ($hook_extra['type'] ?? '');
+        if ($type !== 'plugin' && $type !== 'theme') {
+            return $source;
+        }
+        $skin = (is_object($upgrader) && isset($upgrader->skin) && is_object($upgrader->skin)) ? $upgrader->skin : null;
+        if ($skin === null || !property_exists($skin, 'overwrite') || empty($skin->overwrite)) {
+            return $source;
+        }
+
+        $slug = basename(rtrim(str_replace('\\', '/', $source), '/'));
+        if ($slug === '' || $slug === '.' || $slug === '..' || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
+            return $source;
+        }
+
+        // "Override for this update" ticked in the note (uploadReplaceNote()).
+        // The flag only rides on WordPress's own Replace link, whose request
+        // update.php has already checked with check_admin_referer('plugin-upload'/
+        // 'theme-upload') before this runs.
+        if (!empty($_GET[self::UPLOAD_SKIP_PARAM])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce checked by wp-admin/update.php before the upgrader runs
+            return $source;
+        }
+
+        $settings = (array) get_option('deployguard_auto_backup', []);
+
+        if ($type === 'plugin') {
+            if (!($settings['plugins'] ?? true) || !is_dir(WP_PLUGIN_DIR . '/' . $slug)) {
+                return $source;
+            }
+            $job = $this->pluginBackupJob($slug, $settings);
+        } else {
+            if (!($settings['themes'] ?? true) || !is_dir(get_theme_root($slug) . '/' . $slug)) {
+                return $source;
+            }
+            $job = new ExportJob();
+            $job->theme_backup       = true;
+            $job->theme_backup_slugs = [$slug];
+        }
+
+        return $this->runBackup($job, $settings, $source);
     }
 
     /**
@@ -107,20 +301,7 @@ class AutoBackupHooks
                 delete_transient($transient);
                 return $return;
             }
-            $job = new ExportJob();
-            $job->plugin_backup       = true;
-            $job->plugin_backup_slugs = [$slug];
-            // Settings > Auto-backup > "Bundle plugin files" (2026-11-15).
-            // On (the default, also when never saved): a same-request copy of
-            // the files that never depends on WordPress.org being reachable
-            // later during a restore. Off: a plugin still on WordPress.org at
-            // its installed version is recorded for a reinstall instead
-            // (smaller backups); any other plugin is still copied. ExportJob's
-            // own default is false, so this is always set explicitly.
-            $job->include_plugin_files = (bool) ($settings['bundle_plugin_files'] ?? true);
-            if (!$job->include_plugin_files) {
-                (new ExportManager())->recordPluginsForRepoReinstall($job);
-            }
+            $job = $this->pluginBackupJob($slug, $settings);
 
         } elseif ($type === 'theme') {
             // Default: themes enabled
@@ -233,6 +414,27 @@ class AutoBackupHooks
         if (self::classify($hook_extra)['type'] === '' && !empty($hook_extra)) {
             error_log('[DeployGuard] upgrader hook_extra in an unrecognised shape — payload may have changed: ' . wp_json_encode($hook_extra));
         }
+    }
+
+    /**
+     * A plugin backup job for one plugin folder, honouring Settings >
+     * Auto-backup > "Bundle plugin files" (2026-11-15). On (the default, also
+     * when never saved): a same-request copy of the files that never depends
+     * on WordPress.org being reachable later during a restore. Off: a plugin
+     * still on WordPress.org at its installed version is recorded for a
+     * reinstall instead (smaller backups); any other plugin is still copied.
+     * ExportJob's own default is false, so this is always set explicitly.
+     */
+    private function pluginBackupJob(string $slug, array $settings): ExportJob
+    {
+        $job = new ExportJob();
+        $job->plugin_backup        = true;
+        $job->plugin_backup_slugs  = [$slug];
+        $job->include_plugin_files = (bool) ($settings['bundle_plugin_files'] ?? true);
+        if (!$job->include_plugin_files) {
+            (new ExportManager())->recordPluginsForRepoReinstall($job);
+        }
+        return $job;
     }
 
     /** Set once a core backup has run in this request (see maybeBackupCore()). */

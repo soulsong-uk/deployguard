@@ -162,3 +162,30 @@ a.deployguard-su-inline-link {
 a.deployguard-su-inline-link:hover {
     text-decoration: underline;
 }
+
+/*
+ * "Override for this page" tickbox in the automatic-backups note: on its own
+ * line under the sentence, the box centred on its label. WordPress core's
+ * input[type=checkbox] (margin: -.25rem .25rem 0 0) pulls it up and left
+ * otherwise; two classes here outrank that rule.
+ */
+.deployguard-autobackup-note .deployguard-autobackup-switch {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    margin-top: 6px;
+}
+
+.deployguard-autobackup-note .deployguard-autobackup-switch input[type="checkbox"] {
+    margin: 0;
+}
+
+/*
+ * Space under the whole automatic-backups note, so the Override line reads
+ * as part of the message, not of whatever follows. Two classes: WordPress
+ * core's p.description (margin: 2px 0 5px) outranks a single class.
+ */
+.description.deployguard-autobackup-note {
+    margin-bottom: 16px;
+}
