@@ -1231,8 +1231,15 @@ class ImportManager
 
         $plugin_names = $manifest['full_backup']['plugin_names'] ?? [];
 
+        // Waiting on Confirm, visitors stay on the maintenance page: the
+        // restored wp-content (new plugin/theme code) is already live while
+        // the old database still is, a mix plugins may not survive (user
+        // decision 2026-12-02). The lock set by this tick is renewed by the
+        // open wizard (ImportAjax::ajax_keepalive()); with the tab closed it
+        // lifts on its own after MaintenanceMode::MAX_AGE.
         return [
             'tick'                    => 'preview',
+            'site_blocked'            => MaintenanceMode::isBlockingActive(),
             'preview_mode'            => 'full_restore',
             'table_count'             => count(array_unique(array_values($short_tables))),
             'package_size'            => $package_path ? (int) @filesize($package_path) : 0,
@@ -2041,8 +2048,36 @@ class ImportManager
             }
         }
 
+        // Settings > General > "Apply Selective imports without the Preview
+        // step" (off by default, 2026-12-02, user decision): with nothing for
+        // the user to decide, apply now instead of waiting on Confirm. Rollback
+        // covers everything Confirm would apply. ID-collision choices always
+        // stop here.
+        $general = (array) get_option('deployguard_general', []);
+        if (!empty($general['import_auto_apply']) && empty($data['ambiguous_matches']) && empty($ambiguous_term_matches)) {
+            $options_changed = is_array(get_option('deployguard_opts_pre_import', null));
+            $result = $this->swap($state->id());
+            if (!empty($result['error'])) {
+                return $result;
+            }
+            return array_merge($result, [
+                'tick'            => 'swap',
+                'preview_mode'    => 'selective',
+                'preview'         => $preview,
+                'auto_applied'    => true,
+                'content_applied' => true,
+                'options_changed' => $options_changed,
+            ]);
+        }
+
+        // Waiting for the user's choices: nothing is written to live until
+        // Confirm (swap() locks the site again for that moment), so visitors
+        // aren't held at the maintenance page meanwhile.
+        MaintenanceMode::endRestore();
+
         return [
             'tick'              => 'preview',
+            'site_blocked'      => MaintenanceMode::isBlockingActive(),
             'preview_mode'      => 'selective',
             'preview'           => $preview,
             // Rows where a source post's ID collided with unrelated-by-slug destination

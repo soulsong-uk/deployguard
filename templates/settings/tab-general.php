@@ -28,6 +28,18 @@ defined('ABSPATH') || exit;
                         </p>
                     </div>
                 </div>
+                <div class="deployguard-option-row">
+                    <p class="deployguard-option-section" id="deployguard-import-auto-apply-th"><?php esc_html_e('Selective Imports', 'slnwp-deployguard'); ?></p>
+                    <div class="deployguard-option-value">
+                        <label>
+                            <input type="checkbox" name="deployguard_import_auto_apply" value="1" <?php checked($import_auto_apply); ?> />
+                            <?php esc_html_e('Apply Selective imports without the Preview step', 'slnwp-deployguard'); ?>
+                        </label>
+                        <p class="description">
+                            <?php esc_html_e('When an import has nothing for you to decide, it is applied to the live site straight away and you go to the finished screen, where you can still Accept or Rollback. Imports with choices to make (content that matches content here in a way DeployGuard cannot decide on its own) always stop at Preview. Full Restores always ask you to confirm.', 'slnwp-deployguard'); ?>
+                        </p>
+                    </div>
+                </div>
             </div>
 
             <?php submit_button(__('Save General Settings', 'slnwp-deployguard')); ?>

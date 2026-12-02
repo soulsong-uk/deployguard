@@ -37,6 +37,7 @@ class ImportAjax
         add_action('wp_ajax_deployguard_import_tick',     [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_import_swap',     [$this, 'ajax_swap']);
         add_action('wp_ajax_deployguard_import_cancel',   [$this, 'ajax_cancel']);
+        add_action('wp_ajax_deployguard_import_keepalive', [$this, 'ajax_keepalive']);
         add_action('wp_ajax_deployguard_import_rollback', [$this, 'ajax_rollback']);
         add_action('wp_ajax_deployguard_import_accept',   [$this, 'ajax_accept']);
     }
@@ -471,6 +472,28 @@ class ImportAjax
         }
 
         wp_send_json_success((new ImportManager())->cancel($job_id));
+    }
+
+    /**
+     * Renews the visitor lock while a Full Restore waits at Confirm with the
+     * wizard open (see ImportManager::tickRestoreSwapPreview()). Only for a
+     * Full Restore whose state still exists; anything else just reports that
+     * nothing is held, so a stale tab can't keep a site offline.
+     */
+    public function ajax_keepalive(): void
+    {
+        $this->verifyNonce();
+
+        $job_id = sanitize_text_field(wp_unslash($_POST['job_id'] ?? ''));
+        if (!ImportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
+        }
+        $data = ImportState::load($job_id)->get();
+        if (!$data || empty($data['job']['full_restore'])) {
+            wp_send_json_success(['site_blocked' => false]);
+        }
+        \DeployGuard\Import\MaintenanceMode::startRestore();
+        wp_send_json_success(['site_blocked' => true]);
     }
 
     public function ajax_rollback(): void

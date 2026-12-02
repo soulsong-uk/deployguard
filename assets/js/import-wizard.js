@@ -1101,8 +1101,11 @@
                 importTicker.stop();
                 if (data.preview_mode === 'full_restore') {
                     renderFullRestorePreview(data);
+                    renderWaitingBanner('deployguard-full-preview-wrap', S.waitingFullRestoreTitle, S.waitingFullRestoreText, data.site_blocked);
+                    startRestoreKeepalive();
                     document.getElementById('deployguard-full-preview-wrap').style.display = '';
                 } else {
+                    renderWaitingBanner('deployguard-preview-wrap', S.waitingChoicesTitle, S.waitingChoicesText, data.site_blocked);
                     lastPreview = data.preview || [];
                     renderPreview(lastPreview);
                     renderFilesSummary(manifest);
@@ -1152,6 +1155,19 @@
                     // import called it twice (once here, once from the shared
                     // check), logging "This backup was made without generated
                     // image sizes…" in the log twice for the same single run.
+                } else if (data.auto_applied && data.content_applied) {
+                    // Selective import with nothing to decide (no ID-collision
+                    // choices): tickSwapPreview() applied it straight away instead
+                    // of waiting on Confirm (2026-12-02, user request). Same done
+                    // screen as the Confirm button's: Accept / Rollback.
+                    lastPreview = data.preview || [];
+                    pendingDecision = true;
+                    renderImportSummary(manifest, lastPreview);
+                    renderPostImportWarnings(data.warnings);
+                    document.getElementById('deployguard-btn-rollback').style.display = '';
+                    document.getElementById('deployguard-btn-accept').style.display   = '';
+                    document.getElementById('deployguard-done-decision-note').style.display = '';
+                    updateProgress(100, S.deployedLabel);
                 } else if (data.auto_applied) {
                     // Selective import with nothing staged in tmp tables (a files/settings-
                     // only package, or post types/menus both deselected) — tickSwapPreview()
@@ -1261,6 +1277,41 @@
             log.innerHTML += '<p>' + escHtml(label) + '</p>';
             log.scrollTop  = log.scrollHeight;
         }
+    }
+
+    // Big notice at the top of a screen that waits for the user (2026-12-02,
+    // user request: an import left at Preview never finishes). Says whether
+    // visitors are blocked meanwhile; ImportManager releases the restore lock
+    // when it stops here, so normally they aren't and the notice says so.
+    function renderWaitingBanner(wrapId, title, text, siteBlocked) {
+        var wrap = document.getElementById(wrapId);
+        if (!wrap) { return; }
+        var banner = wrap.querySelector('.deployguard-waiting-banner');
+        if (!banner) {
+            banner = document.createElement('div');
+            wrap.insertBefore(banner, wrap.firstChild);
+        }
+        banner.className = 'deployguard-waiting-banner' + (siteBlocked ? ' deployguard-waiting-banner--offline' : '');
+        banner.innerHTML = '<p class="deployguard-waiting-banner-title">' + escHtml(title) + '</p>'
+            + '<p>' + escHtml(text) + '</p>'
+            + '<p><strong>' + escHtml(siteBlocked ? S.waitingSiteOffline : S.waitingSiteOnline) + '</strong></p>';
+    }
+
+    // While a Full Restore waits at Confirm, visitors stay on the maintenance
+    // page (new wp-content, old database); the lock lasts 10 minutes, so the
+    // open wizard renews it (ImportAjax::ajax_keepalive()). Stopped by
+    // Confirm and Cancel; a closed tab lets it lapse on its own.
+    var restoreKeepaliveTimer = null;
+    function startRestoreKeepalive() {
+        stopRestoreKeepalive();
+        restoreKeepaliveTimer = setInterval(function () {
+            ajax('deployguard_import_keepalive', { job_id: jobId }, function (d) {
+                if (d && !d.site_blocked) { stopRestoreKeepalive(); }
+            }, function () {});
+        }, 120000);
+    }
+    function stopRestoreKeepalive() {
+        if (restoreKeepaliveTimer) { clearInterval(restoreKeepaliveTimer); restoreKeepaliveTimer = null; }
     }
 
     function renderPreview(preview) {
@@ -1554,7 +1605,7 @@
 
         (preview || []).forEach(function (row) {
             var label = row.post_type === 'nav_menu' ? S.navMenusLabel : row.post_type;
-            lines.push(escHtml(label) + ': ' + row.incoming);
+            lines.push(escHtml(label) + ': ' + row.incoming + S.liveBeforeCount(row.live_current));
         });
         lines = lines.concat(fileSummaryLines(m));
         if (m && m.options_keys && m.options_keys.length) {
@@ -1879,6 +1930,7 @@
 
     // ---- Confirm full restore swap ----
     document.getElementById('deployguard-btn-confirm-restore').addEventListener('click', function () {
+        stopRestoreKeepalive();
         if (!confirm(S.confirmFullRestore)) { return; }
         var btn = this;
         btn.disabled = true;
@@ -1963,6 +2015,7 @@
                 : fileSummaryLines(cm).length > 0;
             if (!confirm(S.confirmCancelImport(hasSettings, hasFiles))) { return; }
             btn.disabled = true;
+            stopRestoreKeepalive();
             ajax('deployguard_import_cancel', { job_id: jobId }, function () {
                 window.location.href = deployguard.admin_url + 'admin.php?page=deployguard-import';
             }, function (err) {

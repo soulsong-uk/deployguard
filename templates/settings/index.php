@@ -48,6 +48,7 @@ if (!array_key_exists($active_tab, $deployguard_tabs)) {
 
 $general               = (array) get_option('deployguard_general', []);
 $domain_root_override  = (string) ($general['domain_root_override'] ?? '');
+$import_auto_apply     = !empty($general['import_auto_apply']);
 $domain_root_display   = $domain_root_override !== '' ? $domain_root_override : \DeployGuard\Export\DomainRoot::detect();
 
 $features       = (array) get_option('deployguard_features', []);

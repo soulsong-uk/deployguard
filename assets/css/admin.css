@@ -962,3 +962,33 @@ body.dark-mode .deployguard-settings-page .deployguard-card .deployguard-section
     align-items: center;
     max-width: 100%;
 }
+
+/* Import Wizard: big notice when an import waits for the user (choices to
+   make, or Full Restore's Confirm). Red when visitors are blocked meanwhile. */
+.deployguard-waiting-banner {
+    border-left: 6px solid #dba617;
+    background: #fcf9e8;
+    padding: 12px 16px;
+    margin: 0 0 16px;
+    border-radius: 4px;
+}
+.deployguard-waiting-banner p {
+    margin: 4px 0;
+    font-size: 14px;
+}
+.deployguard-waiting-banner .deployguard-waiting-banner-title {
+    font-size: 18px;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+.deployguard-waiting-banner--offline {
+    border-left-color: #d63638;
+    background: #fcf0f1;
+}
+body.dark-mode .deployguard-waiting-banner {
+    background: #3a3520;
+    color: #eceff1;
+}
+body.dark-mode .deployguard-waiting-banner--offline {
+    background: #3d2426;
+}

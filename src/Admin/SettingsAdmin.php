@@ -280,6 +280,7 @@ class SettingsAdmin
 
         update_option('deployguard_general', [
             'domain_root_override' => sanitize_title($_POST['deployguard_domain_root'] ?? ''),
+            'import_auto_apply'    => !empty($_POST['deployguard_import_auto_apply']),
         ]);
 
         wp_safe_redirect(add_query_arg(

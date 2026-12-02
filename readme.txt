@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.93
+Stable tag: 1.8.94
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,12 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.94 =
+* Add: Settings > General option to apply Selective imports without the Preview step when there is nothing to decide (off by default).
+* Change: An import waiting for you now shows a large Action needed notice, and a Selective import waiting at Preview no longer keeps visitors on the maintenance page.
+* Change: While a Full Restore waits for Confirm, visitors stay on the maintenance page for as long as the wizard is open.
+* Change: The finished import screen shows how many of each post type the site had before the import.
+
 = 1.8.93 =
 * Housekeeping: Internal maintenance.
 
@@ -105,8 +111,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 = 1.8.85 =
 * Change: The site pause option is now on the scan results screen, next to Build Package, since it applies while the package is built.
-
-= 1.8.84 =
-* Add: Full Backups and Selective Deploys can take the site offline while the database is read, so an export of a busy live site matches one exact moment. The site comes back on its own if the export fails or is cancelled.
-* Change: During restores, shop checkouts, outside apps and scheduled tasks now wait as well as visitor pages.
 
