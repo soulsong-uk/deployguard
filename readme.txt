@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.92
+Stable tag: 1.8.93
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.93 =
+* Housekeeping: Internal maintenance.
+
 = 1.8.92 =
 * Housekeeping: Internal maintenance.
 
@@ -106,11 +109,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 = 1.8.84 =
 * Add: Full Backups and Selective Deploys can take the site offline while the database is read, so an export of a busy live site matches one exact moment. The site comes back on its own if the export fails or is cancelled.
 * Change: During restores, shop checkouts, outside apps and scheduled tasks now wait as well as visitor pages.
-
-= 1.8.83 =
-* Fix: Deployed site logos now show on the destination, and Rollback puts the previous logo back.
-* Fix: Deployed pages keep their images when the destination stores uploads in a different folder.
-* Fix: An import that loses its package file part-way now stops and puts the settings back, instead of finishing with nothing restored.
-* Fix: Large exports are no longer stopped by a false "export has stalled" warning.
-* Change: Clearer messages when an import can no longer be applied, and when settings use images that aren't included or are missing.
 

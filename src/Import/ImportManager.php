@@ -3400,7 +3400,7 @@ class ImportManager
         $email    = sanitize_email((string) ($admin_account['email'] ?? ''));
         $password = (string) ($admin_account['password'] ?? '');
 
-        if ($username === '' || !is_email($email) || strlen($password) < 8) {
+        if ($username === '' || !is_email($email) || strlen($password) < 5) {
             return __('Could not create/reset the admin account: the username, email, or password did not pass validation.', 'slnwp-deployguard');
         }
 

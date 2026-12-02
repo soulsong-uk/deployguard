@@ -238,8 +238,11 @@ code{background:var(--code-bg);padding:2px 5px;border-radius:2px;font-size:.9em}
       <label for="admin-account-email">Email</label>
       <input type="email" id="admin-account-email" autocomplete="off" />
       <label for="admin-account-password">Password</label>
-      <input type="password" id="admin-account-password" autocomplete="new-password" />
-      <p style="margin:4px 0 0;color:var(--muted);font-size:.85em">At least 8 characters.</p>
+      <div style="display:flex;gap:8px;align-items:flex-start">
+        <input type="password" id="admin-account-password" autocomplete="new-password" style="flex:1" />
+        <button type="button" id="admin-account-password-reveal" class="btn-sec" aria-controls="admin-account-password" aria-pressed="false">Show</button>
+      </div>
+      <p style="margin:4px 0 0;color:var(--muted);font-size:.85em">At least 5 characters.</p>
     </div>
   </div>
   <div id="s2-err" class="notice n-err" style="display:none"><p id="s2-err-msg"></p></div>

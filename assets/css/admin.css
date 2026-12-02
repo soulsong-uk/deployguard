@@ -954,3 +954,11 @@ body.dark-mode .deployguard-settings-page .deployguard-card .deployguard-section
 .deployguard-option-help [hidden] {
     display: none !important;
 }
+
+/* Admin-account password on the Full Restore step: Show/Hide beside the field. */
+.deployguard-password-wrap {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    max-width: 100%;
+}

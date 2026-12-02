@@ -1471,6 +1471,20 @@
         });
     })();
 
+    // Show/Hide button beside the admin-account password, so what was typed
+    // can be checked before the restore replaces every account.
+    (function bindPasswordReveal() {
+        var btn   = document.querySelector('.deployguard-password-reveal');
+        var input = document.getElementById('deployguard-admin-account-password');
+        if (!btn || !input) { return; }
+        btn.addEventListener('click', function () {
+            var show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            btn.textContent = btn.getAttribute(show ? 'data-hide' : 'data-show');
+            btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+        });
+    })();
+
     /**
      * null when the "create or reset an admin account" checkbox isn't
      * ticked (the common case — this whole feature is opt-in per restore).

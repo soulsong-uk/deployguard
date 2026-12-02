@@ -415,8 +415,11 @@ defined('ABSPATH') || exit; ?>
                     </p>
                     <p>
                         <label for="deployguard-admin-account-password"><?php esc_html_e('Password', 'slnwp-deployguard'); ?></label><br>
-                        <input type="password" id="deployguard-admin-account-password" class="regular-text" autocomplete="new-password" />
-                        <span class="description"><?php esc_html_e('At least 8 characters.', 'slnwp-deployguard'); ?></span>
+                        <span class="deployguard-password-wrap">
+                            <input type="password" id="deployguard-admin-account-password" class="regular-text" autocomplete="new-password" />
+                            <button type="button" class="button deployguard-password-reveal" aria-controls="deployguard-admin-account-password" aria-pressed="false" data-show="<?php esc_attr_e('Show', 'slnwp-deployguard'); ?>" data-hide="<?php esc_attr_e('Hide', 'slnwp-deployguard'); ?>"><?php esc_html_e('Show', 'slnwp-deployguard'); ?></button>
+                        </span><br>
+                        <span class="description"><?php esc_html_e('At least 5 characters.', 'slnwp-deployguard'); ?></span>
                     </p>
                 </div>
             </div>
