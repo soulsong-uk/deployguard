@@ -71,6 +71,10 @@ $deployguard_option_prefixes = [
     'deployguard_deploy_tracking',
     // Daily Summary's pending-update log — bookkeeping, not a setting.
     'deployguard_daily_summary_log',
+    // Beta builds' lease and its last renewal attempt (deployguard_lease,
+    // deployguard_lease_status).
+    'deployguard_lease',
+    'deployguard_lease_status',
 ];
 
 global $wpdb;

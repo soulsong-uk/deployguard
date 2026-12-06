@@ -73,6 +73,7 @@ class Plugin
         // wp-admin page load — see maybeScheduleCrons()'s own docblock.
         add_action('init', [self::class, 'maybeScheduleCrons']);
 
+
         // Runs in all contexts (admin, cron, REST) — upgrader hooks fire in cron for auto-updates.
         // Automatic pre-update backups are Pro (2026-11-14). Free/wporg still
         // get Safe Update for one plugin or one theme at a time, which backs
@@ -232,6 +233,9 @@ class Plugin
         wp_clear_scheduled_hook(ImportCleanupHooks::CRON_HOOK);
         wp_clear_scheduled_hook(DailySummaryHooks::CRON_HOOK);
         wp_clear_scheduled_hook(PluginIntegrityHooks::CRON_HOOK);
+        // Beta builds' lease renewal (Licensing\Lease::CRON_HOOK; a literal so
+        // the free build, which has no Lease class, can run this too).
+        wp_clear_scheduled_hook('deployguard_lease_refresh');
     }
 
     /**

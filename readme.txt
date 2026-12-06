@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.94
+Stable tag: 1.8.95
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.95 =
+* Housekeeping: Internal maintenance.
+
 = 1.8.94 =
 * Add: Settings > General option to apply Selective imports without the Preview step when there is nothing to decide (off by default).
 * Change: An import waiting for you now shows a large Action needed notice, and a Selective import waiting at Preview no longer keeps visitors on the maintenance page.
@@ -108,7 +111,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 = 1.8.86 =
 * Fix: Deleting a second, inactive copy of DeployGuard (for example the free version after installing Pro) can no longer remove the settings, packages and import history the active copy uses.
-
-= 1.8.85 =
-* Change: The site pause option is now on the scan results screen, next to Build Package, since it applies while the package is built.
 
