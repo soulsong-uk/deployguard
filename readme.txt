@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.97
+Stable tag: 1.8.98
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.98 =
+* Housekeeping: Beta build with the same features as 1.8.97.
+
 = 1.8.97 =
 * Housekeeping: Internal maintenance.
 
@@ -107,8 +110,5 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 * Change: Full Backup now leaves out Wordfence's wflogs folder, DeployGuard's quarantine folder and Duplicator's backup folders by default, so a backup doesn't carry firewall logs, quarantined code or other backups.
 
 = 1.8.89 =
-* Housekeeping: Internal maintenance.
-
-= 1.8.88 =
 * Housekeeping: Internal maintenance.
 
