@@ -2874,12 +2874,23 @@
         } else if (data.mode === 'full_backup') {
             // No heading of its own — the results panel's title already says "What will be exported".
             html += renderFullBackupSummary();
+            // Tables left out on Settings -> Advanced (Pro): listed, but
+            // marked as not in this backup and not counted in the totals.
+            var excludedTables = Array.isArray(data.excluded_tables) ? data.excluded_tables : [];
             if (data.table_counts) {
+                var tableRows = [];
+                for (var t in data.table_counts) { tableRows.push({ name: t, rows: String(data.table_counts[t]), excluded: false }); }
+                excludedTables.forEach(function (name) { tableRows.push({ name: name, rows: S.tableLeftOutRows, excluded: true }); });
+                tableRows.sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
                 html += '<table class="widefat"><thead><tr><th>' + S.columnTable + '</th><th>' + S.columnRows + '</th></tr></thead><tbody>';
-                for (var t in data.table_counts) {
-                    html += '<tr><td>' + escHtml(t) + '</td><td>' + data.table_counts[t] + '</td></tr>';
-                }
+                tableRows.forEach(function (r) {
+                    html += r.excluded
+                        ? '<tr class="deployguard-table-left-out"><td><s>' + escHtml(r.name) + '</s> <span class="description">' + escHtml(S.tableLeftOutLabel) + '</span></td><td>' + escHtml(r.rows) + '</td></tr>'
+                        : '<tr><td>' + escHtml(r.name) + '</td><td>' + escHtml(r.rows) + '</td></tr>';
+                });
                 html += '</tbody></table>';
+            } else if (excludedTables.length) {
+                html += '<p>' + S.tablesRowsSummary(data.table_count, data.total_rows) + ' ' + escHtml(S.tablesLeftOutSummary(excludedTables.length)) + '</p>';
             } else {
                 html += '<p>' + S.tablesRowsSummary(data.table_count, data.total_rows) + '</p>';
             }

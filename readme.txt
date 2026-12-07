@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.2
-Stable tag: 1.8.96
+Stable tag: 1.8.97
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.8.97 =
+* Housekeeping: Internal maintenance.
+
 = 1.8.96 =
 * Fix: Full Backups no longer get stuck on database tables with a binary key, such as Wordfence's file-scan table. If a backup ever can't save its progress, it now stops with a clear message instead of running forever.
 * Add: Pause, Continue and Stop buttons while a Full Backup runs, so you can let a busy site breathe or call off a backup without waiting for it to finish.
@@ -108,8 +111,4 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 = 1.8.88 =
 * Housekeeping: Internal maintenance.
-
-= 1.8.87 =
-* Fix: Backing up DeployGuard before updating DeployGuard itself now works. It used to stop with "Could not find on disk" and the update never ran.
-* Fix: Restoring that backup from wp-admin leaves DeployGuard's own files alone, since it can't replace itself while running, and the finished screen says so. The standalone installer restores them.
 

@@ -992,3 +992,8 @@ body.dark-mode .deployguard-waiting-banner {
 body.dark-mode .deployguard-waiting-banner--offline {
     background: #3d2426;
 }
+
+/* Settings -> Advanced: the table list is greyed out until its switch is on. */
+.deployguard-advanced-tables-off .deployguard-list-row {
+    opacity: .55;
+}

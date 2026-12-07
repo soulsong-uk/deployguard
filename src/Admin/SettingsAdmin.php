@@ -307,10 +307,16 @@ class SettingsAdmin
         }
         $listed   = isset($_POST['deployguard_tables_listed']) ? array_map('sanitize_text_field', (array) wp_unslash($_POST['deployguard_tables_listed'])) : [];
         $included = isset($_POST['deployguard_tables_included']) ? array_map('sanitize_text_field', (array) wp_unslash($_POST['deployguard_tables_included'])) : [];
-        $exclude  = \DeployGuard\Export\AdvancedOptions::cleanShortNames(array_diff($listed, $included));
+        $enabled  = !empty($_POST['deployguard_advanced_enabled']);
+        // With the switch off the table boxes are greyed out (disabled), so the
+        // browser sends none of them: keep the saved choices rather than
+        // reading that as "every table unticked".
+        $exclude  = $enabled
+            ? \DeployGuard\Export\AdvancedOptions::cleanShortNames(array_diff($listed, $included))
+            : \DeployGuard\Export\AdvancedOptions::savedExcludes();
 
         update_option(\DeployGuard\Export\AdvancedOptions::OPTION, [
-            'enabled'        => !empty($_POST['deployguard_advanced_enabled']),
+            'enabled'        => $enabled,
             'exclude_tables' => $exclude,
         ], false);
 

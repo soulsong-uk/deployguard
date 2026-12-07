@@ -732,6 +732,11 @@ class ExportManager
 
         if ($job->full_backup) {
             $tables = $this->exporter->getAllTables();
+            // Tables left out on Settings -> Advanced (Pro) aren't counted
+            // (often the big ones, and COUNT(*) on a large InnoDB table is
+            // slow); the wizard lists them as left out.
+            $excluded_tables = AdvancedOptions::excludedFrom($tables, $wpdb->prefix);
+            $tables          = array_values(array_diff($tables, $excluded_tables));
             $table_counts = [];
             foreach ($tables as $table) {
                 $table_counts[$table] = (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`");
@@ -777,6 +782,7 @@ class ExportManager
                 'mode'         => 'full_backup',
                 'table_count'  => count($tables),
                 'total_rows'   => array_sum($table_counts),
+                'excluded_tables' => $excluded_tables,
                 // Full per-table breakdown is opt-in via Verbose Logging (see
                 // verboseExportLogging()) — otherwise the JS falls back to the
                 // table_count/total_rows summary above.

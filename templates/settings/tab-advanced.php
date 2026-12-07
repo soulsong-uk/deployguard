@@ -51,7 +51,7 @@ use DeployGuard\Export\AdvancedOptions;
 
             <p class="deployguard-option-section"><?php esc_html_e('Turn On Advanced Options', 'slnwp-deployguard'); ?></p>
             <label>
-                <input type="checkbox" name="deployguard_advanced_enabled" value="1" <?php checked($deployguard_adv_enabled); ?> />
+                <input type="checkbox" id="deployguard-advanced-enabled" name="deployguard_advanced_enabled" value="1" <?php checked($deployguard_adv_enabled); ?> />
                 <?php esc_html_e('Use the table choices below, and show "Skip this table" while a Full Backup runs', 'slnwp-deployguard'); ?>
             </label>
             <p class="description"><?php esc_html_e('Off (default): every Full Backup includes every table, and your choices below are kept but not used.', 'slnwp-deployguard'); ?></p>
@@ -59,7 +59,8 @@ use DeployGuard\Export\AdvancedOptions;
             <p class="deployguard-option-section"><?php esc_html_e('Tables in Full Backups', 'slnwp-deployguard'); ?></p>
             <p class="description"><?php esc_html_e('Untick a table to leave it out of every Full Backup. Sizes are the database\'s own estimates.', 'slnwp-deployguard'); ?></p>
 
-            <div class="deployguard-list deployguard-list-picker" role="table" aria-label="<?php esc_attr_e('Database tables', 'slnwp-deployguard'); ?>" style="max-width:640px;margin-top:8px">
+            <?php // Greyed out until the switch above is on (settings.js keeps it in step); core tables stay greyed out. ?>
+            <div class="deployguard-list deployguard-list-picker<?php echo $deployguard_adv_enabled ? '' : ' deployguard-advanced-tables-off'; ?>" id="deployguard-advanced-tables" role="table" aria-label="<?php esc_attr_e('Database tables', 'slnwp-deployguard'); ?>" style="max-width:640px;margin-top:8px">
                 <div class="deployguard-list-header" role="row">
                     <div class="deployguard-col" role="columnheader" style="flex:0 0 32px"></div>
                     <div class="deployguard-col" role="columnheader" style="flex:3"><?php esc_html_e('Table', 'slnwp-deployguard'); ?></div>
@@ -80,9 +81,9 @@ use DeployGuard\Export\AdvancedOptions;
                 <div class="deployguard-list-row<?php echo ($deployguard_adv_i % 2 === 1) ? ' deployguard-row-alt' : ''; ?>" role="row">
                     <div class="deployguard-col" role="cell" style="flex:0 0 32px;align-self:flex-start">
                         <input type="hidden" name="deployguard_tables_listed[]" value="<?php echo esc_attr($deployguard_adv_short); ?>" />
-                        <input type="checkbox" name="deployguard_tables_included[]" value="<?php echo esc_attr($deployguard_adv_short); ?>" aria-label="<?php echo esc_attr($deployguard_adv_table); ?>"
+                        <input type="checkbox" class="<?php echo $deployguard_adv_core ? 'deployguard-advanced-core-table' : 'deployguard-advanced-table'; ?>" name="deployguard_tables_included[]" value="<?php echo esc_attr($deployguard_adv_short); ?>" aria-label="<?php echo esc_attr($deployguard_adv_table); ?>"
                             <?php checked($deployguard_adv_core || !isset($deployguard_adv_excludes[$deployguard_adv_short])); ?>
-                            <?php disabled($deployguard_adv_core); ?> />
+                            <?php disabled($deployguard_adv_core || !$deployguard_adv_enabled); ?> />
                     </div>
                     <div class="deployguard-col" role="cell" style="flex:3" data-label="<?php esc_attr_e('Table', 'slnwp-deployguard'); ?>">
                         <code><?php echo esc_html($deployguard_adv_table); ?></code>

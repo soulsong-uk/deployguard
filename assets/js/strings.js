@@ -551,6 +551,9 @@ window.DeployGuardStrings = {
         cancelExportButtonText: 'Cancel Export',
         stallCanceledText: 'Export canceled.',
         // Full Backup run controls (export-wizard.js wireRunControls()).
+        tableLeftOutLabel: '(left out: Settings → Advanced)',
+        tableLeftOutRows: '—',
+        tablesLeftOutSummary: function (n) { return n + ' more table' + (n === 1 ? ' is' : 's are') + ' left out (Settings → Advanced).'; },
         pauseButtonText: 'Pause',
         continueButtonText: 'Continue',
         stopButtonText: 'Stop',

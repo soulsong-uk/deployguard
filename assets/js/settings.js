@@ -675,4 +675,20 @@
         select.addEventListener('change', show);
         show();
     });
+
+    // Settings -> Advanced: the table boxes are greyed out until "Use the
+    // table choices below" is ticked. Core tables are always greyed out.
+    (function () {
+        var toggle = document.getElementById('deployguard-advanced-enabled');
+        var list   = document.getElementById('deployguard-advanced-tables');
+        if (!toggle || !list) { return; }
+        function sync() {
+            list.classList.toggle('deployguard-advanced-tables-off', !toggle.checked);
+            Array.prototype.forEach.call(list.querySelectorAll('input.deployguard-advanced-table'), function (box) {
+                box.disabled = !toggle.checked;
+            });
+        }
+        toggle.addEventListener('change', sync);
+        sync();
+    })();
 })();
