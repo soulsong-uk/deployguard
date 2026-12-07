@@ -131,6 +131,24 @@ class PreflightAction
                 $checks[] = ['name' => 'Database connection', 'ok' => false, 'note' => 'DB credentials not supplied.'];
             }
 
+            // Tables left out of this Full Backup (Settings -> Advanced, or
+            // skipped while it ran). Only the package's tables are replaced,
+            // so this server keeps its own copies; on an empty server they
+            // simply won't exist. A heads-up, never a blocker.
+            if ($manifest !== null) {
+                $fb_missing = array_values(array_unique(array_merge(
+                    array_filter((array) ($manifest['full_backup']['excluded_tables'] ?? []), 'is_string'),
+                    array_filter((array) ($manifest['full_backup']['skipped_tables'] ?? []), 'is_string')
+                )));
+                if (!empty($fb_missing)) {
+                    $checks[] = [
+                        'name' => 'Tables not in this backup',
+                        'ok'   => true,
+                        'note' => 'Left out when the backup was made: ' . implode(', ', $fb_missing) . '. Any copies already in this database are kept as they are.',
+                    ];
+                }
+            }
+
             // WP core
             if ($manifest !== null) {
                 $core_exists = Environment::wpCoreExists();

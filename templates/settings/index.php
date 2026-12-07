@@ -162,6 +162,7 @@ $installer_require_db_password = !empty(((array) get_option('deployguard_install
         <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-security.php'; ?>
     <?php endif; ?>
 
+
     <?php if ($active_tab === 'misc') : ?>
         <?php require DEPLOYGUARD_PLUGIN_DIR . 'templates/settings/tab-misc.php'; ?>
     <?php endif; ?>

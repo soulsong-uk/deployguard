@@ -240,6 +240,16 @@ class AdminMenu
                 return isset($settings['retention_days']) ? (int) $settings['retention_days'] : 30;
             })(),
             'is_pro'    => Tier::isPro(),
+            // Settings -> Advanced (Pro): "Skip this table" in the Export
+            // Wizard, and the tables Full Backups currently leave out.
+            'advanced_enabled' => \DeployGuard\Export\AdvancedOptions::enabled(),
+            'advanced_excluded_tables' => (function (): array {
+                if (!\DeployGuard\Export\AdvancedOptions::enabled() || !\DeployGuard\Export\AdvancedOptions::savedExcludes()) {
+                    return [];
+                }
+                global $wpdb;
+                return \DeployGuard\Export\AdvancedOptions::excludedFrom((new \DeployGuard\Export\SqlExporter())->getAllTables(), $wpdb->prefix);
+            })(),
             // Current Verbose Logging state, for the quick-toggle checkboxes on the
             // Import History and Export Wizard screens (see SettingsAdmin::
             // ajaxToggleVerbose()) to reflect on page load without an extra round trip.

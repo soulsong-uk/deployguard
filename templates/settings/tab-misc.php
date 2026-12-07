@@ -57,7 +57,7 @@ defined('ABSPATH') || exit;
 <div class="deployguard-section deployguard-section--last-in-one-column">
 <p class="deployguard-option-section"><?php esc_html_e('Reset Settings', 'slnwp-deployguard'); ?></p>
 <p class="description">
-    <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Misc, Deploy Change Tracking preference, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, remembered export package names, or the change tracker\'s own recorded baseline — use "Reset Current Export Baseline" above for that.', 'slnwp-deployguard'); ?>
+    <?php esc_html_e('Deletes every DeployGuard setting on this screen (General, Auto-backup, Features, Reinstall, Advanced, Misc, Deploy Change Tracking preference, On Uninstall, Automatic Updates, Update Notifications) and restores their defaults. Does not affect packages, import history, remembered export package names, or the change tracker\'s own recorded baseline — use "Reset Current Export Baseline" above for that.', 'slnwp-deployguard'); ?>
 </p>
 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('<?php echo esc_js(__('Reset all DeployGuard settings to their defaults? This cannot be undone.', 'slnwp-deployguard')); ?>');">
     <?php wp_nonce_field('deployguard_reset_settings_nonce'); ?>

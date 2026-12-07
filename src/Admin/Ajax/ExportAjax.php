@@ -4,6 +4,7 @@ namespace DeployGuard\Admin\Ajax;
 
 defined('ABSPATH') || exit;
 
+use DeployGuard\Export\AdvancedOptions;
 use DeployGuard\Export\DeployTracker;
 use DeployGuard\Export\ExportJob;
 use DeployGuard\Export\ExportManager;
@@ -55,6 +56,8 @@ class ExportAjax
         add_action('wp_ajax_deployguard_export_init',          [$this, 'ajax_init']);
         add_action('wp_ajax_deployguard_export_tick',          [$this, 'ajax_tick']);
         add_action('wp_ajax_deployguard_export_cancel',        [$this, 'ajax_cancel']);
+        add_action('wp_ajax_deployguard_export_pause',         [$this, 'ajax_pause']);
+        add_action('wp_ajax_deployguard_export_skip_table',    [$this, 'ajax_skip_table']);
         add_action('wp_ajax_deployguard_list_wp_dirs',         [$this, 'ajax_list_wp_dirs']);
         add_action('wp_ajax_deployguard_list_post_type_items', [$this, 'ajax_list_post_type_items']);
         add_action('wp_ajax_deployguard_undo_deploy_tracking', [$this, 'ajax_undo_deploy_tracking']);
@@ -237,6 +240,68 @@ class ExportAjax
         }
         (new ExportManager())->cleanupJob($job_id);
         wp_send_json_success();
+    }
+
+    /**
+     * Full Backup paused in the wizard: the browser simply stops sending
+     * ticks, so nothing runs on the server. This only lets visitors back in
+     * when "Pause the site during the database backup" was ticked; the next
+     * tick after Continue turns that pause on again.
+     */
+    public function ajax_pause(): void
+    {
+        $this->verifyNonce();
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        if (!ExportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
+        }
+        $data = ExportState::load($job_id)->get();
+        if (!is_array($data)) {
+            wp_send_json_error(['message' => 'This backup is no longer running.']);
+        }
+        if (!empty($data['job']['pause_site'])) {
+            \DeployGuard\Import\MaintenanceMode::endBackupPause();
+        }
+        wp_send_json_success(['expires_in' => max(0, (int) ($data['_expires'] ?? 0) - time())]);
+    }
+
+    /**
+     * "Skip this table" (Settings -> Advanced, Pro): records the table in the
+     * job's skip list; the next tick drops what was written for it and moves
+     * on (ExportManager::tickFullSqlTable()). Core tables can't be skipped,
+     * and neither can a table the backup has already finished.
+     */
+    public function ajax_skip_table(): void
+    {
+        $this->verifyNonce();
+        if (!AdvancedOptions::enabled()) {
+            wp_send_json_error(['message' => 'Skipping tables needs Settings -> Advanced to be on.'], 403);
+        }
+        $job_id = sanitize_text_field($_POST['job_id'] ?? '');
+        $table  = sanitize_text_field(wp_unslash($_POST['table'] ?? ''));
+        if (!ExportState::isValidId($job_id)) {
+            wp_send_json_error(['message' => 'Invalid job_id']);
+        }
+        $data = ExportState::load($job_id)->get();
+        if (!is_array($data) || empty($data['job']['full_backup'])) {
+            wp_send_json_error(['message' => 'This backup is no longer running.']);
+        }
+        $all_tables = (array) ($data['all_tables'] ?? []);
+        $position   = array_search($table, $all_tables, true);
+        global $wpdb;
+        if ($position === false) {
+            wp_send_json_error(['message' => 'That table is not part of this backup.']);
+        }
+        if (AdvancedOptions::isCoreTable($table, $wpdb->prefix)) {
+            wp_send_json_error(['message' => 'WordPress core tables cannot be skipped: a backup without them cannot be restored.']);
+        }
+        if (($data['next_tick'] ?? '') !== 'sql_table' || $position < (int) ($data['table_index'] ?? 0)) {
+            wp_send_json_error(['message' => 'The backup has already finished that table.']);
+        }
+        if (!AdvancedOptions::addSkippedTable($job_id, $table)) {
+            wp_send_json_error(['message' => 'Could not record the skip.']);
+        }
+        wp_send_json_success(['table' => $table]);
     }
 
     /**

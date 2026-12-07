@@ -1062,8 +1062,17 @@ class ExportManager
             (new \DeployGuard\Import\ImportCleanupHooks())->sweepIfNoPendingRollback();
 
             $all_tables = $this->exporter->getAllTables();
+            // Settings -> Advanced (Pro, off by default): tables left out of
+            // every Full Backup. Never a core table. Recorded so the manifest
+            // and both restore paths can say what the package lacks.
+            global $wpdb;
+            $excluded_tables = AdvancedOptions::excludedFrom($all_tables, $wpdb->prefix);
+            if (!empty($excluded_tables)) {
+                $all_tables = array_values(array_diff($all_tables, $excluded_tables));
+            }
             $state_data += [
                 'next_tick'    => 'sql_table',
+                'excluded_tables' => $excluded_tables,
                 'all_tables'   => $all_tables,
                 'table_index'  => 0,
                 'table_offset' => 0,
@@ -1207,6 +1216,7 @@ class ExportManager
         // out-of-shape id can never reach an unrelated option row — left
         // unconditional so a legitimately-expired job still clears its state.
         ExportState::load($job_id)->delete();
+        AdvancedOptions::clearSkippedTables($job_id);
     }
 
     /**
@@ -1273,6 +1283,46 @@ class ExportManager
     }
 
     /**
+     * The last exported row's primary key, made safe to keep in the job state
+     * (a wp_options row). A key that isn't valid UTF-8 text, such as
+     * Wordfence's binary(16) wffilemods.filenameMD5, makes WordPress refuse the
+     * whole option write ("contains invalid data"), so the export never moved
+     * past its first page of that table and looped (found 2026-12-07 on a live
+     * client site). Such values are stored as ['b64' => ...] and decoded by
+     * keyFromState(); ordinary keys are stored unchanged.
+     *
+     * @param array<int,mixed>|null $key
+     * @return array<int,mixed>|null
+     */
+    public static function keyForState(?array $key): ?array
+    {
+        if ($key === null) {
+            return null;
+        }
+        return array_map(static function ($v) {
+            if (is_string($v) && !preg_match('//u', $v)) {
+                return ['b64' => base64_encode($v)];
+            }
+            return $v;
+        }, $key);
+    }
+
+    /**
+     * @param array<int,mixed> $key
+     * @return array<int,mixed>
+     */
+    public static function keyFromState(array $key): array
+    {
+        return array_map(static function ($v) {
+            if (is_array($v) && isset($v['b64']) && is_string($v['b64'])) {
+                $raw = base64_decode($v['b64'], true);
+                return $raw === false ? null : $raw;
+            }
+            return $v;
+        }, $key);
+    }
+
+    /**
      * Settings screen's "Verbose Logging" checkbox (deployguard_export option) —
      * off by default, so a Full Backup's progress log shows one summary line for
      * the whole database phase instead of one line per table.
@@ -1332,6 +1382,39 @@ class ExportManager
             wp_mkdir_p($tmp_dir);
         }
 
+        // "Skip this table" (Settings -> Advanced, Pro): drop what was written
+        // for it and move on. The skip lives in its own option, so the request
+        // that was stuck on this table can't undo it (see the check below).
+        if (in_array($table, AdvancedOptions::skippedTables($state->id()), true)) {
+            $skipped_file = $tmp_dir . '/' . $table . '.sql';
+            if (file_exists($skipped_file)) {
+                Fs::delete($skipped_file);
+            }
+            $sql_bytes = $data['sql_bytes'] ?? [];
+            unset($sql_bytes[$table]);
+            $is_last_table = ($table_index + 1 >= $total_tables);
+            if ($is_last_table && $job->pause_site) {
+                MaintenanceMode::endBackupPause();
+            }
+            $state->update([
+                'table_index'    => $table_index + 1,
+                'table_offset'   => 0,
+                'table_last_key' => null,
+                'sql_bytes'      => $sql_bytes,
+                'next_tick'      => $is_last_table ? ($job->database_only ? 'manifest' : 'files_scan') : 'sql_table',
+            ]);
+            return [
+                'tick'          => 'sql_table',
+                'done'          => false,
+                'progress'      => (int) ((($table_index + 1) / max($total_tables, 1)) * 60),
+                'next_tick'     => $is_last_table ? ($job->database_only ? 'manifest' : 'files_scan') : 'sql_table',
+                'current_table' => $all_tables[$table_index + 1] ?? '',
+                'table_number'  => min($table_index + 2, $total_tables),
+                'table_count'   => $total_tables,
+                'message'       => "Skipped table {$table}: it is not in this backup.",
+            ];
+        }
+
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- appending chunked INSERT statements across many ticks; WP_Filesystem's put_contents() has no append mode and would require re-reading+rewriting the whole growing .sql file every tick.
         $sql_file  = $tmp_dir . '/' . $table . '.sql';
         $sql_bytes = $data['sql_bytes'] ?? [];
@@ -1361,13 +1444,20 @@ class ExportManager
 
         // Persisted with table_offset and sql_bytes in the same update below,
         // so a retried tick truncates back and re-reads from the same key.
-        $after_key = isset($data['table_last_key']) && is_array($data['table_last_key']) ? $data['table_last_key'] : null;
+        $after_key = isset($data['table_last_key']) && is_array($data['table_last_key']) ? self::keyFromState($data['table_last_key']) : null;
         $result = $this->exporter->exportTableChunk($handle, $table, $table_offset, ServerLimits::tickBudget(SqlExporter::CHUNK_MAX_SECONDS), $after_key);
         fclose($handle);
         // phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 
         if (isset($result['error'])) {
             return ['error' => $result['error'], 'done' => false];
+        }
+
+        // Skipped while this request was working on it (a stuck request that
+        // finally returned): save nothing, or it would move the backup back
+        // onto a table it has already left. The next request drops the file.
+        if (in_array($table, AdvancedOptions::skippedTables($state->id()), true)) {
+            return ['tick' => 'sql_table', 'done' => false, 'progress' => (int) (($table_index / max($total_tables, 1)) * 60), 'next_tick' => 'sql_table', 'message' => ''];
         }
 
         $sql_bytes[$table] = $result['bytes'];
@@ -1392,17 +1482,33 @@ class ExportManager
                 'next_tick'    => $is_last_table ? ($job->database_only ? 'manifest' : 'files_scan') : 'sql_table',
             ]);
         } else {
-            $state->update([
+            $saved = $state->update([
                 'table_offset'   => $result['new_offset'],
-                'table_last_key' => $result['last_key'] ?? null,
+                'table_last_key' => self::keyForState($result['last_key'] ?? null),
                 'sql_bytes'      => $sql_bytes,
                 'progress'       => $progress,
             ]);
+            // table_offset always moves on here, so false means the save
+            // itself failed (update_option() also returns false for "no
+            // change", which can't happen on this branch). Carrying on would
+            // re-export the same rows forever from the last saved position.
+            if (!$saved) {
+                global $wpdb;
+                return [
+                    'error' => sprintf('Could not save the progress of the backup while exporting table %s%s.', $table, $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : ''),
+                    'done'  => false,
+                ];
+            }
         }
 
         return [
             'tick'        => 'sql_table',
             'table'       => $table,
+            // The table the next request works on: the one a "Skip this
+            // table" click means, even when that request never returns.
+            'current_table' => $result['done'] ? ($all_tables[$table_index + 1] ?? '') : $table,
+            'table_number'  => $result['done'] ? min($table_index + 2, $total_tables) : $table_index + 1,
+            'table_count'   => $total_tables,
             'rows'        => $result['rows_written'],
             'done_table'  => $result['done'],
             'done'        => false,
@@ -3939,6 +4045,11 @@ class ExportManager
     private function tickManifest(ExportState $state, array $data, ExportJob $job, string $job_id): array
     {
         $tmp_dir       = $this->tmpDirForJob($job_id);
+        if ($job->full_backup) {
+            $skipped_tables = array_values(array_intersect($data['all_tables'] ?? [], AdvancedOptions::skippedTables($job_id)));
+            $state->update(['skipped_tables' => $skipped_tables]);
+            $data['skipped_tables'] = $skipped_tables;
+        }
         $manifest      = $this->manifest_builder->build($job, $state, $tmp_dir);
         $manifest_json = $this->manifest_builder->toJson($manifest);
 
@@ -3951,7 +4062,7 @@ class ExportManager
         if ($job->full_backup) {
             // SQL files are already in the ZIP from tickFilesBatch.
             // Add per-table SQL files that were written to tmp dir.
-            $all_tables     = $data['all_tables'] ?? [];
+            $all_tables     = array_values(array_diff($data['all_tables'] ?? [], $data['skipped_tables'] ?? []));
             $missing_tables = [];
             foreach ($all_tables as $table) {
                 $file = $tmp_dir . '/' . $table . '.sql';
@@ -4172,6 +4283,7 @@ class ExportManager
         if (is_dir($tmp_dir)) {
             Fs::delete($tmp_dir, true);
         }
+        AdvancedOptions::clearSkippedTables($job_id);
 
         // Flush stat cache so file_exists reflects the rename/copy result
         clearstatcache(true, $dest_path);

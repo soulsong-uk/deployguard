@@ -489,6 +489,8 @@ $deployguard_tooltip = function (string $full): string {
                     <?php echo esc_html(Strings::get('pause_site_desc')); ?>
                 </label>
             </div>
+            <?php // Settings -> Advanced (Pro): tables this Full Backup leaves out. Filled and shown by export-wizard.js showResults(). ?>
+            <p id="deployguard-advanced-tables-note" class="notice notice-warning inline" style="display:none;margin:12px 0;padding:8px 12px"></p>
             <div class="deployguard-results-actions">
                 <button id="deployguard-btn-back-results" class="button">
                     &larr; <?php echo esc_html(Strings::get('back_to_options')); ?>
@@ -526,6 +528,15 @@ $deployguard_tooltip = function (string $full): string {
                     <?php echo esc_html(Strings::get('show_detailed_log')); ?>
                 </label>
             </p>
+            <?php // Full Backup only (export-wizard.js): Pause / Continue / Stop, and with Settings -> Advanced on, the table being read plus "Skip this table". Labels come from strings.js. ?>
+            <div id="deployguard-run-controls" style="display:none;margin:8px 0">
+                <p id="deployguard-current-table" style="display:none;margin:0 0 6px"></p>
+                <p id="deployguard-paused-note" class="notice notice-info inline" role="status" style="display:none;margin:0 0 6px;padding:6px 12px"></p>
+                <button type="button" id="deployguard-btn-pause" class="button"></button>
+                <button type="button" id="deployguard-btn-continue" class="button button-primary" style="display:none"></button>
+                <button type="button" id="deployguard-btn-skip-table" class="button" style="display:none"></button>
+                <button type="button" id="deployguard-btn-stop" class="button"></button>
+            </div>
             <div id="deployguard-build-log" class="deployguard-log"></div>
             <!-- role="status"/aria-live="polite" here, NOT on the percentage
                  label or tick log above — those update every tick (could be

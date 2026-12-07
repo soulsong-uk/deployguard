@@ -54,6 +54,7 @@ class SettingsAdmin
     public function register(): void
     {
         add_action('admin_post_deployguard_save_general', [$this, 'saveGeneral']);
+        add_action('admin_post_deployguard_save_advanced', [$this, 'saveAdvanced']);
         add_action('admin_post_deployguard_save_auto_backup', [$this, 'saveAutoBackup']);
         add_action('admin_post_deployguard_save_features', [$this, 'saveFeatures']);
         add_action('admin_post_deployguard_save_export_settings', [$this, 'saveExportSettings']);
@@ -126,6 +127,7 @@ class SettingsAdmin
             'deployguard_admin_account_reset',
             'deployguard_installer_security',
             'deployguard_plugin_integrity',
+            'deployguard_advanced',
         ] as $option) {
             delete_option($option);
         }
@@ -285,6 +287,35 @@ class SettingsAdmin
 
         wp_safe_redirect(add_query_arg(
             ['page' => 'deployguard-settings', 'tab' => sanitize_key($_POST['tab'] ?? 'general'), 'updated' => '1'],
+            admin_url('admin.php')
+        ));
+        exit;
+    }
+
+    /**
+     * Settings -> Advanced (Pro). Only the tables to leave OUT are stored, as
+     * names without the table prefix; core tables are never accepted. The
+     * form posts every table's checkbox, ticked = included.
+     */
+    public function saveAdvanced(): void
+    {
+        if (!current_user_can('manage_options') || !check_admin_referer('deployguard_advanced_nonce')) {
+            wp_die('Unauthorized');
+        }
+        if (!\DeployGuard\Licensing\Tier::isPro()) {
+            wp_die('Advanced settings are a DeployGuard Pro feature.');
+        }
+        $listed   = isset($_POST['deployguard_tables_listed']) ? array_map('sanitize_text_field', (array) wp_unslash($_POST['deployguard_tables_listed'])) : [];
+        $included = isset($_POST['deployguard_tables_included']) ? array_map('sanitize_text_field', (array) wp_unslash($_POST['deployguard_tables_included'])) : [];
+        $exclude  = \DeployGuard\Export\AdvancedOptions::cleanShortNames(array_diff($listed, $included));
+
+        update_option(\DeployGuard\Export\AdvancedOptions::OPTION, [
+            'enabled'        => !empty($_POST['deployguard_advanced_enabled']),
+            'exclude_tables' => $exclude,
+        ], false);
+
+        wp_safe_redirect(add_query_arg(
+            ['page' => 'deployguard-settings', 'tab' => 'advanced', 'updated' => '1'],
             admin_url('admin.php')
         ));
         exit;

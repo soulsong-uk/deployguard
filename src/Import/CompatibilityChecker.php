@@ -83,6 +83,18 @@ class CompatibilityChecker
                 : ['label' => 'WordPress root writable', 'status' => 'error', 'detail' => 'Not writable — check file permissions'];
         }
 
+        // Tables left out (Settings -> Advanced) or skipped while the backup
+        // ran: a restore only replaces tables the package carries, so this
+        // site keeps its own copies of these.
+        $not_in_backup = array_values(array_unique(array_merge(
+            array_filter((array) ($fb['excluded_tables'] ?? []), 'is_string'),
+            array_filter((array) ($fb['skipped_tables'] ?? []), 'is_string')
+        )));
+        if (!empty($not_in_backup)) {
+            $checks[] = ['label' => 'Tables not in this backup', 'status' => 'warn',
+                         'detail' => implode(', ', $not_in_backup) . ' — left out when the backup was made. Restoring keeps the copies already on this site as they are.'];
+        }
+
         // Core files included?
         if (empty($fb['include_core'])) {
             $checks[] = ['label' => 'WordPress core files', 'status' => 'info',

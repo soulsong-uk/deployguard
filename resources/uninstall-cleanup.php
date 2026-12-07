@@ -23,6 +23,10 @@
  * (build/pro-exclude-files.txt). Either way it runs inside a function, as
  * WordPress's own include of uninstall.php does.
  */
+// WordPress is always loaded when this runs (uninstall.php, or Freemius's
+// after_uninstall in Pro); the ABSPATH guard is the one Plugin Check
+// recognises outside uninstall.php itself.
+defined('ABSPATH') || exit;
 defined('WP_UNINSTALL_PLUGIN') || defined('DEPLOYGUARD_FS_UNINSTALL') || exit;
 
 // Runs once, in complete isolation (WordPress core's own uninstall.php
@@ -44,6 +48,7 @@ $deployguard_remove_packages = !empty($deployguard_uninstall_settings['remove_pa
 // Always-removed: transient/state options — never meaningful content.
 $deployguard_option_prefixes = [
     'deployguard_export_state_',
+    'deployguard_export_skip_',
     'deployguard_import_state_',
     // One prefix covers all of timestamp/tables/mode/staging_intact/
     // has_stale_menus — TableSwapper's whole deployguard_last_backup_* family
@@ -109,6 +114,7 @@ if ($deployguard_remove_database_data) {
         'deployguard_admin_account_reset',
         'deployguard_installer_security',
         'deployguard_plugin_integrity',
+        'deployguard_advanced',
     ] as $deployguard_settings_option) {
         delete_option($deployguard_settings_option);
     }

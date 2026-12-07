@@ -208,6 +208,14 @@
             pauseWrap.style.display = readsDb ? '' : 'none';
             if (!readsDb) { document.getElementById('deployguard-pause-site').checked = false; }
         }
+        // Settings -> Advanced (Pro): say which tables this Full Backup leaves out.
+        var advNote = document.getElementById('deployguard-advanced-tables-note');
+        if (advNote) {
+            var advTables = (window.deployguard && Array.isArray(deployguard.advanced_excluded_tables)) ? deployguard.advanced_excluded_tables : [];
+            var showAdv = isFullBackup() && advTables.length > 0;
+            advNote.textContent = showAdv ? S.advancedTablesNote(advTables) : '';
+            advNote.style.display = showAdv ? '' : 'none';
+        }
         document.getElementById('deployguard-progress-panel').style.display = 'none';
         document.getElementById('deployguard-error-banner').style.display = 'none';
         scrollToPanelTop();
@@ -2974,6 +2982,7 @@
         rowsWrittenTotal = 0;
         lastProgressChangeAt = null;
         removeStallActions();
+        resetRunControls(isFullBackup());
         ajax('deployguard_export_init', job, function (data) {
             jobId = data.job_id;
             jobActive = true;
@@ -2985,6 +2994,7 @@
             // function — with no way to retry short of a full page reload.
             buildBtn.disabled = false;
             setModeRadiosDisabled(false);
+            hideRunControls();
             showError(err, buildErrorSuggestions(mode, err, isTimeoutLike));
         }, { timeoutMs: 240000 });
     }
@@ -3001,10 +3011,18 @@
     }
 
     function poll() {
+        pollInterval = null;
         if (!jobId) { return; }
+        if (pauseRequested) { enterPaused(); return; }
+        var myGeneration = pollGeneration;
+        tickInFlight = true;
         tickRequestSentAt = Date.now();
         ajax('deployguard_export_tick', { job_id: jobId }, function (data) {
+            // A request abandoned by "Skip this table" or Stop: ignore it.
+            if (myGeneration !== pollGeneration) { return; }
+            tickInFlight = false;
             pollRetryCount = 0;
+            showCurrentTable(data);
             recordTickDuration(Date.now() - tickRequestSentAt);
             rowsWrittenTotal += Number(data.rows) || 0;
             var msgs = Array.isArray(data.messages) ? data.messages : (data.message ? [data.message] : []);
@@ -3012,6 +3030,7 @@
             msgs.forEach(function (m) { if (m) { logLine(m); } });
             if (data.done) {
                 stopPolling();
+                hideRunControls();
                 setBuildSpinnerVisible(false);
                 updateProgress(100);
                 logLine(S.doneLog);
@@ -3034,8 +3053,11 @@
                 handleStall();
                 return; // do NOT schedulePoll() — see handleStall()'s own docblock
             }
+            if (pauseRequested) { enterPaused(); return; }
             schedulePoll();
         }, function (err, isTimeoutLike) {
+            if (myGeneration !== pollGeneration) { return; }
+            tickInFlight = false;
             // Retry a timeout-like failure (502/503/504, or the client-side
             // AbortController timeout) a bounded number of times before giving
             // up — see pollRetryCount's own declaration for why this is safe.
@@ -3051,6 +3073,7 @@
                 return;
             }
             stopPolling();
+            hideRunControls();
             setBuildSpinnerVisible(false);
             // A real network-level failure is unambiguous evidence, unlike the
             // stall watchdog's heuristic — clear any leftover Check Status/
@@ -3080,6 +3103,158 @@
             }
         });
     }
+
+    // ── Full Backup run controls: Pause / Continue / Stop / Skip ──────
+    // Pause never interrupts a request: it waits for the one in flight to
+    // return, then sends no more (two requests working on the same table at
+    // once would write the same file twice). "Skip this table" (Settings ->
+    // Advanced, Pro) is the way out of a request that never returns: the
+    // server records the skip apart from the job state, the stuck request's
+    // answer is ignored here (pollGeneration) and refused on the server.
+
+    var pollGeneration  = 0;
+    var tickInFlight    = false;
+    var pauseRequested  = false;
+    var runPaused       = false;
+    var currentTable    = '';
+    var advancedEnabled = !!(window.deployguard && deployguard.advanced_enabled);
+
+    function runEl(id) { return document.getElementById(id); }
+
+    function resetRunControls(show) {
+        pollGeneration++;
+        tickInFlight = false;
+        pauseRequested = false;
+        runPaused = false;
+        currentTable = '';
+        var wrap = runEl('deployguard-run-controls');
+        if (!wrap) { return; }
+        runEl('deployguard-btn-pause').textContent = S.pauseButtonText;
+        runEl('deployguard-btn-continue').textContent = S.continueButtonText;
+        runEl('deployguard-btn-stop').textContent = S.stopButtonText;
+        runEl('deployguard-btn-skip-table').textContent = S.skipTableButtonText;
+        runEl('deployguard-btn-pause').style.display = '';
+        runEl('deployguard-btn-pause').disabled = false;
+        runEl('deployguard-btn-continue').style.display = 'none';
+        runEl('deployguard-btn-skip-table').style.display = 'none';
+        runEl('deployguard-current-table').style.display = 'none';
+        runEl('deployguard-paused-note').style.display = 'none';
+        wrap.style.display = show ? '' : 'none';
+    }
+
+    function hideRunControls() {
+        var wrap = runEl('deployguard-run-controls');
+        if (wrap) { wrap.style.display = 'none'; }
+        currentTable = '';
+    }
+
+    // Database stage only: the table the next request works on.
+    function showCurrentTable(data) {
+        var line = runEl('deployguard-current-table');
+        if (!line) { return; }
+        var inDb = data && data.tick === 'sql_table' && data.next_tick === 'sql_table' && data.current_table;
+        currentTable = inDb ? String(data.current_table) : '';
+        line.textContent = inDb ? S.currentTableText(currentTable, data.table_number, data.table_count) : '';
+        line.style.display = inDb ? '' : 'none';
+        runEl('deployguard-btn-skip-table').style.display = (inDb && advancedEnabled) ? '' : 'none';
+    }
+
+    function enterPaused() {
+        pauseRequested = false;
+        runPaused = true;
+        if (pollInterval) { clearTimeout(pollInterval); pollInterval = null; }
+        setBuildSpinnerVisible(false);
+        var note = runEl('deployguard-paused-note');
+        note.textContent = S.pausedText;
+        note.style.display = '';
+        runEl('deployguard-btn-pause').style.display = 'none';
+        runEl('deployguard-btn-continue').style.display = '';
+        logLine(S.pausedLog);
+        // Lets visitors back in if "Pause the site" was ticked.
+        if (jobId) { ajax('deployguard_export_pause', { job_id: jobId }, function () {}, function () {}); }
+    }
+
+    function continueRun() {
+        if (!runPaused || !jobId) { return; }
+        runPaused = false;
+        runEl('deployguard-paused-note').style.display = 'none';
+        runEl('deployguard-btn-continue').style.display = 'none';
+        var pauseBtn = runEl('deployguard-btn-pause');
+        pauseBtn.style.display = '';
+        pauseBtn.disabled = false;
+        pauseBtn.textContent = S.pauseButtonText;
+        setBuildSpinnerVisible(true);
+        logLine(S.continuedLog);
+        // The pause doesn't count as a stall.
+        lastProgressChangeAt = Date.now();
+        lastProgressFingerprint = null;
+        jobActive = true;
+        startPolling();
+    }
+
+    function wireRunControls() {
+        if (!runEl('deployguard-run-controls')) { return; }
+        runEl('deployguard-btn-pause').addEventListener('click', function () {
+            if (!jobId || runPaused) { return; }
+            if (!tickInFlight) { enterPaused(); return; }
+            pauseRequested = true;
+            this.disabled = true;
+            this.textContent = S.pausingText;
+        });
+        runEl('deployguard-btn-continue').addEventListener('click', continueRun);
+        runEl('deployguard-btn-stop').addEventListener('click', function () {
+            if (!jobId) { return; }
+            // eslint-disable-next-line no-alert
+            if (!window.confirm(S.confirmStop)) { return; }
+            var idToStop = jobId;
+            pollGeneration++;
+            jobId = null;
+            stopPolling();
+            hideRunControls();
+            removeStallActions();
+            setBuildSpinnerVisible(false);
+            ajax('deployguard_export_cancel', { job_id: idToStop }, function () {}, function () {});
+            document.getElementById('deployguard-btn-build').disabled = false;
+            setModeRadiosDisabled(false);
+            showError(S.stoppedText, []);
+        });
+        runEl('deployguard-btn-skip-table').addEventListener('click', function () {
+            if (!jobId || !currentTable) { return; }
+            var table = currentTable;
+            // eslint-disable-next-line no-alert
+            if (!window.confirm(S.confirmSkipTable(table))) { return; }
+            var skipBtn = this;
+            var clickedAt = Date.now();
+            skipBtn.disabled = true;
+            ajax('deployguard_export_skip_table', { job_id: jobId, table: table }, function () {
+                skipBtn.disabled = false;
+                logLine(S.skipTableLog(table));
+                // A request sent after the click already sees the skip on the
+                // server: leave it be. Abandoning it and sending another would
+                // put two requests on the same table.
+                if (tickInFlight && tickRequestSentAt >= clickedAt) { return; }
+                // Otherwise abandon the request still out (the one stuck on
+                // this table) and carry on with the next table.
+                pollGeneration++;
+                tickInFlight = false;
+                removeStallActions();
+                document.getElementById('deployguard-error-banner').style.display = 'none';
+                lastProgressChangeAt = Date.now();
+                lastProgressFingerprint = null;
+                if (pollInterval) { clearTimeout(pollInterval); pollInterval = null; }
+                if (pauseRequested) { enterPaused(); return; }
+                if (!runPaused) {
+                    setBuildSpinnerVisible(true);
+                    jobActive = true;
+                    startPolling();
+                }
+            }, function (err) {
+                skipBtn.disabled = false;
+                logLine(err);
+            });
+        });
+    }
+    wireRunControls();
 
     // ── Stall watchdog ───────────────────────────────────────────────
 

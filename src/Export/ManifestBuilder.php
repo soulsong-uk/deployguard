@@ -94,7 +94,12 @@ class ManifestBuilder
                 || in_array('wp-content/plugins', $excluded_folders, true);
 
             $manifest['full_backup'] = [
-                'tables'             => $data['all_tables']        ?? [],
+                // Tables in the package: skipped ones are gone (Settings ->
+                // Advanced, Pro). Left-out and skipped tables are listed so
+                // both restore paths can say this site keeps its own copies.
+                'tables'             => array_values(array_diff($data['all_tables'] ?? [], $data['skipped_tables'] ?? [])),
+                'excluded_tables'    => array_values((array) ($data['excluded_tables'] ?? [])),
+                'skipped_tables'     => array_values((array) ($data['skipped_tables'] ?? [])),
                 // Was hardcoded `true` regardless of $job->database_only — a
                 // genuine "Database Only" Full Backup (ExportManager's own
                 // tickFullSqlTable()/etc. already correctly skip the whole

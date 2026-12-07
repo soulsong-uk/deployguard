@@ -550,6 +550,27 @@ window.DeployGuardStrings = {
         checkStatusButtonText: 'Check Status',
         cancelExportButtonText: 'Cancel Export',
         stallCanceledText: 'Export canceled.',
+        // Full Backup run controls (export-wizard.js wireRunControls()).
+        pauseButtonText: 'Pause',
+        continueButtonText: 'Continue',
+        stopButtonText: 'Stop',
+        skipTableButtonText: 'Skip this table',
+        pausingText: 'Pausing after the current step…',
+        pausedText: 'Paused. Nothing is running on the server. Continue picks up where it stopped. Keep this tab open: a paused backup is removed after 4 hours, and a closed tab cannot resume it.',
+        pausedLog: 'Backup paused.',
+        continuedLog: 'Backup continued.',
+        confirmStop: 'Stop this backup? What has been built so far is deleted.',
+        stoppedText: 'Backup stopped. Nothing was saved.',
+        currentTableText: function (table, number, count) {
+            return 'Reading table ' + table + (number && count ? ' (' + number + ' of ' + count + ')' : '');
+        },
+        confirmSkipTable: function (table) {
+            return 'Skip ' + table + '? This backup will not contain it. Restoring the backup keeps the copy of the table already on the destination as it is (or none, on an empty server).';
+        },
+        skipTableLog: function (table) { return 'Skipping table ' + table + ' at your request.'; },
+        advancedTablesNote: function (tables) {
+            return 'Settings → Advanced leaves ' + tables.length + ' table' + (tables.length === 1 ? '' : 's') + ' out of this backup: ' + tables.join(', ') + '. Restoring it keeps the copies of those tables already on the destination.';
+        },
         scanningInProgress: 'Scanning… this can take several minutes on a large site.',
         // Appended to scanningInProgress once a second while a scan runs — a
         // scan has no real progress percentage to report (see
