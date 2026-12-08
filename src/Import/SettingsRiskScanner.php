@@ -129,8 +129,13 @@ class SettingsRiskScanner
 
     private static function looksLikeCredentialKey(string $key): bool
     {
-        return (bool) preg_match(self::CREDENTIAL_PATTERN, $key)
-            && !preg_match(self::NOT_A_CREDENTIAL_PATTERN, $key);
+        if (preg_match(self::NOT_A_CREDENTIAL_PATTERN, $key)) {
+            return false;
+        }
+        if (preg_match(self::CREDENTIAL_PATTERN, $key)) {
+            return true;
+        }
+        return false;
     }
 
     private static function looksLikeSecretValue(string $value): bool

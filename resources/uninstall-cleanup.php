@@ -80,6 +80,10 @@ $deployguard_option_prefixes = [
     // deployguard_lease_status).
     'deployguard_lease',
     'deployguard_lease_status',
+    // Pro's downloaded rules and the last download attempt (deployguard_rules,
+    // deployguard_rules_status).
+    'deployguard_rules',
+    'deployguard_rules_status',
 ];
 
 global $wpdb;

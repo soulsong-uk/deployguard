@@ -221,7 +221,7 @@ class OptionsWhitelist
      */
     public static function getBlacklist(): array
     {
-        return [
+        $list = [
             'siteurl',
             'home',
             'admin_email',
@@ -348,6 +348,9 @@ class OptionsWhitelist
             'schema-ActionScheduler_', // ditto — schema version markers
             'stellarwp_telemetry',    // StellarWP (The Events Calendar/Event Tickets etc.) telemetry opt-in/tracking state
         ];
+
+
+        return array_values(array_unique($list));
     }
 
     /**

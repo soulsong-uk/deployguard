@@ -236,6 +236,8 @@ class Plugin
         // Beta builds' lease renewal (Licensing\Lease::CRON_HOOK; a literal so
         // the free build, which has no Lease class, can run this too).
         wp_clear_scheduled_hook('deployguard_lease_refresh');
+        // Pro's daily rules download (Licensing\RulesFeed::CRON_HOOK).
+        wp_clear_scheduled_hook('deployguard_rules_refresh');
     }
 
     /**
