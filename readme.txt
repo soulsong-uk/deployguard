@@ -4,7 +4,7 @@ Tags: deploy, backup, migration, staging, restore
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.2
-Stable tag: 1.9.1
+Stable tag: 1.9.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -79,6 +79,9 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 
 == Changelog ==
 
+= 1.9.11 =
+* Housekeeping: Beta build with the same features as 1.9.1.
+
 = 1.9.1 =
 * Fix: WordPress 7.2's new Permalinks setting now travels with your WordPress Settings in a deploy, instead of showing up as a changed plugin setting.
 * Fix: Backups and restores no longer garble quotes, line breaks or backslashes on database servers set to NO_BACKSLASH_ESCAPES, including restores run with the standalone installer.
@@ -109,8 +112,5 @@ On nginx, which ignores those Apache rules, ask your host to add this to the sit
 * Change: The finished import screen shows how many of each post type the site had before the import.
 
 = 1.8.93 =
-* Housekeeping: Internal maintenance.
-
-= 1.8.92 =
 * Housekeeping: Internal maintenance.
 
