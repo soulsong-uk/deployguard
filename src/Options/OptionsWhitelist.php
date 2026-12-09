@@ -123,6 +123,7 @@ class OptionsWhitelist
                     'uploads_use_yearmonth_folders',
                     // Permalinks
                     'permalink_structure', 'category_base', 'tag_base',
+                    'wp_random_base', // WordPress 7.2+: permalink base for random-content links
                     // Privacy
                     'wp_page_for_privacy_policy',
                 ],

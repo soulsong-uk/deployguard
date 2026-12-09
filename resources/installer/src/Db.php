@@ -95,7 +95,46 @@ class Db
             throw new \Exception('Cannot connect to database: ' . mysqli_connect_error());
         }
         mysqli_set_charset($conn, 'utf8mb4');
+        self::ensureBackslashEscapes($conn);
         return $conn;
+    }
+
+    /**
+     * Package SQL is written with backslash escaping and replayed as is, so a
+     * server whose default sql_mode includes NO_BACKSLASH_ESCAPES would corrupt
+     * every value holding a quote, line break or backslash (and break serialized
+     * settings). WordPress 7.2 drops the mode on its own connections; this
+     * connection is the installer's own, so it does the same, for this session
+     * only. Mirrors the plugin's DeployGuard\Sql\SqlMode.
+     */
+    public static function ensureBackslashEscapes(\mysqli $conn): void
+    {
+        $res = mysqli_query($conn, 'SELECT @@SESSION.sql_mode');
+        if (!$res) {
+            return;
+        }
+        $row = mysqli_fetch_row($res);
+        mysqli_free_result($res);
+        $kept = self::withoutNoBackslashEscapes(is_array($row) ? (string) $row[0] : '');
+        if ($kept === null) {
+            return;
+        }
+        // The mode is still on here, and mysqli_real_escape_string() follows it.
+        mysqli_query($conn, "SET SESSION sql_mode = '" . mysqli_real_escape_string($conn, $kept) . "'");
+    }
+
+    /**
+     * The sql_mode list without NO_BACKSLASH_ESCAPES, or null when it isn't in
+     * the list. Same logic as the plugin's SqlMode::withoutNoBackslashEscapes().
+     */
+    public static function withoutNoBackslashEscapes(string $mode): ?string
+    {
+        $modes = array_filter(array_map('trim', explode(',', $mode)), static fn($m) => $m !== '');
+        $kept  = array_filter($modes, static fn($m) => strcasecmp($m, 'NO_BACKSLASH_ESCAPES') !== 0);
+        if (count($kept) === count($modes)) {
+            return null;
+        }
+        return implode(',', $kept);
     }
 
     public static function testDb(string $host, string $user, string $pass, string $name): array

@@ -117,6 +117,7 @@ class SqlImporter
         ConflictResolver $conflict_resolver,
         AuthorMapper $author_mapper
     ) {
+        \DeployGuard\Sql\SqlMode::ensureBackslashEscapes();
         $this->helper            = new TableHelper();
         $this->url_replacer      = $url_replacer;
         $this->conflict_resolver = $conflict_resolver;

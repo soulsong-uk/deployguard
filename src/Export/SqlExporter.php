@@ -101,6 +101,7 @@ class SqlExporter
 
     public function __construct()
     {
+        \DeployGuard\Sql\SqlMode::ensureBackslashEscapes();
         $this->helper = new TableHelper();
         $this->writer = new ChunkedWriter($this->helper);
         $this->qb     = new SelectiveQueryBuilder();

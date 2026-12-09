@@ -413,6 +413,27 @@
         return note;
     }
 
+    // Sends WordPress's own form as a click on its Update button would.
+    // form.submit() leaves out the clicked button's name/value, and
+    // update-core.php only runs a core update or reinstall when
+    // $_POST['upgrade'] (the button's name) is present: without it the
+    // page comes back blank and nothing is installed, after the backup.
+    // Plugins/themes don't check it, but get it too, exactly like a click.
+    // form.submit() (not requestSubmit) on purpose: no submit event, so our
+    // own submit interceptors don't run again.
+    function submitLikeClick(form) {
+        var btn = form.querySelector('input[type="submit"][name], button[type="submit"][name]');
+        if (btn && !form.querySelector('input[type="hidden"][data-deployguard-submitter]')) {
+            var hidden = document.createElement('input');
+            hidden.type  = 'hidden';
+            hidden.name  = btn.name;
+            hidden.value = btn.value;
+            hidden.setAttribute('data-deployguard-submitter', '1');
+            form.appendChild(hidden);
+        }
+        form.submit();
+    }
+
     // Puts the note just before a section's own submit control.
     function noteBeforeSubmit(form, selectors, kind) {
         if (!form) { return; }
@@ -509,7 +530,7 @@
                     : S.backingUpThemesCount(backupSlugs.length);
                 startBackup(title,
                     { su_dedup: '1', theme_backup: '1', theme_backup_slugs: backupSlugs, package_name: 'safe-update-themes' },
-                    function () { form.submit(); }
+                    function () { submitLikeClick(form); }
                 );
             },
             null,

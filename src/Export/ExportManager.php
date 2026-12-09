@@ -78,6 +78,7 @@ class ExportManager
 
     public function __construct()
     {
+        \DeployGuard\Sql\SqlMode::ensureBackslashEscapes();
         $this->exporter         = new SqlExporter();
         $this->manifest_builder = new ManifestBuilder();
         $this->table_helper     = new TableHelper();

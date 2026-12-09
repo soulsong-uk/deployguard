@@ -89,6 +89,7 @@ class TableSwapper
 
     public function __construct()
     {
+        \DeployGuard\Sql\SqlMode::ensureBackslashEscapes();
         $this->helper = new TableHelper();
     }
 

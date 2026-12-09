@@ -3,7 +3,7 @@
  * Plugin Name: SLNWP DeployGuard
  * Plugin URI:  https://github.com/soulsong-uk/deployguard
  * Description: A real <strong>deployment &amp; update workflow</strong> for WordPress — make changes in development, push what changed, test, keep or roll back, <strong>keeping user data untouched</strong>. Back up before you update, and restore even if wp-admin won't load.
- * Version:     1.9.10
+ * Version:     1.9.1
  * Requires at least: 6.2
  * Requires PHP: 8.2
  * Author:      James Harvey
@@ -71,10 +71,10 @@ if (defined('DEPLOYGUARD_PLUGIN_FILE')) {
  * from Plugin::boot(), not from this file.
  */
 
-define('DEPLOYGUARD_VERSION',   '1.9.10');
+define('DEPLOYGUARD_VERSION',   '1.9.1');
 // Bump after manually verifying Safe Update / Reinstall / Auto-backup against
 // a new WordPress major release (see CLAUDE.md "Forward-compatibility watch list").
-define('DEPLOYGUARD_TESTED_UP_TO', '7.1');
+define('DEPLOYGUARD_TESTED_UP_TO', '7.2');
 // Single source of truth for the minimum PHP version — keep in sync by hand
 // with the "Requires PHP" header above and readme.txt's "Requires PHP" line
 // (same manual-sync convention already used for DEPLOYGUARD_VERSION against
